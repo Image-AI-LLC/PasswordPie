@@ -52,6 +52,11 @@ final class AppNamespaceTests: XCTestCase {
         XCTAssertEqual(AppNamespace.legacyName(for: "com.passwordpie.keyfile"), "com.oldcai.passwordpie.keyfile")
         XCTAssertEqual(AppNamespace.legacyName(for: "com.passwordpie.account.dev"), "com.oldcai.passwordpie.account.dev")
         XCTAssertNil(AppNamespace.legacyName(for: "com.passwordpiex"))
+        // PasswordPie Dev's names begin like the release's, and no earlier build had them.
+        XCTAssertNil(AppNamespace.legacyName(for: "com.passwordpie.dev"))
+        XCTAssertNil(AppNamespace.legacyName(for: "com.passwordpie.dev.keyfile"))
+        XCTAssertNil(AppNamespace.legacyName(for: "com.passwordpie.dev.account"))
+        XCTAssertEqual(AppNamespace.legacyName(for: "com.passwordpie.developer"), "com.oldcai.passwordpie.developer")
         XCTAssertNil(AppNamespace.legacyName(for: "org.example.passwordpie"))
     }
 

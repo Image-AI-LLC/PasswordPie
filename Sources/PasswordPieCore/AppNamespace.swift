@@ -35,9 +35,11 @@ public enum AppNamespace {
     /// Read once, by `LegacyMigration`, on the first launch after an upgrade. Nothing else may use it.
     public static let legacyID = "com.oldcai.passwordpie"
 
-    /// The name an earlier build used for `name` (`com.passwordpie.keyfile` → its `legacyID` twin). Nil outside the namespace.
+    /// The name an earlier build used for `name` (`com.passwordpie.keyfile` → its `legacyID` twin). Nil outside the
+    /// released app's namespace, and for PasswordPie Dev's names, which begin the same way and never had an earlier one.
     public static func legacyName(for name: String) -> String? {
         if name == release { return legacyID }
+        guard name != development, !name.hasPrefix(development + ".") else { return nil }
         guard name.hasPrefix(release + ".") else { return nil }
         return legacyID + name.dropFirst(release.count)
     }
