@@ -59,12 +59,21 @@ final class OtherAppTests: XCTestCase {
     /// another copy to leave, so the browser starts the one the manifests now name.
     func testAHostFromAnotherCopyIsToldToLeave() throws {
         let own = URL(fileURLWithPath: "/Users/me/Applications/PasswordPie Dev.app/Contents/MacOS/PasswordPieBrowserHost")
-        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: own.path, ownHost: own))
-        XCTAssertTrue(BrowserBridgeServer.isForeignHost(path: "/Applications/PasswordPie.app/Contents/MacOS/PasswordPieBrowserHost", ownHost: own))
-        XCTAssertTrue(BrowserBridgeServer.isForeignHost(path: "/Users/me/Applications/PasswordPie.app/Contents/MacOS/PasswordPieBrowserHost", ownHost: own))
+        let name = "PasswordPieBrowserHost"
+        XCTAssertEqual(BrowserBridgeServer.hostName, name)
+        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: own.path, name: name, ownHost: own))
+        XCTAssertTrue(BrowserBridgeServer.isForeignHost(path: "/Applications/PasswordPie.app/Contents/MacOS/PasswordPieBrowserHost", name: name, ownHost: own))
+        XCTAssertTrue(BrowserBridgeServer.isForeignHost(path: "/Users/me/Applications/PasswordPie.app/Contents/MacOS/PasswordPieBrowserHost", name: name, ownHost: own))
+        // A host whose file is gone (its app was replaced or removed while it ran): the kernel keeps its name.
+        XCTAssertTrue(BrowserBridgeServer.isForeignHost(path: nil, name: name, ownHost: own))
+        // Only a host is told to leave: the Safari extension and anything else that connects is just not let in.
+        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: "/Users/me/Applications/PasswordPie Dev.app/Contents/PlugIns/PasswordPieSafari.appex/Contents/MacOS/PasswordPieSafari", name: "PasswordPieSafari", ownHost: own))
+        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: "/usr/bin/nc", name: "nc", ownHost: own))
+        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: nil, name: "nc", ownHost: own))
+        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: nil, name: nil, ownHost: own))
         // A bare binary has no host of its own and writes no manifest: it takes the host a browser has.
-        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: own.path, ownHost: nil))
-        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: nil, ownHost: own), "a host that has gone meanwhile")
+        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: own.path, name: name, ownHost: nil))
+        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: nil, name: name, ownHost: nil))
         XCTAssertNil(BrowserBridgeServer.ownHost, "these tests are not an app bundle")
         // The same file through a link is the same host.
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("other-app-\(UUID().uuidString)", isDirectory: true)
@@ -74,11 +83,14 @@ final class OtherAppTests: XCTestCase {
         try Data().write(to: real)
         let link = folder.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
-        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: link.path, ownHost: real))
+        XCTAssertFalse(BrowserBridgeServer.isForeignHost(path: link.path, name: name, ownHost: real))
         XCTAssertEqual(BrowserBridgeServer.executablePath(of: getpid()).map { URL(fileURLWithPath: $0).lastPathComponent }, "xctest")
-        // Told to leave before its browser is looked at or asked about.
+        XCTAssertEqual(BrowserBridgeServer.processName(of: getpid()), "xctest")
+        // Told to leave before its signature is checked (a host whose file is gone cannot pass that) and before its
+        // browser is looked at or asked about.
         let server = try String(contentsOf: Self.root.appendingPathComponent("Sources/PasswordPieApp/BrowserBridgeServer.swift"), encoding: .utf8)
-        let evict = try XCTUnwrap(server.range(of: "if isForeignHost(path: executablePath(of: host), ownHost: ownHost) {\n            kill(host, SIGTERM)\n            return nil\n        }"))
+        let evict = try XCTUnwrap(server.range(of: "isForeignHost(path: executablePath(of: peer), name: processName(of: peer), ownHost: ownHost) {\n            kill(peer, SIGTERM)\n            return nil\n        }"))
+        XCTAssertLessThan(evict.lowerBound, try XCTUnwrap(server.range(of: "PeerIdentity.verifiedIdentifier(ofPeer: fd, allowed: Set(peers.keys))")).lowerBound)
         XCTAssertLessThan(evict.lowerBound, try XCTUnwrap(server.range(of: "ChromiumBrowserCheck.identity(ofProcess: parent)")).lowerBound)
     }
 

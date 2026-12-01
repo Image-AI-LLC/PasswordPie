@@ -563,8 +563,9 @@ several. This extension with an older app sends one extra field the app ignores 
   While the app is not running, a new host keeps trying to connect every second.
 - A host also ends when it is not the running app's own. It exits when the app on the socket is the other of the two
   apps, PasswordPie or PasswordPie Dev (`BridgeError.otherApp`); and the app sends `SIGTERM` to a connecting host whose
-  executable is not the one inside its own bundle (`BrowserBridgeServer.isForeignHost`: both apps sign their hosts as
-  `com.passwordpie.browser-host`, so the path tells them apart). A browser restarts the host of an app the moment that
+  executable is not the one inside its own bundle, or is gone from the disk (`BrowserBridgeServer.isForeignHost`: both
+  apps sign their hosts as `com.passwordpie.browser-host`, so the path tells them apart; this is before the signature
+  check, which a host whose file was replaced cannot pass, and it only ever ends the process that connected). A browser restarts the host of an app the moment that
   app quits, from the manifest still in place; when the other app then starts and rewrites the manifests, that host
   would otherwise wait for its own app for as long as the browser runs.
 - The app writes the host manifests at launch (direct channel only), pointing at the host inside the running app bundle,

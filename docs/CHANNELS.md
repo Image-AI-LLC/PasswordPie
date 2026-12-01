@@ -83,7 +83,8 @@ With two bundle IDs each app is asked once.
   recipes need, and must be kept off the socket by hand.
 - **A browser keeps the host it started**, and a host only talks to its own app. So a host leaves when the app on the
   socket is the other of the two (`BridgeError.otherApp`), and the app that runs tells a host from another copy to
-  leave when it connects (`BrowserBridgeServer.isForeignHost`). Either way the extension's port drops, it reconnects
+  leave when it connects (`BrowserBridgeServer.isForeignHost`: a host by its name that is not the one inside this bundle,
+  or whose file is gone because its app was replaced or removed while it ran). Either way the extension's port drops, it reconnects
   (after 1 second, doubling to 30), and the browser starts the host the manifests now name. Without this, a browser
   that restarted the quit app's host stayed with it until the browser itself was restarted.
 - **PasswordPie 0.3.0 and earlier do not ask.** Started while PasswordPie Dev runs, such a release rewrites Chrome's

@@ -100,17 +100,18 @@ final class BrowserBridgeServer: @unchecked Sendable {
     /// it. The host checked its parent too, but the app decides: that parent, the browser's main process, must be a
     /// signed Chromium browser.
     static let verifiedPeer: Identify = { fd in
+        // A host that is not this app's own only talks to its own app, or is code this app no longer accepts. Told to
+        // leave, it ends its browser's port; the extension reconnects and the browser starts this app's host, which
+        // the manifests now name. Before the signature check: a host whose file was replaced or removed cannot pass it.
+        if let peer = ChromiumBrowserCheck.peerPID(fd),
+           isForeignHost(path: executablePath(of: peer), name: processName(of: peer), ownHost: ownHost) {
+            kill(peer, SIGTERM)
+            return nil
+        }
         guard let identifier = PeerIdentity.verifiedIdentifier(ofPeer: fd, allowed: Set(peers.keys)),
               let browser = peers[identifier] else { return nil }
         guard browser == .chrome else { return (browser, nil) }
-        guard let host = ChromiumBrowserCheck.peerPID(fd) else { return nil }
-        // A host from another copy of PasswordPie only talks to its own app. Told to leave, it ends its browser's
-        // port; the extension reconnects and the browser starts this app's host, which the manifests now name.
-        if isForeignHost(path: executablePath(of: host), ownHost: ownHost) {
-            kill(host, SIGTERM)
-            return nil
-        }
-        guard let parent = ChromiumBrowserCheck.parentPID(of: host),
+        guard let host = ChromiumBrowserCheck.peerPID(fd), let parent = ChromiumBrowserCheck.parentPID(of: host),
               let identity = ChromiumBrowserCheck.identity(ofProcess: parent) else { return nil }
         return (browser, identity)
     }
@@ -122,17 +123,30 @@ final class BrowserBridgeServer: @unchecked Sendable {
         return Bundle.main.url(forAuxiliaryExecutable: "PasswordPieBrowserHost")
     }()
 
-    /// True for a Chrome host that is not this app's own: the other of the two apps' (PasswordPie and PasswordPie Dev
-    /// sign theirs alike), or an older copy's. A browser started it while that app's manifest was in place, and it keeps
-    /// trying this socket once a second for as long as its extension's port stays open.
-    static func isForeignHost(path: String?, ownHost: URL?) -> Bool {
-        guard let path, let ownHost else { return false }
-        return URL(fileURLWithPath: path).resolvingSymlinksInPath().path != ownHost.resolvingSymlinksInPath().path
+    static let hostName = "PasswordPieBrowserHost"
+
+    /// True for a process that is a Chrome host by its name, and not this app's own by its path: the other of the two
+    /// apps' (PasswordPie and PasswordPie Dev sign theirs alike), another copy's, or one whose file is gone (`path` nil:
+    /// its app was replaced or removed while it ran). A browser started it while that app's manifest was in place, and
+    /// it keeps trying this socket once a second for as long as its extension's port stays open. Told by name and path,
+    /// not by signature: it is never let in, only told to leave, and it is the process that connected.
+    static func isForeignHost(path: String?, name: String?, ownHost: URL?) -> Bool {
+        guard let ownHost else { return false }
+        guard let path else { return name == hostName }
+        let executable = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        return executable.lastPathComponent == hostName && executable.path != ownHost.resolvingSymlinksInPath().path
     }
 
+    /// Nil when the file the process runs has been removed.
     static func executablePath(of pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : nil
+    }
+
+    /// The name the kernel keeps for the process, which outlives its file.
+    static func processName(of pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
+        return proc_name(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : nil
     }
 
     /// Fails when the group container is missing or another running copy of PasswordPie already listens.
