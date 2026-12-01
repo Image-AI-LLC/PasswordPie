@@ -1240,8 +1240,9 @@ With Update automatically off, a version that Check Now downloaded waits for Res
 - **A copy that cannot be replaced**: PasswordPie run from the disk image or from Downloads without being moved, or
   kept in a folder you cannot write to. Preferences says "PasswordPie 0.3.0 is available" with **Download…**, which
   opens the releases page in your browser.
-- **A build you made yourself** (`make install`): it is not signed as a release, so the updater leaves it alone and
-  asks GitHub nothing.
+- **A build you made yourself** (`make install`): it is PasswordPie Dev, an app of its own beside the released one
+  (docs/CHANNELS.md, "Your own build"). It is not signed as a release, so the updater leaves it alone and asks GitHub
+  nothing.
 - **PasswordPie 0.1.0** has no updater. Download the current version by hand once; it updates itself from then on.
 - **The first PasswordPie 0.2.0**, downloaded on 2026-11-14 or 15, has no updater either, and it carries the same
   version number as the 0.2.0 that has one. Open Preferences: if there is no Updates section, or About says

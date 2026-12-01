@@ -50,7 +50,8 @@ Releasing, and the listing text, screenshots and privacy answers, are in
 
 ## Safari
 
-The Safari build is embedded into the app's `PasswordPieSafari.appex` by `make install`; turn it on in Safari's
+The Safari build is embedded into the app's `PasswordPieSafari.appex` by `make install` (the app is PasswordPie Dev, and
+Safari lists its extension under that name, beside the released app's); turn it on in Safari's
 Extensions settings (or from the panel's "Enable Safari Extension…" line).
 
 ## Icon
