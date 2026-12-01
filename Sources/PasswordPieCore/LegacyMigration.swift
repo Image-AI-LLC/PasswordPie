@@ -49,6 +49,9 @@ public enum LegacyMigration {
     /// Set in the new domain once the migration ran, whatever it found.
     public static let doneKey = "legacyNamespaceMigrated"
 
+    /// False in PasswordPie Dev, which never had the old ID: its preferences must not start from that build's.
+    public static var applies: Bool { AppNamespace.id == AppNamespace.release }
+
     public struct Services: Sendable {
         public var touchID: String
         public var keyFile: String

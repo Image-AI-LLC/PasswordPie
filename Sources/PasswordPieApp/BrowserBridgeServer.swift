@@ -103,9 +103,36 @@ final class BrowserBridgeServer: @unchecked Sendable {
         guard let identifier = PeerIdentity.verifiedIdentifier(ofPeer: fd, allowed: Set(peers.keys)),
               let browser = peers[identifier] else { return nil }
         guard browser == .chrome else { return (browser, nil) }
-        guard let host = ChromiumBrowserCheck.peerPID(fd), let parent = ChromiumBrowserCheck.parentPID(of: host),
+        guard let host = ChromiumBrowserCheck.peerPID(fd) else { return nil }
+        // A host from another copy of PasswordPie only talks to its own app. Told to leave, it ends its browser's
+        // port; the extension reconnects and the browser starts this app's host, which the manifests now name.
+        if isForeignHost(path: executablePath(of: host), ownHost: ownHost) {
+            kill(host, SIGTERM)
+            return nil
+        }
+        guard let parent = ChromiumBrowserCheck.parentPID(of: host),
               let identity = ChromiumBrowserCheck.identity(ofProcess: parent) else { return nil }
         return (browser, identity)
+    }
+
+    /// The Chrome host inside this app's bundle, the one its host manifests name. Nil for a bare binary, which writes no
+    /// manifest and so takes whatever host a browser has.
+    static let ownHost: URL? = {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
+        return Bundle.main.url(forAuxiliaryExecutable: "PasswordPieBrowserHost")
+    }()
+
+    /// True for a Chrome host that is not this app's own: the other of the two apps' (PasswordPie and PasswordPie Dev
+    /// sign theirs alike), or an older copy's. A browser started it while that app's manifest was in place, and it keeps
+    /// trying this socket once a second for as long as its extension's port stays open.
+    static func isForeignHost(path: String?, ownHost: URL?) -> Bool {
+        guard let path, let ownHost else { return false }
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().path != ownHost.resolvingSymlinksInPath().path
+    }
+
+    static func executablePath(of pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : nil
     }
 
     /// Fails when the group container is missing or another running copy of PasswordPie already listens.

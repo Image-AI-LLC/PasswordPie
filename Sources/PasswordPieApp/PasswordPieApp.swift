@@ -26,6 +26,7 @@ enum PasswordPieMain {
     @MainActor
     private static func migrateFromLegacyNamespace() {
         #if PP_DIRECT
+        guard LegacyMigration.applies else { return }
         LegacyMigration.runOnce(
             legacyPreferences: LegacyMigration.preferences(domain: AppNamespace.legacyID),
             services: LegacyMigration.Services(
@@ -174,6 +175,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
+        #if !DEBUG
+        // Before anything is opened or written: the socket, the shortcut, Chrome's host manifests.
+        OtherApp.makeWayOrExit()
+        #endif
         #if PP_DIRECT
         updates = UpdateCoordinator(environment: .live(isIdle: { [weak self] in self?.isIdleForUpdate ?? false }))
         // An update that was waiting goes in before anything shows; the updater starts the new version.
@@ -546,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if preferencesWindow == nil {
             // The pane list runs to the top of the window, under the title bar. The title stays for the Window menu.
             let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-            window.title = "PasswordPie Preferences"
+            window.title = "\(AppNamespace.appName) Preferences"
             window.titleVisibility = .hidden
             window.applyWarmTitlebar()
             window.isReleasedWhenClosed = false
@@ -837,6 +842,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
             button.image = MenuBarIcon.image()
+            // The released app has no tooltip; PasswordPie Dev says which of the two this pie is.
+            if MenuBarIcon.marksDevelopmentBuild { button.toolTip = AppNamespace.appName }
             button.action = #selector(statusClicked)
             button.target = self
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
@@ -857,7 +864,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(withTitle: "Show PasswordPie", action: #selector(showCenteredAction), keyEquivalent: "")
+        menu.addItem(withTitle: "Show \(AppNamespace.appName)", action: #selector(showCenteredAction), keyEquivalent: "")
         menu.addItem(withTitle: "Preferences…", action: #selector(showPreferencesAction), keyEquivalent: ",")
         menu.addItem(withTitle: browserExtensionsMenuTitle, action: #selector(showBrowserExtensionsAction), keyEquivalent: "")
         menu.addItem(withTitle: session.locked ? "Locked" : "Lock Now", action: #selector(lockNow), keyEquivalent: "")
@@ -890,7 +897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Preferences…", action: #selector(showPreferencesAction), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit PasswordPie", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit \(AppNamespace.appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
         let editItem = NSMenuItem()

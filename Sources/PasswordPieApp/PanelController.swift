@@ -1062,7 +1062,7 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
             add(to: gear, browserExtensionsMenuTitle, #selector(openBrowserExtensions))
             add(to: gear, "Open Database…", #selector(openDatabase))
             gear.addItem(.separator())
-            add(to: gear, "Quit PasswordPie", #selector(quit))
+            add(to: gear, "Quit \(AppNamespace.appName)", #selector(quit))
             return gear
         }
         let major = add(to: gear, "Search Major Fields", #selector(searchMajor))
@@ -1089,7 +1089,7 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         add(to: gear, mergeFromFileMenuTitle, #selector(mergeFromFile))
         if session.hasItemsChangedOnBoth { add(to: gear, changedOnBothMenuTitle, #selector(showChangedOnBoth)) }
         gear.addItem(.separator())
-        add(to: gear, "Quit PasswordPie", #selector(quit))
+        add(to: gear, "Quit \(AppNamespace.appName)", #selector(quit))
         return gear
     }
 
