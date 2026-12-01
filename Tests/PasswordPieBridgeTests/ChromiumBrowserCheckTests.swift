@@ -41,6 +41,11 @@ final class ChromiumBrowserCheckTests: XCTestCase {
         let identity = try XCTUnwrap(ChromiumBrowserCheck.identity(ofProcess: browser.processIdentifier))
         XCTAssertEqual(identity.bundleID, browser.bundleIdentifier)
         XCTAssertFalse(identity.teamID.isEmpty)
-        XCTAssertEqual(identity.bundleURL.standardizedFileURL.path, browser.bundleURL?.standardizedFileURL.path)
+        // A Chromium browser whose app was updated on disk while it runs keeps running from a clone of the old bundle
+        // (`…/<bundle id>.code_sign_clone/…`), and its signature names that clone. The identifier and team still hold.
+        let signed = identity.bundleURL.standardizedFileURL.path
+        if !signed.contains(".code_sign_clone/") {
+            XCTAssertEqual(signed, browser.bundleURL?.standardizedFileURL.path)
+        }
     }
 }
