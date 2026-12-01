@@ -114,6 +114,8 @@ final class IdentifiersTests: XCTestCase {
         XCTAssertTrue(rewrite.contains(#"-c "Set :CFBundleIdentifier $(DEV_ID)" -c "Set :CFBundleName $(DEV_NAME)" "$(1)/Contents/Info.plist""#), rewrite)
         XCTAssertTrue(rewrite.contains(#"-c "Set :CFBundleIdentifier $(DEV_ID).safari""#), rewrite)
         XCTAssertTrue(rewrite.contains(#"-c "Set :CFBundleIdentifier $(DEV_ID).autofill""#), rewrite)
+        // Safari lists an extension under the name in its manifest: without this, two rows both say PasswordPie.
+        XCTAssertTrue(rewrite.contains(#"plutil -replace name -string "$(DEV_NAME)" "$(1)/Contents/PlugIns/$(SAFARI_APPEX)/Contents/Resources/manifest.json""#), rewrite)
         // Rewritten before signing: a signature seals Info.plist.
         let rewritten = try XCTUnwrap(recipe.range(of: "$(call dev_identity,$(APP))")).lowerBound
         let signed = try XCTUnwrap(recipe.range(of: "$(call sign_app_sh,")).lowerBound

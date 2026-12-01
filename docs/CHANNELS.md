@@ -71,7 +71,7 @@ With two bundle IDs each app is asked once.
 
 | | PasswordPie Dev |
 |---|---|
-| Its own | The name and bundle ID. Preferences (`com.passwordpie.dev`). The permissions in System Settings. The Touch ID secret, the remembered key file and the Premium activation (keychain services under `com.passwordpie.dev`). The site icon cache (`~/Library/Caches/com.passwordpie.dev`). The Safari extension (`com.passwordpie.dev.safari`) and the AutoFill provider (`com.passwordpie.dev.autofill`), both listed as PasswordPie Dev |
+| Its own | The name and bundle ID. Preferences (`com.passwordpie.dev`). The permissions in System Settings. The Touch ID secret, the remembered key file and the Premium activation (keychain services under `com.passwordpie.dev`). The site icon cache (`~/Library/Caches/com.passwordpie.dev`). The Safari extension (`com.passwordpie.dev.safari`, which Safari's settings list as PasswordPie Dev: `make install` renames it in the copy of the extension's manifest inside the bundle) and the AutoFill provider (`com.passwordpie.dev.autofill`) |
 | Shared with the release | The App Group container with `bridge.sock` and `agent.sock`. Chrome's host name (`com.passwordpie`) and its host manifests, which the app started last rewrites to its own host. The `passwordpie://` link. The default shortcut. `~/Library/Application Support/PasswordPie` (the default database, the usage counts, the agents' activity log). The signing identifiers of the Chrome host, the `passwordpie` tool and the updater |
 
 - **One of the two runs at a time.** They share the sockets, the shortcut, the link and Chrome's host manifests. The

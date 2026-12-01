@@ -85,11 +85,13 @@ define assemble_app
 endef
 
 # dev_identity <app>: the bundle ID and name of PasswordPie Dev in the bundle's three Info.plist copies (an extension's
-# bundle ID starts with its app's). Before signing: the signature seals them. The files in Sources/ stay the release's.
+# bundle ID starts with its app's), and the name in the Safari extension's manifest, which is what Safari lists it under.
+# Before signing: the signature seals them. The files in Sources/ and the extension's build stay the release's.
 define dev_identity
 	/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $(DEV_ID)" -c "Set :CFBundleName $(DEV_NAME)" "$(1)/Contents/Info.plist"
 	/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $(DEV_ID).safari" -c "Set :CFBundleDisplayName $(DEV_NAME)" "$(1)/Contents/PlugIns/$(SAFARI_APPEX)/Contents/Info.plist"
 	/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $(DEV_ID).autofill" -c "Set :CFBundleDisplayName $(DEV_NAME)" "$(1)/Contents/PlugIns/$(APPEX)/Contents/Info.plist"
+	plutil -replace name -string "$(DEV_NAME)" "$(1)/Contents/PlugIns/$(SAFARI_APPEX)/Contents/Resources/manifest.json"
 endef
 
 # sign_app_sh <app> <codesign flags> <app entitlements> [with-chrome-host]: nested code first, the app last, joined
