@@ -432,10 +432,11 @@ final class MenuController: NSObject, MenuListDelegate, NSPopoverDelegate {
         child.window = window
         levels.append(child)
         place(child)
-        if let parentWindow = parent.window ?? host?.rootWindow {
+        // A delayed hover must never put a floating panel on the desktop without its visible parent.
+        if let parentWindow = parent.window ?? host?.rootWindow, parentWindow.isVisible {
             parentWindow.addChildWindow(window, ordered: .above)
+            window.orderFront(nil)
         }
-        window.orderFront(nil)
         if first, case .rows = content { selectFirst(in: child) }
     }
 

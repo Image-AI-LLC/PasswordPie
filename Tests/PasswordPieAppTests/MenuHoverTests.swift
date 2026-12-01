@@ -8,6 +8,8 @@ import XCTest
 final class MenuHoverTests: XCTestCase {
     private var directory: URL!
     private var window: NSWindow!
+    private var menu: MenuController?
+    private var host: Host?
     /// `MenuController` holds its session unowned.
     private var session: VaultSession?
 
@@ -19,7 +21,10 @@ final class MenuHoverTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        window?.orderOut(nil)
+        menu?.closeAll()
+        menu = nil
+        host = nil
+        window?.close()
         window = nil
         session = nil
         unsetenv("PASSWORDPIE_DB")
@@ -60,7 +65,8 @@ final class MenuHoverTests: XCTestCase {
         menu.host = host
         menu.root.scroll.frame = window.contentView!.bounds
         window.contentView!.addSubview(menu.root.scroll)
-        window.orderFront(nil)
+        self.host = host
+        self.menu = menu
         return (session, menu, host)
     }
 
@@ -136,7 +142,7 @@ final class MenuHoverTests: XCTestCase {
         XCTAssertNil(menu.deepest.list.selectedIndex, "a hover opens without selecting inside")
     }
 
-    func testAnOpenChildStaysOpenWhenThePointerMovesOnItsRow() async {
+    func testAnOpenChildStaysOpenWhenThePointerMovesOnItsRow() async throws {
         let (_, menu, _) = makeMenu()
         menu.reset()
         selectGenerator(menu)
@@ -144,16 +150,50 @@ final class MenuHoverTests: XCTestCase {
         XCTAssertTrue(menu.handle(.right), "Right opens the generator")
         XCTAssertEqual(menu.levels.count, 2)
         let child = menu.deepest
-        let childWindow = child.window
+        let childWindow = try XCTUnwrap(child.window)
+        XCTAssertFalse(childWindow.isVisible, "a hidden root must not put a generator on the desktop")
 
         for _ in 0..<3 { menu.menuList(menu.root.list, pointerMovedTo: generator) }
         await wait(0.4)
         XCTAssertEqual(menu.levels.count, 2)
         XCTAssertTrue(menu.deepest === child, "the open child is neither closed nor reopened")
-        XCTAssertTrue(childWindow?.isVisible ?? false)
+        XCTAssertTrue(menu.deepest.window === childWindow)
+        XCTAssertFalse(childWindow.isVisible)
     }
 
-    func testHoveringASelectedEntryShowsItsDetails() async {
+    func testAChildShowsBesideItsVisibleParentFromTheKeyboardAndFromHover() async throws {
+        var favorite = login("GitHub")
+        favorite.favorite = true
+        let (_, menu, _) = makeMenu(entries: [favorite])
+        menu.reset()
+        window.orderFront(nil)
+        defer {
+            menu.closeAll()
+            window.orderOut(nil)
+        }
+        XCTAssertTrue(window.isVisible)
+
+        // Keyboard: Right on the generator.
+        selectGenerator(menu)
+        XCTAssertTrue(menu.handle(.right), "Right opens the generator")
+        XCTAssertEqual(menu.levels.count, 2)
+        let generatorWindow = try XCTUnwrap(menu.deepest.window)
+        XCTAssertTrue(generatorWindow.isVisible, "a visible root shows the generator")
+        XCTAssertTrue(generatorWindow.parent === window, "the generator hangs from the root window")
+
+        // Hover: the pointer rests on Favorites, the first row.
+        XCTAssertEqual(menu.root.rows.first?.title, "Favorites")
+        menu.menuList(menu.root.list, pointerMovedTo: 0)
+        await wait(0.4)
+        XCTAssertEqual(menu.levels.count, 2)
+        XCTAssertEqual(menu.deepest.rows.map(\.title), ["GitHub"])
+        let favoritesWindow = try XCTUnwrap(menu.deepest.window)
+        XCTAssertTrue(favoritesWindow.isVisible, "a visible root shows the submenu a hover opens")
+        XCTAssertTrue(favoritesWindow.parent === window)
+        XCTAssertFalse(generatorWindow.isVisible, "the generator closed when the hover moved on")
+    }
+
+    func testHoveringASelectedEntryShowsItsDetails() async throws {
         let entry = login("GitHub")
         let (_, menu, _) = makeMenu(entries: [entry])
         // The browser's site section puts the account first, so the showing selects it.
@@ -161,17 +201,24 @@ final class MenuHoverTests: XCTestCase {
         menu.reset()
         XCTAssertEqual(menu.root.selectedRow?.entryID, entry.id)
 
+        // Only this integration check needs a real, ordered anchor for NSPopover.
+        window.orderFront(nil)
+        defer {
+            menu.closeAll()
+            window.orderOut(nil)
+        }
         menu.menuList(menu.root.list, pointerMovedTo: 0)
         XCTAssertFalse(menu.popoverIsOpen, "the first details since launch wait 0.7 s")
-        await wait(1.0)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !menu.popoverIsOpen && ContinuousClock.now < deadline { await wait(0.01) }
         XCTAssertTrue(menu.popoverIsOpen)
         XCTAssertEqual(menu.selectedTitle, "GitHub")
 
-        // Moving on the same row keeps the details as they are.
+        // After the first showing, a new details popover would open synchronously.
+        let detailsWindow = try XCTUnwrap(menu.popoverWindow)
         menu.menuList(menu.root.list, pointerMovedTo: 0)
-        await wait(0.2)
         XCTAssertTrue(menu.popoverIsOpen)
-        menu.closeAll()
+        XCTAssertTrue(menu.popoverWindow === detailsWindow)
     }
 
     func testEmptyDatabaseActionsRunFromReturnAndClick() async {
