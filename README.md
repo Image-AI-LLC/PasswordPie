@@ -30,7 +30,7 @@ More on [passwordpie.com](https://passwordpie.com/). Support: [support@passwordp
 
 ## Building
 
-    make install          # direct channel, installs to ~/Applications
+    make install          # direct channel, installs ~/Applications/PasswordPie Dev.app (its own app: docs/CHANNELS.md)
     make mas-dev          # App Store channel, sandboxed, for local testing
     Scripts/release-direct.sh   # signed, notarized DMG (see docs/CHANNELS.md)
 

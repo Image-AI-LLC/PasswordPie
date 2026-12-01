@@ -5,7 +5,7 @@ App Store builds do not contain direct-only code.
 
 | | Direct (default) | App Store |
 |---|---|---|
-| Build | `swift build` / `make install` / `make dist-direct` | `PP_MAS=1 swift build` / `make mas-dev` / `make dist-mas` |
+| Build | `swift build` / `make install` (PasswordPie Dev, see "Your own build") / `make dist-direct` | `PP_MAS=1 swift build` / `make mas-dev` / `make dist-mas` |
 | Swift flag | `PP_DIRECT` defined | not defined |
 | Sandbox | no (hardened runtime, notarized) | yes (`Entitlements/mas.entitlements`) |
 | Import CSV from Chrome / Apple Passwords | yes | yes |
@@ -59,6 +59,76 @@ Check neither build has an account or a way to reach the site:
     codesign -d --entitlements :- build/mas/PasswordPie.app | grep -c network.client                      # expect 0
     grep -rlE 'api/premium|api/auth' build/mas/PasswordPie.app/Contents/PlugIns/*Safari*/Contents/Resources   # expect nothing
 
+## Your own build (`make install`) is PasswordPie Dev
+
+`make install` installs **`~/Applications/PasswordPie Dev.app`**, bundle ID **`com.passwordpie.dev`**. To macOS it is a
+different app from the released PasswordPie (`com.passwordpie`), and both can be installed on one Mac.
+
+**Why.** macOS keeps each privacy permission (Files and Folders, Accessibility) per bundle ID, together with the
+signature it was granted to. The release is signed with Developer ID and this build with a development certificate.
+Under one bundle ID, installing either one made the other's permissions invalid, and macOS asked again at every switch.
+With two bundle IDs each app is asked once.
+
+| | PasswordPie Dev |
+|---|---|
+| Its own | The name and bundle ID. Preferences (`com.passwordpie.dev`). The permissions in System Settings. The Touch ID secret, the remembered key file and the Premium activation (keychain services under `com.passwordpie.dev`). The site icon cache (`~/Library/Caches/com.passwordpie.dev`). The Safari extension (`com.passwordpie.dev.safari`, which Safari's settings list as PasswordPie Dev: `make install` renames it in the copy of the extension's manifest inside the bundle) and the AutoFill provider (`com.passwordpie.dev.autofill`) |
+| Shared with the release | The App Group container with `bridge.sock` and `agent.sock`. Chrome's host name (`com.passwordpie`) and its host manifests, which the app started last rewrites to its own host. The `passwordpie://` link. The default shortcut. `~/Library/Application Support/PasswordPie` (the default database, the usage counts, the agents' activity log). The signing identifiers of the Chrome host, the `passwordpie` tool and the updater |
+
+- **One of the two runs at a time.** They share the sockets, the shortcut, the link and Chrome's host manifests. The
+  one started second asks before it opens or writes any of them (`OtherApp`): "PasswordPie is running", with **Quit
+  PasswordPie** and **Cancel**. Quit PasswordPie has the other one quit and this one carries on in its place; Cancel,
+  or an other one that has not quit after 5 seconds, ends this one, which has changed nothing. So the one that runs
+  always owns the sockets, and Chrome's manifests point at its host. The released app asks the same about PasswordPie
+  Dev. Only release builds ask: a debug binary or a debug bundle still starts beside the installed app, as the test
+  recipes need, and must be kept off the socket by hand.
+- **A browser keeps the host it started**, and a host only talks to its own app. So a host leaves when the app on the
+  socket is the other of the two (`BridgeError.otherApp`), and the app that runs tells a host from another copy to
+  leave when it connects (`BrowserBridgeServer.isForeignHost`: a host by its name that is not the one inside this bundle,
+  or whose file is gone because its app was replaced or removed while it ran). Either way the extension's port drops, it reconnects
+  (after 1 second, doubling to 30), and the browser starts the host the manifests now name. Without this, a browser
+  that restarted the quit app's host stayed with it until the browser itself was restarted.
+- **PasswordPie 0.3.0 and earlier do not ask.** Started while PasswordPie Dev runs, such a release rewrites Chrome's
+  host manifests to its own host and gets no socket, and the shortcut may open both menus. Quit PasswordPie Dev first.
+- **Telling them apart.** PasswordPie Dev's pie in the menu bar has a small square at its lower left, and its tooltip
+  says PasswordPie Dev. Its menus (Show, Quit, About), the About window, the Preferences window's title and the window
+  that asks about a browser say PasswordPie Dev. Other text says PasswordPie in both.
+- **The two do not talk to each other's parts.** The Chrome host, the Safari extension handler and the `passwordpie`
+  tool inside PasswordPie Dev accept only an app signed as `com.passwordpie.dev`; the released ones accept only
+  `com.passwordpie`. Each starts the app it is inside, and looks for that app by its bundle ID. A `passwordpie` link
+  on the PATH belongs to the app that made it: with the other app running, the tool says the program on `agent.sock`
+  is not PasswordPie.
+- **The `passwordpie://` link** goes to whichever of the two macOS picks; they both claim it. When that is not the one
+  running, it starts and asks as above.
+- **The updater never touches it**: PasswordPie Dev is not a Developer ID build of `com.passwordpie`, so
+  `PasswordPieUpdater check` answers "not eligible" and asks GitHub nothing, and a release's updater only ever
+  replaces the release it is inside.
+- **The first launch starts with no preferences**: choose the database, the shortcut and the rest once, and macOS asks
+  for its permissions once. To start from the released app's preferences instead, before the first launch:
+  `defaults export com.passwordpie - | defaults import com.passwordpie.dev -`. It brings nothing over from the v0.1.0
+  bundle ID (`LegacyMigration` is for the release only).
+- **An earlier `make install`** left `~/Applications/PasswordPie.app`, signed with the development certificate under
+  the release's bundle ID. `make install` removes that copy. It leaves a copy signed with Developer ID or for the App
+  Store alone.
+- **Provisioning profiles** (`APP_PROFILE`, `APPEX_PROFILE`) must be development profiles for `com.passwordpie.dev` and
+  `com.passwordpie.dev.autofill`. Profiles made for `com.passwordpie` do not match this build.
+
+How it is built: the Swift flag `PP_DEV_EXTENSION` (only `make install` passes it) selects `com.passwordpie.dev` in
+`AppNamespace.id` and `BridgeConstants.appIdentifier`, and the Makefile rewrites the bundle ID and name in the three
+`Info.plist` copies inside the bundle before signing (`dev_identity`). The name on screen and the mark in the menu bar
+follow the bundle's name (`AppNamespace.appName`), so a copy renamed PasswordPie looks like the release. The
+`Info.plist` files in `Sources/` keep the release's IDs, and no other target uses the flag or the rewrite
+(`IdentifiersTests.testTheReleasedAppKeepsItsIdentity`). `swift test -Xswiftc -DPP_DEV_EXTENSION` runs the tests as
+PasswordPie Dev.
+
+Check an installed copy:
+
+    codesign -dvv ~/Applications/"PasswordPie Dev.app" 2>&1 | grep -e '^Identifier=' -e '^Authority=Apple Development'   # Identifier=com.passwordpie.dev
+    pluginkit -m -v -p com.apple.Safari.web-extension | grep passwordpie      # com.passwordpie.dev.safari, beside the release's com.passwordpie.safari
+    ~/Applications/"PasswordPie Dev.app"/Contents/MacOS/PasswordPieUpdater check   # {"status":"notEligible"}
+
+Not changed: a debug binary run from `.build/debug` still reads the release's preferences (its embedded `Info.plist`
+says `com.passwordpie`), and `make mas-dev` still signs `com.passwordpie` with the development certificate.
+
 ## Upgrading from v0.1.0 (the old bundle ID)
 
 The direct build v0.1.0 was `com.oldcai.passwordpie`; everything is `com.passwordpie` since 2026-11-13. macOS sees the new
@@ -96,7 +166,7 @@ Before the build:
    `PasswordPieCore.o`.
 5. The site signs with the private half of `EntitlementToken.publicKey`: see step 7 of "Before Premium can be sold".
 6. Agent access under the release signature. The tool has no version of its own (it reads the app's `Info.plist`), so
-   nothing more is raised. With the installed PasswordPie quit, start the `make dist-direct` bundle once with
+   nothing more is raised. With the installed PasswordPie and PasswordPie Dev quit, start the `make dist-direct` bundle once with
    `open -n -a build/direct/PasswordPie.app --args -agentAccessEnabled YES` and run
    `build/direct/PasswordPie.app/Contents/Helpers/passwordpie status`: "running, locked", "Agent access: on" and the agent
    it sees mean the app and the tool accepted each other's Developer ID signature. `status` asks for nothing, so the

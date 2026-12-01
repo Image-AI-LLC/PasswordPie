@@ -10,9 +10,24 @@ public enum BridgeConstants {
     public static let teamID = "2S468LUF8V"
     public static let appGroup = "2S468LUF8V.com.passwordpie"
     public static let socketName = "bridge.sock"
-    public static let appIdentifier = "com.passwordpie"
+    /// The released app, direct or App Store.
+    public static let releaseAppIdentifier = "com.passwordpie"
+    /// PasswordPie Dev, the app `make install` builds: an app of its own to macOS, so a permission granted to one
+    /// signature is not dropped when the other is installed (docs/CHANNELS.md, "Your own build").
+    public static let developmentAppIdentifier = "com.passwordpie.dev"
+    /// The app this build is, or is part of. The host, the Safari extension handler and the `passwordpie` tool accept
+    /// only this one, so the parts of PasswordPie Dev never talk to the released app, nor the released parts to it.
+    #if PP_DEV_EXTENSION
+    public static let appIdentifier = developmentAppIdentifier
+    public static let otherAppIdentifier = releaseAppIdentifier
+    #else
+    public static let appIdentifier = releaseAppIdentifier
+    public static let otherAppIdentifier = developmentAppIdentifier
+    #endif
+    /// The same in both: one host signature, one host name, one socket.
     public static let chromeHostIdentifier = "com.passwordpie.browser-host"
-    public static let safariExtensionIdentifier = "com.passwordpie.safari"
+    /// An extension's bundle ID starts with its app's.
+    public static let safariExtensionIdentifier = "\(appIdentifier).safari"
     /// The native messaging host name the extension connects to (extension 0.5.0 and later).
     public static let nativeHostName = "com.passwordpie"
     /// The name the Chrome Web Store extension up to 0.4.0 connects to, from before the move to `com.passwordpie`. The app
@@ -35,6 +50,9 @@ public enum BridgeError: Error, Equatable {
     case pathTooLong
     case frameTooLarge
     case closed
+    /// The app that answers on the socket is the other of the two apps (PasswordPie for a part of PasswordPie Dev, and
+    /// the reverse), validly signed by our team.
+    case otherApp
     case system(Int32)
 }
 
@@ -272,13 +290,26 @@ public enum BridgeClient {
         return try BridgeSocket.readFrame(fd, reader: &reader, pending: &pending)
     }
 
-    /// A connection to the app, checked to be PasswordPie.
+    /// A connection to the app, checked to be PasswordPie: the one this build is part of. The other of the two apps is
+    /// refused as `otherApp`, so that Chrome's host can leave (it belongs to an app that is not the one running); anything
+    /// else as `EPERM`.
     public static func connect(path: String? = nil, verifyServer: Bool = true) throws -> Int32 {
         let fd = try BridgeSocket.connect(path: path ?? BridgeSocket.defaultPath())
-        if verifyServer, PeerIdentity.verifiedIdentifier(ofPeer: fd, allowed: [BridgeConstants.appIdentifier]) == nil {
+        guard verifyServer else { return fd }
+        let either: Set<String> = [BridgeConstants.appIdentifier, BridgeConstants.otherAppIdentifier]
+        if let refusal = refusal(forServer: PeerIdentity.verifiedIdentifier(ofPeer: fd, allowed: either)) {
             close(fd)
-            throw BridgeError.system(EPERM)
+            throw refusal
         }
         return fd
+    }
+
+    /// Nil when `identifier`, the verified signing identifier of the app on the socket, is this build's app.
+    public static func refusal(forServer identifier: String?) -> BridgeError? {
+        switch identifier {
+        case BridgeConstants.appIdentifier: return nil
+        case BridgeConstants.otherAppIdentifier: return .otherApp
+        default: return .system(EPERM)
+        }
     }
 }

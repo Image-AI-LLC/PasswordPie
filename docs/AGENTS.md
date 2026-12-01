@@ -823,7 +823,8 @@ model in the provider's records; an owner who approves the wrong thing.
 ### On your own Mac
 
 With a direct build that has agent access: the release, or `make install` from this repository (signed with your Apple
-Development identity; it replaces the copy in `~/Applications`). Ten minutes, in the order of the acceptance list.
+Development identity; it is PasswordPie Dev, `~/Applications/PasswordPie Dev.app`, an app of its own beside the release:
+docs/CHANNELS.md, "Your own build"). Ten minutes, in the order of the acceptance list.
 
 | Step | Do | Expect |
 |---|---|---|
@@ -864,7 +865,7 @@ Activity and browser fill all run.
    `2S468LUF8V` and its identifier (`com.passwordpie.browser-host`, `com.passwordpie.cli` with
    `Entitlements/cli.entitlements`, then the app with `Entitlements/direct.entitlements` less its AutoFill line): the app
    and the tool check each other's signature.
-2. Quit the installed PasswordPie (both would answer the browser's socket), and start the bundle with `open -n -a`:
+2. Quit the installed PasswordPie or PasswordPie Dev (both would answer the browser's socket), and start the bundle with `open -n -a`:
 
        --env PASSWORDPIE_DB=<test.kdbx> --env PASSWORDPIE_PASSWORD=<its password> --env PASSWORDPIE_SHOW=1
        --env PASSWORDPIE_STATUS_FILE=<status.json> --env PASSWORDPIE_AGENT_APPROVE=@<steps file>

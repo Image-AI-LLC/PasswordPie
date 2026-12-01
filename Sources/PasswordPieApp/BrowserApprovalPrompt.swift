@@ -1,5 +1,6 @@
 import AppKit
 import PasswordPieBridge
+import PasswordPieCore
 import SwiftUI
 
 /// The question asked once per browser built on Chromium, the first time its extension connects (docs/UX.md, "Other
@@ -69,7 +70,7 @@ enum BrowserApprovalPrompt {
             styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: true
         )
         panel.contentView = view
-        panel.title = "PasswordPie"
+        panel.title = AppNamespace.appName
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.isReleasedWhenClosed = false
@@ -150,7 +151,7 @@ struct BrowserApprovalView: View {
                     .frame(width: iconColumn)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("PasswordPie")
+                    Text(AppNamespace.appName)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Palette.secondaryText(dark: dark))
                     Text(BrowserApprovalPrompt.title(identity))

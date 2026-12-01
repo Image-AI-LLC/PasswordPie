@@ -14,7 +14,12 @@ CLI_ID := com.passwordpie.cli
 # or uploaded to the Chrome Web Store. Needs Node and pnpm.
 SAFARI_EXT := extension/.output/safari-mv3
 PREFIX ?= $(HOME)/Applications
-DEST := $(PREFIX)/$(APP)
+# `make install` builds PasswordPie Dev, an app of its own beside the released one (docs/CHANNELS.md, "Your own build").
+# macOS keeps a privacy permission per bundle ID with the signature it was granted to: under the release's bundle ID,
+# this build (development certificate) and the release (Developer ID) dropped each other's permissions at every install.
+DEV_ID := com.passwordpie.dev
+DEV_NAME := PasswordPie Dev
+DEST := $(PREFIX)/$(DEV_NAME).app
 # Touch ID's keychain item follows this signing identity. Ad-hoc signatures change
 # every rebuild, so a later build can no longer read the saved master password.
 SIGN_ID ?= Apple Development: Xun Cai (Y743SM6XYD)
@@ -79,6 +84,16 @@ define assemble_app
 	$(if $(3),mkdir -p "$(2)/Contents/Helpers" && cp "$(1)/$(CLI)" "$(2)/Contents/Helpers/passwordpie")
 endef
 
+# dev_identity <app>: the bundle ID and name of PasswordPie Dev in the bundle's three Info.plist copies (an extension's
+# bundle ID starts with its app's), and the name in the Safari extension's manifest, which is what Safari lists it under.
+# Before signing: the signature seals them. The files in Sources/ and the extension's build stay the release's.
+define dev_identity
+	/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $(DEV_ID)" -c "Set :CFBundleName $(DEV_NAME)" "$(1)/Contents/Info.plist"
+	/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $(DEV_ID).safari" -c "Set :CFBundleDisplayName $(DEV_NAME)" "$(1)/Contents/PlugIns/$(SAFARI_APPEX)/Contents/Info.plist"
+	/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $(DEV_ID).autofill" -c "Set :CFBundleDisplayName $(DEV_NAME)" "$(1)/Contents/PlugIns/$(APPEX)/Contents/Info.plist"
+	plutil -replace name -string "$(DEV_NAME)" "$(1)/Contents/PlugIns/$(SAFARI_APPEX)/Contents/Resources/manifest.json"
+endef
+
 # sign_app_sh <app> <codesign flags> <app entitlements> [with-chrome-host]: nested code first, the app last, joined
 # with && so it also works inside one shell line.
 sign_app_sh = $(if $(4),codesign --force $(2) --identifier $(HOST_ID) --entitlements Entitlements/browser-host.entitlements "$(1)/Contents/MacOS/$(HOST)" && codesign --force $(2) --identifier $(UPDATER_ID) "$(1)/Contents/MacOS/$(UPDATER)" && codesign --force $(2) --identifier $(CLI_ID) --entitlements Entitlements/cli.entitlements "$(1)/Contents/Helpers/passwordpie" && )codesign --force $(2) --entitlements Entitlements/safari-extension.entitlements "$(1)/Contents/PlugIns/$(SAFARI_APPEX)" && codesign --force $(2) --entitlements $(call ents,Entitlements/autofill-extension.entitlements) "$(1)/Contents/PlugIns/$(APPEX)" && codesign --force $(2) --entitlements $(3) "$(1)"
@@ -86,11 +101,15 @@ sign_app_sh = $(if $(4),codesign --force $(2) --identifier $(HOST_ID) --entitlem
 # sign_app: the same, as one recipe line.
 sign_app = $(call sign_app_sh,$(1),$(2),$(3),$(4))
 
-# Your own install also trusts the Premium test key (`PP_DEV_EXTENSION`, see EntitlementToken.trustedKeys), whose private
-# half is public for the mock site. Distributed builds do not.
+# Your own install is PasswordPie Dev (`PP_DEV_EXTENSION` compiles its namespace in, `dev_identity` names the bundle).
+# It also trusts the Premium test key (see EntitlementToken.trustedKeys), whose private half is public for the mock
+# site. Distributed builds do neither.
+# An earlier `make install` left $(PREFIX)/PasswordPie.app under the release's bundle ID: that copy is removed, and one
+# signed as a release (Developer ID, App Store) is left alone.
 install: extension $(call ents,Entitlements/direct.entitlements) $(call ents,Entitlements/autofill-extension.entitlements)
 	swift build -c release -Xswiftc -DPP_DEV_EXTENSION
 	$(call assemble_app,$$(swift build -c release -Xswiftc -DPP_DEV_EXTENSION --show-bin-path),$(APP),host)
+	$(call dev_identity,$(APP))
 	@if security find-identity -v -p codesigning | grep -F -q "$(SIGN_ID)"; then \
 		$(call sign_app_sh,$(APP),--sign "$(SIGN_ID)",$(call ents,Entitlements/direct.entitlements),host); \
 	else \
@@ -98,6 +117,9 @@ install: extension $(call ents,Entitlements/direct.entitlements) $(call ents,Ent
 		$(call sign_app_sh,$(APP),--sign -,$(call ents,Entitlements/direct.entitlements),host); \
 	fi
 	mkdir -p "$(PREFIX)"
+	@old="$(PREFIX)/$(APP)"; if [ -d "$$old" ] && codesign -dvv "$$old" 2>&1 | grep -q -e '^Authority=Apple Development' -e '^Signature=adhoc'; then \
+		rm -rf "$$old" && echo "Removed $$old: an earlier make install, under the release's bundle ID"; \
+	fi
 	rm -rf "$(DEST)"
 	cp -R "$(APP)" "$(DEST)"
 	@echo "Installed $(DEST)"

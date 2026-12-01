@@ -128,12 +128,14 @@ npm i --prefix "$W/node" puppeteer-core@24 hyperframes@0.9
 export PUPPETEER="$W/node/node_modules/puppeteer-core/lib/esm/puppeteer/puppeteer-core.js" HYPERFRAMES="$W/node/node_modules/.bin/hyperframes"
 swiftc -O tools/ppvideo.swift -o "$W/ppvideo" && export PPVIDEO="$W/ppvideo"
 
-# 1. The app, as `make install` builds it, in its own preferences domain so nothing of the installed app is used.
-#    The browser host only talks to an app signed as com.passwordpie, so only the bundle ID changes.
+# 1. The app, as `make install` builds it (PasswordPie Dev, com.passwordpie.dev), in its own preferences domain and
+#    under the release's name, so nothing of an installed app is used, and its menus and its pie in the menu bar are
+#    the release's. Its browser host only talks to an app signed as com.passwordpie.dev, so the signing identifier
+#    stays and only the bundle ID and the name change.
 (cd ../../.. && make install PREFIX="$W/build")
-A="$W/promo/PasswordPie.app"; mkdir -p "$W/promo"; cp -R "$W/build/PasswordPie.app" "$A"; rm -rf "$A/Contents/PlugIns"
-/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.passwordpie.promo" "$A/Contents/Info.plist"
-codesign --force --sign "Apple Development: Xun Cai (Y743SM6XYD)" --identifier com.passwordpie \
+A="$W/promo/PasswordPie.app"; mkdir -p "$W/promo"; cp -R "$W/build/PasswordPie Dev.app" "$A"; rm -rf "$A/Contents/PlugIns"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.passwordpie.promo" -c "Set :CFBundleName PasswordPie" "$A/Contents/Info.plist"
+codesign --force --sign "Apple Development: Xun Cai (Y743SM6XYD)" --identifier com.passwordpie.dev \
   --entitlements ../../../build/noprofile/direct.entitlements "$A"
 
 # 2. The demo vault with a Fernway login (demo vault from the marketing repo; its password is not a secret).
@@ -152,9 +154,11 @@ defaults write $D chromeSyncEnabled -bool NO; defaults write $D "touchIDDeclined
 defaults write $D lockOnIdle -bool NO                 # read at launch; otherwise it locks after 5 idle minutes
 defaults write $D panelTopLeft -string "{445, 716}"   # the panel right beside the form (window at 95,118)
 
-# 3. Quit the installed PasswordPie (it holds ⌘\ and the extension's socket), start this one, and unlock it:
+# 3. Quit the installed PasswordPie and PasswordPie Dev (either holds ⌘\ and the extension's socket; with PasswordPie
+#    running, this one would ask to take over), start this one, and unlock it:
 #    ⌘\, type pie-demo-only, Return. Then Premium, with the test key that only make install builds trust:
 osascript -e 'tell application id "com.passwordpie" to quit'
+osascript -e 'tell application id "com.passwordpie.dev" to quit'    # an error here only says it is not installed
 open -a "$A"
 open -a "$A" "$(node ../../../Scripts/mint-activation-link.mjs 3)"
 
@@ -176,9 +180,9 @@ node build.mjs
 ```
 
 Afterwards: quit the promo app and Chrome, `defaults delete com.passwordpie.promo`, remove the test activation
-(`security delete-generic-password -s com.passwordpie.account -a activation`: the release build keeps it where the
-installed app does, so check before activating that no such item exists. Do not read it back with `security … -w`: that
-puts a keychain password prompt on the screen), and `open ~/Applications/PasswordPie.app`, which
+(`security delete-generic-password -s com.passwordpie.dev.account -a activation`: the build keeps it where an installed
+PasswordPie Dev does, so check before activating that no such item exists. Do not read it back with `security … -w`: that
+puts a keychain password prompt on the screen), and open the app you use again, which
 writes its own Chrome host manifest back.
 
 Things that bit:

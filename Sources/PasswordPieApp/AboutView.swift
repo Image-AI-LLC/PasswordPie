@@ -1,8 +1,10 @@
+import PasswordPieCore
 import SwiftUI
 
 /// Copy for the About window. The Majestic Million list is CC BY 3.0, not CC BY-SA.
 enum AboutCopy {
-    static let menuTitle = "About PasswordPie"
+    /// Names this build: "About PasswordPie Dev" in the app `make install` builds.
+    static let menuTitle = "About \(AppNamespace.appName)"
     static let repositoryURL = URL(string: "https://github.com/Image-AI-LLC/PasswordPie")!
     static let repositoryLabel = "github.com/Image-AI-LLC/PasswordPie"
     static let attribution = "Site popularity in search comes from the [Majestic Million](https://majestic.com/reports/majestic-million), licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)."
@@ -54,7 +56,7 @@ struct AboutView: View {
                 .frame(width: 46, height: 48)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text("PasswordPie").font(.system(size: 24, weight: .semibold))
+                Text(AppNamespace.appName).font(.system(size: 24, weight: .semibold))
                 Text(version)
                     .foregroundStyle(.secondary)
             }

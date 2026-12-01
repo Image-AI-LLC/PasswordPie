@@ -5,9 +5,46 @@ import XCTest
 /// The direct build v0.1.0 shipped as `com.oldcai.passwordpie`. These cover what an upgrade to `com.passwordpie` brings
 /// over (TECH_DESIGN: .agent/development/20261113/rename-com-passwordpie).
 final class AppNamespaceTests: XCTestCase {
+    /// `make install` (`PP_DEV_EXTENSION`) builds PasswordPie Dev, with a namespace of its own (docs/CHANNELS.md, "Your
+    /// own build"). `swift test -Xswiftc -DPP_DEV_EXTENSION` runs the first half of each `#if` here.
     func testTheNamespaceIsTheOwnDomain() {
-        XCTAssertEqual(AppNamespace.id, "com.passwordpie")
+        XCTAssertEqual(AppNamespace.release, "com.passwordpie")
+        XCTAssertEqual(AppNamespace.development, "com.passwordpie.dev")
         XCTAssertEqual(AppNamespace.legacyID, "com.oldcai.passwordpie")
+        #if PP_DEV_EXTENSION
+        XCTAssertEqual(AppNamespace.id, "com.passwordpie.dev")
+        #else
+        XCTAssertEqual(AppNamespace.id, "com.passwordpie")
+        #endif
+    }
+
+    /// Each of the two apps names itself, and knows the other: the one started second asks to take over (OtherApp).
+    func testEachAppNamesItselfAndTheOther() {
+        XCTAssertEqual(AppNamespace.releaseName, "PasswordPie")
+        XCTAssertEqual(AppNamespace.developmentName, "PasswordPie Dev")
+        // The name on screen is the bundle's: `make install` names its bundle PasswordPie Dev. Anything else, a bare
+        // binary and these tests included, is PasswordPie.
+        XCTAssertEqual(AppNamespace.appName(bundleName: "PasswordPie Dev"), "PasswordPie Dev")
+        XCTAssertEqual(AppNamespace.appName(bundleName: "PasswordPie"), "PasswordPie")
+        XCTAssertEqual(AppNamespace.appName(bundleName: nil), "PasswordPie")
+        XCTAssertEqual(AppNamespace.appName(bundleName: "xctest"), "PasswordPie")
+        XCTAssertEqual(AppNamespace.appName, "PasswordPie")
+        #if PP_DEV_EXTENSION
+        XCTAssertEqual(AppNamespace.otherID, "com.passwordpie")
+        XCTAssertEqual(AppNamespace.otherName, "PasswordPie")
+        #else
+        XCTAssertEqual(AppNamespace.otherID, "com.passwordpie.dev")
+        XCTAssertEqual(AppNamespace.otherName, "PasswordPie Dev")
+        #endif
+    }
+
+    /// PasswordPie Dev never had the old ID: it must not bring over that build's preferences.
+    func testOnlyTheReleaseBringsOverTheOldNamespace() {
+        #if PP_DEV_EXTENSION
+        XCTAssertFalse(LegacyMigration.applies)
+        #else
+        XCTAssertTrue(LegacyMigration.applies)
+        #endif
     }
 
     func testEveryNameMapsToTheOneEarlierBuildsUsed() {
@@ -15,15 +52,26 @@ final class AppNamespaceTests: XCTestCase {
         XCTAssertEqual(AppNamespace.legacyName(for: "com.passwordpie.keyfile"), "com.oldcai.passwordpie.keyfile")
         XCTAssertEqual(AppNamespace.legacyName(for: "com.passwordpie.account.dev"), "com.oldcai.passwordpie.account.dev")
         XCTAssertNil(AppNamespace.legacyName(for: "com.passwordpiex"))
+        // PasswordPie Dev's names begin like the release's, and no earlier build had them.
+        XCTAssertNil(AppNamespace.legacyName(for: "com.passwordpie.dev"))
+        XCTAssertNil(AppNamespace.legacyName(for: "com.passwordpie.dev.keyfile"))
+        XCTAssertNil(AppNamespace.legacyName(for: "com.passwordpie.dev.account"))
+        XCTAssertEqual(AppNamespace.legacyName(for: "com.passwordpie.developer"), "com.oldcai.passwordpie.developer")
         XCTAssertNil(AppNamespace.legacyName(for: "org.example.passwordpie"))
     }
 
     func testTouchIDKeepsItsSecretUnderTheBundleID() {
+        #if PP_DEV_EXTENSION
+        XCTAssertEqual(TouchIDSecretStore().service, "com.passwordpie.dev")
+        #else
         XCTAssertEqual(TouchIDSecretStore().service, "com.passwordpie")
+        #endif
     }
 
+    /// App Store Connect's product IDs, whatever the build.
     func testProductIDsAreInTheNewNamespace() {
         XCTAssertEqual(PremiumPlan.yearly.productID, "com.passwordpie.premium.yearly")
+        XCTAssertEqual(PremiumPlan.lifetime.productID, "com.passwordpie.premium.lifetime")
     }
 }
 

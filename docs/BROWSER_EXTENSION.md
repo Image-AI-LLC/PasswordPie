@@ -59,7 +59,8 @@ other one is:
 | Safari appex (client) | not checked: inside Safari's sandbox, securityd cannot read the app's bundle and the check fails with `EPERM`. It relies on the app checking it, and on the socket being in the team's group container (owner-only), which another sandboxed app cannot reach. **Known gap:** a non-sandboxed process of the same user can take the socket over. It then learns the origin (scheme, host, port) of each tab the Safari extension reports, which is never a path or query, and it can answer with a fill of its own choosing. It never gets a credential from PasswordPie. Closing this needs a server proof the sandbox can check, such as a shared keychain item, which needs provisioning profiles (post-merge list). |
 
 An ad-hoc signed build fails the check, so it never fills: test with `make install`, which signs with the development
-certificate. The team is read from the signing information (`kSecCodeInfoTeamIdentifier`), which also holds for builds the
+certificate. That build is PasswordPie Dev: its app is `com.passwordpie.dev` and its Safari appex
+`com.passwordpie.dev.safari`, and its parts accept those in place of the two above (CHANNELS.md, "Your own build"). The team is read from the signing information (`kSecCodeInfoTeamIdentifier`), which also holds for builds the
 App Store re-signs.
 
 Framing is the same as Chrome native messaging: a 32-bit little-endian length, then that many bytes of UTF-8 JSON. Frames
@@ -310,7 +311,8 @@ the browser as its own shortcut does, locked or not; a request while the panel i
 and returns nothing.
 
 When the app did not get the request, the Chrome host and the Safari extension handler, both inside `PasswordPie.app`,
-look for it by bundle identifier (`AppLaunch`). Not running: they start that app and send the request again for up to
+look for it by bundle identifier (`AppLaunch`; the parts of PasswordPie Dev look for PasswordPie Dev, and start the app
+they are inside). Not running: they start that app and send the request again for up to
 7 seconds. Running: they only retry for 2 seconds, and answer `app-not-responding` if it still says nothing. The
 extension waits 12 seconds for this answer instead of 5; Safari's tries use 1-second timeouts to stay inside that. Only
 `show` starts the app: a tab report never does. With no answer (Chrome cannot find the host because PasswordPie is not
@@ -537,7 +539,10 @@ several. This extension with an older app sends one extra field the app ignores 
 
 - The host manifest's `allowed_origins` lists one extension ID, `BridgeConstants.chromeExtensionID`: the Chrome Web Store
   item's, `ebgkjnfglbkeckkknmeakpkbdpjndjhk`. `CHROME_KEY` in `extension/manifest.ts` is that item's public key, so an
-  unpacked build (`pnpm build:chrome`) has the same ID and connects to any direct build, released or `make install`.
+  unpacked build (`pnpm build:chrome`) has the same ID and connects to any direct build, released or `make install`
+  (whichever of the two runs: one runs at a time, and the one started last rewrote the host manifests to its own
+  host. A host a browser still has from the other app leaves, and the browser starts the right one. CHANNELS.md, "Your
+  own build").
   `extension/tests/extension-id.test.ts` fails if the key and the Swift constant disagree. The store package
   (`pnpm zip:chrome-store`) leaves the key out, because the store rejects a manifest with one.
 - That key is public, as every store item's is, so anyone can load an unpacked extension with this ID. It takes Developer
@@ -556,6 +561,13 @@ several. This extension with an older app sends one extra field the app ignores 
   still running the old code fails the app's signature check ("the code on disk does not match what is running") on
   every connection, so the extension would stay disconnected and the panel would keep offering "Add Chrome Extension…".
   While the app is not running, a new host keeps trying to connect every second.
+- A host also ends when it is not the running app's own. It exits when the app on the socket is the other of the two
+  apps, PasswordPie or PasswordPie Dev (`BridgeError.otherApp`); and the app sends `SIGTERM` to a connecting host whose
+  executable is not the one inside its own bundle, or is gone from the disk (`BrowserBridgeServer.isForeignHost`: both
+  apps sign their hosts as `com.passwordpie.browser-host`, so the path tells them apart; this is before the signature
+  check, which a host whose file was replaced cannot pass, and it only ever ends the process that connected). A browser restarts the host of an app the moment that
+  app quits, from the manifest still in place; when the other app then starts and rewrites the manifests, that host
+  would otherwise wait for its own app for as long as the browser runs.
 - The app writes the host manifests at launch (direct channel only), pointing at the host inside the running app bundle,
   into every Chromium browser's profiles folder that exists, and again when a Chromium browser starts.
 - **App Store channel: no Chrome in v1.** A sandboxed app cannot write into Chrome's `NativeMessagingHosts` folder, and a

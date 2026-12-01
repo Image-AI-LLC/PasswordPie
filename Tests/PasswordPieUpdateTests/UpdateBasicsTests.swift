@@ -108,7 +108,7 @@ final class UpdateScheduleTests: XCTestCase {
 final class ReleasePolicyTests: XCTestCase {
     func testTheReleasePolicyNamesOurTeamAndApp() {
         XCTAssertEqual(ReleasePolicy.teamID, BridgeConstants.teamID)
-        XCTAssertEqual(ReleasePolicy.appIdentifier, BridgeConstants.appIdentifier)
+        XCTAssertEqual(ReleasePolicy.appIdentifier, BridgeConstants.releaseAppIdentifier)
         let policy = ReleasePolicy.release
         for requirement in [policy.installed, policy.image, policy.app] {
             XCTAssertTrue(requirement.contains("anchor apple generic"), requirement)

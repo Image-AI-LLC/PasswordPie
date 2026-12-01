@@ -57,9 +57,17 @@ final class Relay: @unchecked Sendable {
     /// ends, the host exits rather than reconnecting: the app quit, or was updated, and an update replaces this executable
     /// too. A host still running the old code fails the app's signature check on every connection, so Chrome must start
     /// the new one, which it does when the extension's port reconnects.
+    /// It also exits when the app on the socket is the other of the two apps (PasswordPie and PasswordPie Dev): the
+    /// browser started this host from a manifest that the app now running has rewritten to its own host, and the
+    /// extension's reconnect starts that one (docs/CHANNELS.md, "Your own build").
     func runAppSide() -> Never {
         while true {
-            guard let fd = try? BridgeClient.connect() else {
+            let fd: Int32
+            do {
+                fd = try BridgeClient.connect()
+            } catch BridgeError.otherApp {
+                exit(0)
+            } catch {
                 sleep(1)
                 continue
             }

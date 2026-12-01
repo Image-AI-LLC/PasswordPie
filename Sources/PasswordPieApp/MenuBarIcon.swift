@@ -1,4 +1,5 @@
 import AppKit
+import PasswordPieCore
 
 /// The selected B-keyhole pie, traced from `art/source/mark.svg` (24 units, y down).
 enum MenuBarIcon {
@@ -11,12 +12,25 @@ enum MenuBarIcon {
     static let dotCenter = NSPoint(x: 14.6, y: 14.6)
     static let dotRadius: CGFloat = 2.6
 
+    /// PasswordPie Dev (`make install`) marks its pie, so the two apps can be told apart in the menu bar. By the name
+    /// it shows, like everything else that tells them apart (`AppNamespace.appName`).
+    static let marksDevelopmentBuild = AppNamespace.appName == AppNamespace.developmentName
+    /// The mark (flipped, y down): a small square at the lower left, in a cut-out border. A square in the other corner,
+    /// so it is never read as the silent-use dot.
+    static let developmentMark = NSRect(x: 0.6, y: 12.2, width: 5.2, height: 5.2)
+
     /// The keyhole stays transparent; macOS supplies light/dark/highlighted tinting. `dot`: a small neutral dot (never
-    /// orange: it is not a warning) after a silent use by an agent.
-    static func image(dot: Bool = false) -> NSImage {
+    /// orange: it is not a warning) after a silent use by an agent. `development`: PasswordPie Dev's mark.
+    static func image(dot: Bool = false, development: Bool = marksDevelopmentBuild) -> NSImage {
         let image = NSImage(size: size, flipped: true) { _ in
             NSColor.black.setFill()
             path().fill()
+            if development {
+                NSGraphicsContext.current?.compositingOperation = .clear
+                NSBezierPath(rect: developmentMark.insetBy(dx: -1.4, dy: -1.4)).fill()
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                NSBezierPath(rect: developmentMark).fill()
+            }
             if dot {
                 let ring = dotRadius + 1.4
                 NSGraphicsContext.current?.compositingOperation = .clear
