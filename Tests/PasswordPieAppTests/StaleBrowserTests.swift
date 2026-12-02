@@ -716,6 +716,19 @@ final class FillPageInFrontTests: XCTestCase {
         XCTAssertEqual(typed, [keystrokes])
     }
 
+    func testReturnOnALoginWithNoOpenableAddressNeverAsksAndTypesAfterTheFocusPause() throws {
+        let id = try github(url: "")
+        session.signInPageCheck = { _, _ in
+            XCTFail("no website to open, so no page to compare")
+            return nil
+        }
+        session.fill(id, .fillOrOpen)
+        XCTAssertEqual(events, ["hide", "type"])
+        XCTAssertEqual(pauses, [VaultSession.focusPause])
+        XCTAssertTrue(pages.isEmpty)
+        XCTAssertEqual(typed, [keystrokes])
+    }
+
     func testOpenAndFillAndFillNeverAskAboutThePage() throws {
         let id = try github()
         session.signInPageCheck = { _, _ in

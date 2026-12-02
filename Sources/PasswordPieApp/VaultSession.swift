@@ -1725,14 +1725,14 @@ final class VaultSession: ObservableObject {
         // Return on a login, over a browser: when the page in front already is a sign-in page of the account, with the
         // caret in its form, the keystrokes go there, as ⇧Return's do, instead of opening the site again in a new tab.
         // Asked after the panel gave the keyboard back, right before typing, so it is about the page as it is then.
-        if mode == .fillOrOpen, let check = signInPageCheck?(entry, website) {
+        if mode == .fillOrOpen, let address, let check = signInPageCheck?(entry, website) {
             hidePanel?()
             afterFillPause(Self.focusPause) { [weak self] in
                 check { onSignInPage in
                     guard let self else { return }
-                    if onSignInPage || address == nil {
+                    if onSignInPage {
                         self.typeKeystrokes(keystrokes)
-                    } else if let address {
+                    } else {
                         self.openWebPage(address)
                         self.afterFillPause(Self.pageLoadPause) { [weak self] in self?.typeKeystrokes(keystrokes) }
                     }
