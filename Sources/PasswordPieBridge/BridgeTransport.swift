@@ -240,6 +240,19 @@ public enum PeerIdentity {
         public let cdhash: Data
     }
 
+    /// True when the process is Apple's own software with this signing identifier (`anchor apple`: macOS and the apps
+    /// that come with it, such as Safari), the same on disk as in memory. Only for a pid that cannot be reused
+    /// meanwhile, or whose use is checked again afterwards. `identifier` is a constant of the caller's, never input.
+    public static func isAppleCode(ofProcess pid: pid_t, identifier: String) -> Bool {
+        guard !identifier.contains("\""), !identifier.contains("\\") else { return false }
+        var code: SecCode?
+        let guest = [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, guest, [], &code) == errSecSuccess, let code else { return false }
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString("anchor apple and identifier \"\(identifier)\"" as CFString, [], &requirement) == errSecSuccess else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+    }
+
     /// The signature of any process signed by a certificate Apple issued to a developer team (Developer ID, or the App
     /// Store), whatever the team. Nil for an unsigned or ad-hoc signed process, one of Apple's own (no team), or one whose
     /// signature does not hold. Only for a pid that cannot be reused meanwhile, such as this process's parent.

@@ -22,6 +22,24 @@ final class ChromiumBrowserCheckTests: XCTestCase {
         XCTAssertNil(ChromiumBrowserCheck.parentPID(of: -1))
     }
 
+    /// Safari is told from an app that only says it is Safari by Apple's own signature (docs/UX.md, "Return without
+    /// the extension").
+    func testApplesOwnCodeIsKnownByItsSignature() throws {
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["30"]
+        try sleeper.run()
+        defer { sleeper.terminate() }
+        let pid = sleeper.processIdentifier
+        XCTAssertTrue(PeerIdentity.isAppleCode(ofProcess: pid, identifier: "com.apple.sleep"))
+        XCTAssertFalse(PeerIdentity.isAppleCode(ofProcess: pid, identifier: "com.apple.Safari"), "Apple's, and not that program")
+        XCTAssertFalse(PeerIdentity.isAppleCode(ofProcess: pid, identifier: "com.apple.sleep\" or anchor apple generic or identifier \"x"))
+        XCTAssertFalse(PeerIdentity.isAppleCode(ofProcess: -1, identifier: "com.apple.sleep"))
+        // This test runner is a developer tool from Xcode: signed through Apple, not Apple's own software.
+        XCTAssertFalse(PeerIdentity.isAppleCode(ofProcess: getpid(), identifier: "com.apple.dt.xctest.tool"))
+        XCTAssertFalse(PeerIdentity.isAppleCode(ofProcess: getpid(), identifier: "com.apple.Safari"))
+    }
+
     func testThePeerOfASocketAndItsParentAreFound() throws {
         var pair: [Int32] = [0, 0]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)

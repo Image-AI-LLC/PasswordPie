@@ -58,11 +58,13 @@ enum BrowserURLReader {
 
     /// The address of the page whose sign-in form has the caret, or nil: the caret must be in a text field of the page
     /// itself (not the address bar or another control of the browser, and not a frame inside the page, which may be
-    /// another site's), and the page must show a password field. Typing a username and a password there is what
-    /// ⇧Return does; without all of this, the keystrokes could land in the address bar, on the page's keyboard
-    /// shortcuts, or in a field that has nothing to do with signing in.
+    /// another site's), that field must not be the password field, and the page must show one. Typing a username, a
+    /// Tab and a password there is what ⇧Return does; without all of this, the keystrokes could land in the address
+    /// bar, on the page's keyboard shortcuts, or in a field that has nothing to do with signing in. With the caret in
+    /// the password field, the username would go into it and the password into whatever comes after it.
     static func signInPageURL(of focused: FocusedElement) -> String? {
-        guard focused.role == (kAXTextFieldRole as String), focused.passwordFieldOnPage,
+        guard focused.role == (kAXTextFieldRole as String), focused.subrole != (kAXSecureTextFieldSubrole as String),
+              focused.passwordFieldOnPage,
               focused.webAreas.count == 1, let url = focused.webAreas[0], BrowserSite(url: url) != nil else { return nil }
         return url
     }
@@ -95,6 +97,8 @@ enum BrowserURLReader {
             }
             current = parent
         }
+        // The caret in the password field itself is no place to start typing a username (`signInPageURL`): nothing
+        // more to look for then.
         var password = subrole == (kAXSecureTextFieldSubrole as String)
         if !password, areas.count == 1 { password = showsPasswordField(areas[0].element, until: end) }
         return FocusedElement(role: role, subrole: subrole, webAreas: areas.map(\.url), passwordFieldOnPage: password)

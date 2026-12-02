@@ -463,8 +463,8 @@ sign-in page. Now it looks at the page in front first:
 
 | The page in front | Return |
 |---|---|
-| A page of the account's site that shows a password box, with the caret in one of the page's fields | Types the username and password into this page, as ⇧Return does. No new tab |
-| Anything else: another site, no password box, the caret in the address bar or nowhere, a frame inside the page | Opens the account's website in a new tab and types there, as before |
+| A page of the account's site that shows a password box, with the caret in the username field (a text field of the page that is not the password box) | Types the username and password into this page, as ⇧Return does. No new tab |
+| Anything else: another site, no password box, the caret in the password box, in the address bar or nowhere, a frame inside the page | Opens the account's website in a new tab and types there, as before |
 
 PasswordPie reads this from the browser's window with the Accessibility access it already has for typing, after the
 panel has closed and right before it types. It is as careful as it is because typing is blind: keys go wherever the
@@ -472,6 +472,12 @@ caret is. In the address bar they would go to the search suggestions; with the c
 page's keyboard shortcuts. So when PasswordPie cannot tell that the caret is in a sign-in form of the account's own
 site, it opens the website as it always did. It reads only where the caret is and whether the page has a password
 box, never what is typed in any field. Put the caret in the username field before you press `⌘\`.
+
+It does this only in a browser it can tell by its signature: Safari, or a browser built on Chromium signed by its
+developer. Any app can call itself a browser and say it shows your bank's sign-in page; PasswordPie does not type a
+password on Return into an app on its word alone. A browser that has to restart first ("A browser that updated
+itself") cannot be told that way, so there Return opens the website as before. ⇧Return types into the app in front,
+whatever it is, as it always did: that is what it is for.
 
 ### An account you pick on another site's sign-in page
 
@@ -579,8 +585,9 @@ new tab instead of filling the page you were on.
   be. For another browser it names it: **Restart “ego lite” to Reconnect**. The line is not a button:
   PasswordPie does not quit your browser. Restart the browser when it suits you (Chrome shows **Relaunch** in its own
   menu), and the line is gone.
-- **Until then, Return still works where it safely can.** On the account's own sign-in page, with the caret in the
-  form, Return types the username and password into that page ("Return without the extension", above).
+- **Until then, ⇧Return types as in any app, and Return opens the website in a new tab.** PasswordPie cannot tell
+  which browser this is before it restarts, and on Return it types only into a browser it can tell ("Return without
+  the extension", above).
 
 **When it does not apply.**
 
@@ -604,9 +611,11 @@ that word. Nothing that would have been refused before is let in.
 3. Press `⌘\` on github.com/login again: the same group, and Return fills. Before, the first line was
    **Add Chrome Extension…**.
 4. Quit PasswordPie and open it again, Chrome still not relaunched. Press `⌘\` in Chrome: the first line is
-   **Restart Chrome to Reconnect**. Click the username field, press `⌘\`, pick the account, Return: the
-   username and password are typed into this page, and no new tab opens.
+   **Restart Chrome to Reconnect**.
 5. Relaunch Chrome. Press `⌘\`: the line is gone, and Return fills through the extension.
+6. Return without the extension: in a Chrome profile that does not have it, open github.com/login, click the
+   username field, press `⌘\`, pick the account, Return. The username and password are typed into this page, and no
+   new tab opens. Click the address bar first and do it again: a new tab opens, as before.
 
 ### Other browsers built on Chrome
 

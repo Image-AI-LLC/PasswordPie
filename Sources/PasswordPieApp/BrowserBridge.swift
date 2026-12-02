@@ -393,16 +393,13 @@ final class BrowserBridge: ObservableObject {
         identityOfRunning = { front in
             guard let bundleID = front.bundleID,
                   let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
-            let pid = app.processIdentifier
-            let ruling = browsers.rule(ChromiumBrowserCheck.check(ofProcess: pid)) {
-                #if PP_DIRECT
-                KernelCode.status(ofProcess: pid)
-                #else
-                nil
-                #endif
+            return Self.verifiedChromiumBrowser(app.processIdentifier, browsers: browsers)
+        }
+        isVerifiedBrowser = { pid, browser in
+            switch browser {
+            case .chrome: Self.verifiedChromiumBrowser(pid, browsers: browsers) != nil
+            case .safari: PeerIdentity.isAppleCode(ofProcess: pid, identifier: Self.safariBundleID)
             }
-            guard case .browser(let identity) = ruling else { return nil }
-            return identity
         }
         // A browser process that must restart changes the panel's first line; the panel follows `objectWillChange`.
         browsers.restartChanged = { [weak self] in
@@ -908,26 +905,50 @@ final class BrowserBridge: ObservableObject {
         }
     }
 
+    /// The process `pid` as a browser built on Chromium, by the full check or by a recorded hash
+    /// (`VerifiedBrowsers.rule`); nil for anything else. It lets nobody in: a connection is ruled on by its own check.
+    nonisolated static func verifiedChromiumBrowser(_ pid: pid_t, browsers: VerifiedBrowsers) -> ChromiumBrowserIdentity? {
+        let ruling = browsers.rule(ChromiumBrowserCheck.check(ofProcess: pid)) {
+            #if PP_DIRECT
+            KernelCode.status(ofProcess: pid)
+            #else
+            nil
+            #endif
+        }
+        guard case .browser(let identity) = ruling else { return nil }
+        return identity
+    }
+
     /// Which page's sign-in form has the caret in the browser process, read with Accessibility. Replaced in tests.
     var readSignInPage: @Sendable (pid_t) -> String? = { BrowserURLReader.signInPage(pid: $0) }
+    /// Whether the process really is the browser its bundle ID says: Safari as Apple signed it, or a browser built
+    /// on Chromium by the full check or a recorded hash. An app's bundle ID and its accessibility tree are its own
+    /// words: any app can say it is a browser on a sign-in page of any site. Replaced in tests.
+    var isVerifiedBrowser: @Sendable (pid_t, BridgeBrowser) -> Bool = { _, _ in false }
+    /// The process of the app in front now. Replaced in tests.
+    var frontmostPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
     /// Return on a login this bridge could not fill (`VaultSession.signInPageCheck`): nil when the fill is not for a
     /// browser that is in front, and then Return opens the website as before. Otherwise the check, to start once the
-    /// panel has given the keyboard back: it reads the browser's window off the main thread and answers whether the
-    /// keystrokes may go into the page in front (`typesIntoPageInFront`).
+    /// panel has given the keyboard back. Off the main thread, it makes sure the process is the browser it says it is
+    /// (`isVerifiedBrowser`) and reads its window; then it answers whether the keystrokes may go into the page in
+    /// front (`typesIntoPageInFront`), which also takes that browser still being the app in front: the keystrokes go
+    /// to whatever is.
     func signInPageCheck(_ entry: VaultEntry, website: String?) -> ((@escaping @MainActor (Bool) -> Void) -> Void)? {
         signInPageCheck(entry, website: website, front: fillTarget())
     }
 
     func signInPageCheck(_ entry: VaultEntry, website: String?, front: FrontApp?) -> ((@escaping @MainActor (Bool) -> Void) -> Void)? {
-        guard let front, front.inFront, let pid = front.pid, Self.browser(forBundleID: front.bundleID) != nil else { return nil }
+        guard let front, front.inFront, let pid = front.pid, let browser = Self.browser(forBundleID: front.bundleID) else { return nil }
         let read = readSignInPage
-        return { answer in
+        let verified = isVerifiedBrowser
+        return { [weak self] answer in
             DispatchQueue.global(qos: .userInitiated).async {
-                let page = read(pid)
+                let page = verified(pid, browser) ? read(pid) : nil
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        answer(typesIntoPageInFront(entry: entry, preferredWebsite: website, signInPageURL: page))
+                        let stillInFront = self?.frontmostPID() == pid
+                        answer(stillInFront && typesIntoPageInFront(entry: entry, preferredWebsite: website, signInPageURL: page))
                     }
                 }
             }

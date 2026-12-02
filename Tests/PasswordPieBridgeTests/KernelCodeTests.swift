@@ -104,6 +104,70 @@ final class KernelCodeChannelTests: XCTestCase {
 }
 
 #if PP_DIRECT
+/// What a scripted kernel answers: C calls cannot capture, so the script is here.
+private enum ScriptedKernel {
+    nonisolated(unsafe) static var hashes: [UInt8] = []
+    nonisolated(unsafe) static var hashReads = 0
+    nonisolated(unsafe) static var flags: UInt32 = 0
+
+    static let call: KernelCode.CSOps = { _, operation, buffer, size in
+        switch operation {
+        case KernelCode.cdhashOperation:
+            let value = hashes[min(hashReads, hashes.count - 1)]
+            hashReads += 1
+            memset(buffer, Int32(value), size)
+            return 0
+        case KernelCode.statusOperation:
+            buffer?.storeBytes(of: flags, as: UInt32.self)
+            return 0
+        default:
+            errno = ENOENT
+            return -1
+        }
+    }
+}
+
+/// One answer from the kernel is three calls: they must be about one program.
+final class KernelCodeReadTests: XCTestCase {
+    func testAProcessThatBecameAnotherProgramDuringTheReadGivesNothing() {
+        ScriptedKernel.flags = KernelCodeStatus.valid
+        // The same program before and after the flags were read.
+        ScriptedKernel.hashes = [0xAA, 0xAA]
+        ScriptedKernel.hashReads = 0
+        let steady = KernelCode.status(ofProcess: getpid(), csops: ScriptedKernel.call)
+        XCTAssertEqual(steady?.cdhash, Data(repeating: 0xAA, count: 20))
+        XCTAssertEqual(steady?.flags, KernelCodeStatus.valid)
+        XCTAssertEqual(ScriptedKernel.hashReads, 2, "read before the flags and again after them")
+        // An exec in between: the first hash was the old program's, the flags are the new one's.
+        ScriptedKernel.hashes = [0xAA, 0xBB]
+        ScriptedKernel.hashReads = 0
+        XCTAssertNil(KernelCode.status(ofProcess: getpid(), csops: ScriptedKernel.call))
+    }
+
+    /// Why the hash is read twice: a pid and a start time do not name a program.
+    func testAnExecKeepsThePidAndTheStartTimeAndBringsAnotherProgram() throws {
+        // A shell that waits for a line, then execs sleep.
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", "read line; exec /bin/sleep 30"]
+        let input = Pipe()
+        shell.standardInput = input
+        try shell.run()
+        defer { shell.terminate() }
+        let pid = shell.processIdentifier
+        let before = try XCTUnwrap(KernelCode.status(ofProcess: pid))
+        input.fileHandleForWriting.write(Data("go\n".utf8))
+        var after = before
+        let deadline = Date().addingTimeInterval(5)
+        while after.cdhash == before.cdhash, Date() < deadline {
+            usleep(20_000)
+            after = KernelCode.status(ofProcess: pid) ?? after
+        }
+        XCTAssertNotEqual(after.cdhash, before.cdhash, "another program")
+        XCTAssertEqual(after.start, before.start, "in the same process")
+    }
+}
+
 /// The system layer with real processes and no window: a team-signed program is copied to a folder of its own and
 /// started, then the file is replaced by another signed program, as a browser's updater replaces the browser. The
 /// process is started suspended and never runs a line of its code: the kernel has loaded its signature by then, which

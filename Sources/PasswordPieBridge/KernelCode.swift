@@ -7,6 +7,7 @@ import Foundation
 // at exec and checks every page against it. See docs/BROWSER_EXTENSION.md, "A browser updated on disk".
 
 /// When a process started. With its pid it names one process for good: a pid is given out again, the pair is not.
+/// It does not name one program: a process that execs keeps both, and runs another program afterwards.
 public struct ProcessStart: Hashable, Sendable {
     public let seconds: UInt64
     public let microseconds: UInt64
@@ -64,7 +65,7 @@ public struct KernelCodeStatus: Equatable, Sendable {
 /// the public SDK, so it is looked up by name and declared here. Direct channel only: the App Store build has no Chrome
 /// host, and none of this.
 public enum KernelCode {
-    private typealias CSOps = @convention(c) (pid_t, UInt32, UnsafeMutableRawPointer?, Int) -> Int32
+    typealias CSOps = @convention(c) (pid_t, UInt32, UnsafeMutableRawPointer?, Int) -> Int32
 
     /// `int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize)`, in libSystem. Nil should a later
     /// macOS drop it: every caller then gets no status, and falls back to refusing.
@@ -72,24 +73,36 @@ public enum KernelCode {
         unsafeBitCast($0, to: CSOps.self)
     }
 
-    private static let statusOperation: UInt32 = 0
-    private static let cdhashOperation: UInt32 = 5
-    private static let teamOperation: UInt32 = 14
+    static let statusOperation: UInt32 = 0
+    static let cdhashOperation: UInt32 = 5
+    static let teamOperation: UInt32 = 14
     /// The kernel hands out the first 20 bytes of the code directory's hash, whatever the hash type, and takes no
     /// other buffer size.
     private static let cdhashLength = 20
 
-    /// The kernel's view of the process `pid`, or nil when it has no signature, is gone, or its pid went to another
-    /// process while this read. The flags are read last: `CS_VALID` is never set again once cleared and `CS_DEBUGGED`
-    /// never cleared once set, so flags that are good after the hash was read were good when it was read. The start
-    /// time is the same before and after, so one process answered all three.
+    /// The kernel's view of the process `pid`, or nil when it has no signature, is gone, or was not one program in
+    /// one process for the whole read. The answers come from separate calls, so they are tied together here:
+    ///
+    /// - The start time is the same before and after: the pid did not go to another process in between.
+    /// - The hash is read first and again last, and must be the same: the process did not exec another program in
+    ///   between (an exec keeps the pid and the start time, and brings a new hash and new flags).
+    /// - The flags are read between the two: for one program, `CS_VALID` is never set again once cleared and
+    ///   `CS_DEBUGGED` never cleared once set, so flags that are good then were good when the hash was first read.
     public static func status(ofProcess pid: pid_t) -> KernelCodeStatus? {
-        guard pid > 0, let csops, let start = ProcessStart.of(pid) else { return nil }
+        guard let csops else { return nil }
+        return status(ofProcess: pid, csops: csops)
+    }
+
+    /// `csops` is the kernel call, replaced in tests.
+    static func status(ofProcess pid: pid_t, csops: CSOps) -> KernelCodeStatus? {
+        guard pid > 0, let start = ProcessStart.of(pid) else { return nil }
         var hash = [UInt8](repeating: 0, count: cdhashLength)
         guard csops(pid, cdhashOperation, &hash, hash.count) == 0 else { return nil }
         let team = teamID(of: pid, csops)
         var flags: UInt32 = 0
-        guard csops(pid, statusOperation, &flags, MemoryLayout<UInt32>.size) == 0,
+        guard csops(pid, statusOperation, &flags, MemoryLayout<UInt32>.size) == 0 else { return nil }
+        var again = [UInt8](repeating: 0, count: cdhashLength)
+        guard csops(pid, cdhashOperation, &again, again.count) == 0, again == hash,
               ProcessStart.of(pid) == start else { return nil }
         return KernelCodeStatus(flags: flags, cdhash: Data(hash), teamID: team, start: start)
     }

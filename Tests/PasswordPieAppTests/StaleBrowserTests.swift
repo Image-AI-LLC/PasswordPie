@@ -177,14 +177,19 @@ final class VerifiedBrowsersTests: XCTestCase {
 
     func testRecordsAreSafeFromManyThreads() {
         let browsers = browsers()
+        // As many programs as one browser keeps, so none is dropped whatever the order.
+        let programs = VerifiedBrowsers.hashesPerBrowser
         DispatchQueue.concurrentPerform(iterations: 200) { index in
-            let hash = Data(repeating: UInt8(index % 7), count: 20)
+            let hash = Data(repeating: UInt8(index % programs + 1), count: 20)
             _ = browsers.ruleConnection(from: pid_t(index % 5 + 1), passed(chrome, hash)) { nil }
             _ = browsers.ruleConnection(from: pid_t(index % 5 + 1), .unverified) { kernel(Data(repeating: 0xEE, count: 20)) }
             _ = browsers.identity(forCDHash: hash)
             _ = browsers.mustRestart(pid_t(index % 5 + 1))
         }
-        XCTAssertEqual(browsers.identity(forCDHash: Data(repeating: 6, count: 20)), chrome)
+        for program in 1...programs {
+            XCTAssertEqual(browsers.identity(forCDHash: Data(repeating: UInt8(program), count: 20)), chrome)
+        }
+        XCTAssertNil(browsers.identity(forCDHash: Data(repeating: 0xEE, count: 20)), "never verified, never recorded")
     }
 
     private final class Current: @unchecked Sendable {
@@ -762,8 +767,9 @@ final class FillPageInFrontTests: XCTestCase {
             BrowserURLReader.signInPageURL(of: Focused(role: field, subrole: nil, webAreas: [page], passwordFieldOnPage: true)), page,
             "the username field of a page that shows a password field"
         )
-        XCTAssertEqual(
-            BrowserURLReader.signInPageURL(of: Focused(role: field, subrole: kAXSecureTextFieldSubrole as String, webAreas: [page], passwordFieldOnPage: true)), page
+        XCTAssertNil(
+            BrowserURLReader.signInPageURL(of: Focused(role: field, subrole: kAXSecureTextFieldSubrole as String, webAreas: [page], passwordFieldOnPage: true)),
+            "the caret in the password field: the username would be typed into it, and the password into what follows"
         )
         XCTAssertNil(
             BrowserURLReader.signInPageURL(of: Focused(role: field, subrole: nil, webAreas: [], passwordFieldOnPage: false)),
@@ -790,7 +796,9 @@ final class FillPageInFrontTests: XCTestCase {
 
     // MARK: The bridge's check
 
-    private func bridgeCheck(front: FrontApp?, page: String?, website: String? = nil) async -> Bool? {
+    /// `verified` is whether the app's signature says it is the browser it calls itself; `frontNow` the app in front
+    /// when the answer comes.
+    private func bridgeCheck(front: FrontApp?, page: String?, website: String? = nil, verified: Bool = true, frontNow: pid_t? = nil) async -> Bool? {
         let session = VaultSession(writes: .inline)
         self.session = session
         let bridge = BrowserBridge(session: session, defaults: defaults)
@@ -799,8 +807,14 @@ final class FillPageInFrontTests: XCTestCase {
             read.pids.append(pid)
             return page
         }
+        bridge.isVerifiedBrowser = { pid, browser in
+            read.verified.append("\(pid) \(browser.rawValue)")
+            return verified
+        }
+        bridge.frontmostPID = { frontNow ?? front?.pid }
         guard let check = bridge.signInPageCheck(entry(), website: website, front: front) else {
             XCTAssertTrue(read.pids.isEmpty, "nothing is read for an app that is no browser in front")
+            XCTAssertTrue(read.verified.isEmpty)
             return nil
         }
         let answered = expectation(description: "answered")
@@ -810,12 +824,42 @@ final class FillPageInFrontTests: XCTestCase {
             answered.fulfill()
         }
         await fulfillment(of: [answered], timeout: 5)
-        XCTAssertEqual(read.pids, [front?.pid].compactMap { $0 }, "that browser's own process is read")
+        XCTAssertEqual(read.verified.count, 1, "its signature is checked every time")
+        XCTAssertEqual(read.pids, verified ? [front?.pid].compactMap { $0 } : [], "only a verified browser's own process is read")
         return result
     }
 
     private final class Read: @unchecked Sendable {
         var pids: [pid_t] = []
+        var verified: [String] = []
+    }
+
+    func testAnAppThatOnlySaysItIsABrowserIsNeverTypedInto() async {
+        // Its bundle ID and its accessibility tree are its own words: a sign-in page of the account's site, it says.
+        let fake = FrontApp(bundleID: BrowserBridge.chromeBundleID, bundleURL: URL(fileURLWithPath: "/tmp/Fake Chrome.app"), inFront: true, pid: 4242)
+        let unverified = await bridgeCheck(front: fake, page: "https://github.com/login", verified: false)
+        XCTAssertEqual(unverified, false, "Return opens the website in the real browser, as before")
+        let fakeSafari = FrontApp(bundleID: BrowserBridge.safariBundleID, bundleURL: URL(fileURLWithPath: "/tmp/Safari.app"), inFront: true, pid: 77)
+        let unsigned = await bridgeCheck(front: fakeSafari, page: "https://github.com/login", verified: false)
+        XCTAssertEqual(unsigned, false)
+    }
+
+    func testNothingIsTypedWhenAnotherAppCameToTheFrontMeanwhile() async {
+        let chromeApp = FrontApp(bundleID: BrowserBridge.chromeBundleID, bundleURL: URL(fileURLWithPath: "/tmp/Test Chrome.app"), inFront: true, pid: 4242)
+        let moved = await bridgeCheck(front: chromeApp, page: "https://github.com/login", frontNow: 9999)
+        XCTAssertEqual(moved, false, "the keystrokes would go to that app")
+        let same = await bridgeCheck(front: chromeApp, page: "https://github.com/login", frontNow: 4242)
+        XCTAssertEqual(same, true)
+    }
+
+    func testByItselfTheBridgeVerifiesNoBrowserItWasNotGivenACheckFor() {
+        // The real check is set where the bridge is made; this process is neither Safari nor a Chromium browser.
+        let session = VaultSession(writes: .inline)
+        self.session = session
+        let bridge = BrowserBridge(session: session, defaults: defaults)
+        XCTAssertFalse(bridge.isVerifiedBrowser(getpid(), .chrome))
+        XCTAssertFalse(bridge.isVerifiedBrowser(getpid(), .safari))
+        XCTAssertNil(BrowserBridge.verifiedChromiumBrowser(getpid(), browsers: VerifiedBrowsers()))
     }
 
     func testTheBridgeAsksOnlyOfABrowserThatIsInFront() async {

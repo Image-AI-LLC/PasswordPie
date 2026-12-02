@@ -709,9 +709,14 @@ Why this is sound. A code directory hash names one program: its code pages, its 
 identifier and its team are all sealed by it. The hash was recorded only after that program was read from disk and
 proven to be a Chromium browser signed by a certificate Apple issued to that team. The kernel then says the running
 process is still exactly that program, and it checks every page the process loads against that hash. So the process
-is the browser the full check saw, whatever happened to the file since. Nothing new is let in: a genuine old browser
-binary passes the full check today from wherever it sits on disk, so anyone who could present a process with a
-recorded hash could present the same program with its file in place.
+is the browser the full check saw, whatever happened to the file since.
+
+Nothing is let in that the full check would refuse. Both vouch for the same thing, the browser's main executable (and
+through its hash its Info.plist, entitlements, identifier and team); neither validates the rest of the bundle, the
+frameworks and helper apps, which the full check never did: it is a check of running code, not `codesign --deep` of
+the app. And a genuine old browser binary passes the full check today from wherever it sits on disk, so anyone who can
+present a process with a recorded hash can present the same program with its file in place. The fallback is stricter
+in one respect: it refuses a process that was ever debugged, which the full check does not look at.
 
 The fallback is tried on any failure of the disk-bound check, not only on -67034: while an update is half written
 the check fails with other errors (a missing file, a seal that does not hold yet), and the proof does not depend on
@@ -726,11 +731,14 @@ any program a browser. So the records end when PasswordPie quits. That gap is ac
 person sees in it.
 
 The pid. The kernel is asked about the same pid the full check was just given, a little later. It is trusted no
-longer than the full check trusts it: `KernelCode.status` reads the process's start time before and after its three
-reads and gives nothing if it changed (one process answered all three, and the flags are read last: `CS_VALID` is
-never set again once cleared, `CS_DEBUGGED` never cleared once set), and `BrowserBridgeServer.kernelStatus` counts the
-answer only if the host is still that process's child afterwards. A browser that ended in between leaves the host to
-launchd, so a pid given to another process meanwhile is never taken for the browser.
+longer than the full check trusts it. `KernelCode.status` ties its separate reads to one program in one process: the
+start time is the same before and after (the pid did not go to another process), and the hash is read first and again
+last and must be the same (the process did not exec another program in between: an exec keeps pid and start time).
+The flags are read between the two hash reads; for one program `CS_VALID` is never set again once cleared and
+`CS_DEBUGGED` never cleared once set, so good flags then were good when the hash was first read.
+`BrowserBridgeServer.kernelStatus` then counts the answer only if the host is still that process's child. A browser
+that ended in between leaves the host to launchd, so a pid given to another process meanwhile is never taken for the
+browser.
 
 4. **The host lets the app decide.** The host is started for one connection and keeps nothing, so it cannot know a
    recorded browser. When its own full check of its parent does not pass, it no longer exits if the kernel says the
@@ -778,14 +786,24 @@ Chromium browser the value of the toolbar's address field. The walk is bounded (
 0.3 s deadline) and runs off the main thread. It needs Accessibility to be granted already and never asks for it.
 
 - Without a connected extension it is the only source, for the "this site" list. Fill then types keystrokes as before.
-- Return on a login, when no extension can fill it and a browser is in front, asks one more thing before it opens the
-  account's website: which element has the keyboard in that browser (`kAXFocusedUIElement`, read after the panel gave
-  the keyboard back, right before typing; `BrowserURLReader.signInPage`). When that is a text field of the page itself
-  (one `AXWebArea` above it, so neither the address bar nor a frame inside the page), the page shows a password field
-  (`AXSecureTextField`, looked for within the same bounds), and the page's own address (`AXURL`) is on a site of the
-  account by the rule a fill follows (`typesIntoPageInFront`), the keystrokes go into that page, as ⇧Return's do.
-  Otherwise the website opens and is typed into as before (`VaultSession.fill`). Until 2026-12-02 Return always
-  opened the website again without the extension, also on the account's own sign-in page.
+- Return on a login, when no extension can fill it and a browser is in front, asks more before it opens the
+  account's website (`BrowserBridge.signInPageCheck`, after the panel gave the keyboard back, right before typing):
+  1. Is the app the browser it says it is? A bundle ID and an accessibility tree are an app's own words, and any app
+     can say it is a browser on a sign-in page of any site. So the process must be Safari as Apple signed it
+     (`PeerIdentity.isAppleCode`, `anchor apple`), or a browser built on Chromium by the full check or a recorded hash
+     (`BrowserBridge.verifiedChromiumBrowser`). The person's Allow is not needed for this: nothing goes through the
+     extension. A browser that must restart first is not verified, so Return opens the website for it as before.
+  2. Which element has the keyboard (`kAXFocusedUIElement`, `BrowserURLReader.signInPage`)? It must be a text field
+     of the page itself (one `AXWebArea` above it, so neither the address bar nor a frame inside the page), not the
+     password field (the keystrokes are username, Tab, password), and the page must show a password field
+     (`AXSecureTextField`, looked for within the same bounds).
+  3. Is the page's own address (`AXURL`) on a site of the account, by the rule a fill follows
+     (`typesIntoPageInFront`), and is that browser still the app in front when the answer comes?
+
+  Then the keystrokes go into that page, as ⇧Return's do. Otherwise the website opens and is typed into as before
+  (`VaultSession.fill`). Until 2026-12-02 Return always opened the website again without the extension, also on the
+  account's own sign-in page. What it cannot know: whether the field with the caret is the username field of the
+  sign-in form, or another text field of that page.
 - With the extension, it checks the extension's last report. Safari asks for access per site, and a tab the extension may
   not see sends no report, so the last one goes stale. When the window shows another site than the report, the window wins
   (`resolvedPageURL`), so Return opens a new tab instead of waiting on a tab that will never answer.
