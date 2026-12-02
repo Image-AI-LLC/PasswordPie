@@ -91,7 +91,7 @@ final class OtherAppTests: XCTestCase {
         let server = try String(contentsOf: Self.root.appendingPathComponent("Sources/PasswordPieApp/BrowserBridgeServer.swift"), encoding: .utf8)
         let evict = try XCTUnwrap(server.range(of: "isForeignHost(path: executablePath(of: peer), name: processName(of: peer), ownHost: ownHost) {\n            kill(peer, SIGTERM)\n            return nil\n        }"))
         XCTAssertLessThan(evict.lowerBound, try XCTUnwrap(server.range(of: "PeerIdentity.verifiedIdentifier(ofPeer: fd, allowed: Set(peers.keys))")).lowerBound)
-        XCTAssertLessThan(evict.lowerBound, try XCTUnwrap(server.range(of: "ChromiumBrowserCheck.identity(ofProcess: parent)")).lowerBound)
+        XCTAssertLessThan(evict.lowerBound, try XCTUnwrap(server.range(of: "Self.browser(ofHost: host, browsers: browsers)")).lowerBound)
     }
 
     func testPasswordPieDevMarksItsPieInTheMenuBar() throws {

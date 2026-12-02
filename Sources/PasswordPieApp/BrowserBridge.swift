@@ -43,6 +43,16 @@ func browserFillPlan(entry: VaultEntry, mode: FillMode, preferredWebsite: String
     return .newTab(website: website, url: url)
 }
 
+/// Return on a login that no extension can fill, over a browser: whether the keystrokes go into the page in front
+/// instead of a new tab. `signInPageURL` is the page whose sign-in form has the caret, as Accessibility read it
+/// (`BrowserURLReader.signInPageURL`), or nil. True when that page is on a site of the account, by the rule a fill
+/// through the extension follows (same registrable domain, no step down from https).
+func typesIntoPageInFront(entry: VaultEntry, preferredWebsite: String?, signInPageURL: String?) -> Bool {
+    guard let signInPageURL, !entry.password.isEmpty else { return false }
+    if let preferredWebsite, BrowserSite.allowsFill(entryWebsite: preferredWebsite, pageURL: signInPageURL) { return true }
+    return SiteSuggestions.matchingWebsite(of: entry, pageURL: signInPageURL) != nil
+}
+
 /// The page the browser is on. The extension's report is current while it can see the tab, but a tab it has no access to
 /// (Safari asks per site) sends nothing, and its last report goes stale. The address read from the window then wins.
 func resolvedPageURL(extensionURL: String?, windowURL: String?) -> String? {
@@ -65,30 +75,69 @@ enum ExtensionBanner: Equatable {
     case enableSafari
     /// Over a browser built on Chromium the person said no to: opens the question again. `name` is the browser's.
     case allowBrowser(name: String)
+    /// Over a browser whose extension tried to connect and cannot until the browser restarts: it updated itself on
+    /// disk before it connected to this run of PasswordPie (`VerifiedBrowsers`). `subject` is the browser as the line
+    /// names it (`restartSubject`). It says what to do and does nothing itself: PasswordPie does not quit a browser.
+    case restartBrowser(subject: String)
 
     var title: String {
         switch self {
         case .addChrome: "Add Chrome Extension…"
         case .enableSafari: "Enable Safari Extension…"
         case .allowBrowser(let name): "Allow “\(name)” to Fill Passwords…"
+        case .restartBrowser(let subject): "Restart \(subject) to Reconnect"
         }
     }
 
     var browserBundleID: String {
         switch self {
-        case .addChrome, .allowBrowser: BrowserBridge.chromeBundleID
+        case .addChrome, .allowBrowser, .restartBrowser: BrowserBridge.chromeBundleID
         case .enableSafari: BrowserBridge.safariBundleID
         }
+    }
+
+    /// False for a line that only says something: it is no button, and a click does nothing.
+    var isAction: Bool {
+        if case .restartBrowser = self { return false }
+        return true
+    }
+
+    /// Google's own browsers, by the short names the rest of the app uses for them.
+    private static let googleNames = [
+        "com.google.Chrome": "Chrome",
+        "com.google.Chrome.beta": "Chrome Beta",
+        "com.google.Chrome.dev": "Chrome Dev",
+        "com.google.Chrome.canary": "Chrome Canary"
+    ]
+
+    /// How the restart line names the browser in front: Chrome and its channels plainly, any other by its own name
+    /// in quotes, as the allow line does. The name comes from the app, which no signature vouches for here, so it is
+    /// never shown as PasswordPie's own words.
+    static func restartSubject(bundleID: String?, name: String?) -> String {
+        if let bundleID, let google = googleNames[bundleID] { return google }
+        let name = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "This Browser" : "“\(name)”"
     }
 }
 
 /// Which banner the panel shows for the app that was in front, if any. `chromeInFront` is whether an extension speaks
 /// for the Chrome profile in front: one connected in another profile does not count. Other browsers built on Chromium
 /// get Chrome's line, except one the person did not allow: `deniedName` is its name, and its line asks again.
-func extensionBanner(frontBundleID: String?, chromeInFront: Bool, safariEnabled: Bool, chromeSupported: Bool, deniedName: String? = nil) -> ExtensionBanner? {
+/// `restartSubject` is set when the browser process in front is one whose extension tried to connect and must restart
+/// first (`VerifiedBrowsers.mustRestart`): the extension is there, so neither adding it nor allowing the browser is
+/// what is missing, and its line says to restart. A browser without the extension never tried, and keeps Chrome's line.
+func extensionBanner(
+    frontBundleID: String?,
+    chromeInFront: Bool,
+    safariEnabled: Bool,
+    chromeSupported: Bool,
+    deniedName: String? = nil,
+    restartSubject: String? = nil
+) -> ExtensionBanner? {
     switch BrowserBridge.browser(forBundleID: frontBundleID) {
     case .chrome:
         guard chromeSupported else { return nil }
+        if let restartSubject, !chromeInFront { return .restartBrowser(subject: restartSubject) }
         if let deniedName { return .allowBrowser(name: deniedName) }
         return chromeInFront ? nil : .addChrome
     case .safari: return safariEnabled ? nil : .enableSafari
@@ -103,16 +152,19 @@ struct FrontApp: Equatable {
     /// False when it was not really in front: PasswordPie's own window was (Preferences), and this is
     /// the app the panel will go back to. Its browser then has no profile in front, and the one used last stands for it.
     let inFront: Bool
+    /// Its process, for reading its window. Nil when only the app is known.
+    let pid: pid_t?
 
-    init(bundleID: String?, bundleURL: URL?, inFront: Bool = true) {
+    init(bundleID: String?, bundleURL: URL?, inFront: Bool = true, pid: pid_t? = nil) {
         self.bundleID = bundleID
         self.bundleURL = bundleURL
         self.inFront = inFront
+        self.pid = pid
     }
 
     init?(_ app: NSRunningApplication?, inFront: Bool = true) {
         guard let app else { return nil }
-        self.init(bundleID: app.bundleIdentifier, bundleURL: app.bundleURL, inFront: inFront)
+        self.init(bundleID: app.bundleIdentifier, bundleURL: app.bundleURL, inFront: inFront, pid: app.processIdentifier)
     }
 }
 
@@ -252,12 +304,12 @@ final class BrowserBridge: ObservableObject {
     var askToAllow: (ChromiumBrowserIdentity, @escaping @MainActor (Bool) -> Void) -> Void = { identity, answer in
         BrowserApprovalPrompt.ask(identity, answer: answer)
     }
-    /// The signature of the running browser the panel was over: what the question names. Replaced in tests.
-    var identityOfRunning: (FrontApp) -> ChromiumBrowserIdentity? = { front in
-        guard let bundleID = front.bundleID,
-              let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
-        return ChromiumBrowserCheck.identity(ofProcess: app.processIdentifier)
-    }
+    /// The signature of the running browser the panel was over: what the question names. Replaced in tests. It never
+    /// lets a browser in: a connection is ruled on by its own check (`BrowserBridgeServer.verifiedPeer`).
+    var identityOfRunning: (FrontApp) -> ChromiumBrowserIdentity? = { _ in nil }
+    /// The browsers that passed the full check in this run, and the browser processes that must restart before their
+    /// extension can connect (docs/BROWSER_EXTENSION.md, "A browser updated on disk"). In memory only.
+    let browsers: VerifiedBrowsers
     /// Connections waiting for the person's answer about their browser, by `bundleID|teamID`.
     private var waitingApprovals: [String: [@MainActor (Bool) -> Void]] = [:]
     private let defaults: UserDefaults
@@ -331,11 +383,28 @@ final class BrowserBridge: ObservableObject {
     var agentPokeWait: TimeInterval = 1.5
     #endif
 
-    init(session: VaultSession, defaults: UserDefaults = .standard) {
+    init(session: VaultSession, defaults: UserDefaults = .standard, browsers: VerifiedBrowsers = VerifiedBrowsers()) {
         self.session = session
         self.defaults = defaults
+        self.browsers = browsers
         approvals = BrowserApprovals.decode(defaults.data(forKey: Self.approvalsKey))
         pushToChrome = { [weak self] data, link in self?.server?.push(data, to: .chrome, link: link) }
+        // The same rule as for a connection, so a browser updated on disk is still named by what it was verified as.
+        identityOfRunning = { front in
+            guard let bundleID = front.bundleID,
+                  let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
+            return Self.verifiedChromiumBrowser(app.processIdentifier, browsers: browsers)
+        }
+        isVerifiedBrowser = { pid, browser in
+            switch browser {
+            case .chrome: Self.verifiedChromiumBrowser(pid, browsers: browsers) != nil
+            case .safari: PeerIdentity.isAppleCode(ofProcess: pid, identifier: Self.safariBundleID)
+            }
+        }
+        // A browser process that must restart changes the panel's first line; the panel follows `objectWillChange`.
+        browsers.restartChanged = { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.objectWillChange.send() } }
+        }
     }
 
     func start() {
@@ -346,7 +415,8 @@ final class BrowserBridge: ObservableObject {
                 guard let self else { return answer(false) }
                 self.approve(identity, answer: answer)
             },
-            refused: { [weak self] frame, identity in self?.refusedFrame(frame, from: identity) ?? .close }
+            refused: { [weak self] frame, identity in self?.refusedFrame(frame, from: identity) ?? .close },
+            browsers: browsers
         )
         do {
             try server.start()
@@ -427,10 +497,12 @@ final class BrowserBridge: ObservableObject {
     }
 
     func banner(for app: NSRunningApplication?, inFront: Bool = true) -> ExtensionBanner? {
-        banner(frontBundleID: app?.bundleIdentifier, inFront: inFront)
+        banner(frontBundleID: app?.bundleIdentifier, inFront: inFront, pid: app?.processIdentifier, name: app?.localizedName)
     }
 
-    func banner(frontBundleID: String?, inFront: Bool = true) -> ExtensionBanner? {
+    /// `pid` and `name` are the process and the name of the app in front, for the restart line: it is about that one
+    /// browser process, not about every browser with its bundle ID.
+    func banner(frontBundleID: String?, inFront: Bool = true, pid: pid_t? = nil, name: String? = nil) -> ExtensionBanner? {
         extensionBanner(
             frontBundleID: frontBundleID,
             chromeInFront: chromeLink(app: frontBundleID, inFront: inFront) != nil,
@@ -443,7 +515,10 @@ final class BrowserBridge: ObservableObject {
                 : approvals.records.first { record in
                     record.bundleID == frontBundleID && record.approval == .denied
                         && (frontBundleID.flatMap { identityOfRunning(FrontApp(bundleID: $0, bundleURL: nil)) }?.teamID ?? record.teamID) == record.teamID
-                }?.name
+                }?.name,
+            restartSubject: pid.map(browsers.mustRestart) == true
+                ? ExtensionBanner.restartSubject(bundleID: frontBundleID, name: name)
+                : nil
         )
     }
 
@@ -746,6 +821,9 @@ final class BrowserBridge: ObservableObject {
             // The question names the browser by its own signature, read from the running app, not by the line's words.
             guard let front, let identity = identityOfRunning(front) else { return }
             askAgain(identity)
+        case .restartBrowser:
+            // The line only says what to do.
+            break
         }
     }
 
@@ -824,6 +902,56 @@ final class BrowserBridge: ObservableObject {
             hidePanel(false)
             openInBrowser(url, browserApp)
             return true
+        }
+    }
+
+    /// The process `pid` as a browser built on Chromium, by the full check or by a recorded hash
+    /// (`VerifiedBrowsers.rule`); nil for anything else. It lets nobody in: a connection is ruled on by its own check.
+    nonisolated static func verifiedChromiumBrowser(_ pid: pid_t, browsers: VerifiedBrowsers) -> ChromiumBrowserIdentity? {
+        let ruling = browsers.rule(ChromiumBrowserCheck.check(ofProcess: pid)) {
+            #if PP_DIRECT
+            KernelCode.status(ofProcess: pid)
+            #else
+            nil
+            #endif
+        }
+        guard case .browser(let identity) = ruling else { return nil }
+        return identity
+    }
+
+    /// Which page's sign-in form has the caret in the browser process, read with Accessibility. Replaced in tests.
+    var readSignInPage: @Sendable (pid_t) -> String? = { BrowserURLReader.signInPage(pid: $0) }
+    /// Whether the process really is the browser its bundle ID says: Safari as Apple signed it, or a browser built
+    /// on Chromium by the full check or a recorded hash. An app's bundle ID and its accessibility tree are its own
+    /// words: any app can say it is a browser on a sign-in page of any site. Replaced in tests.
+    var isVerifiedBrowser: @Sendable (pid_t, BridgeBrowser) -> Bool = { _, _ in false }
+    /// The process of the app in front now. Replaced in tests.
+    var frontmostPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+
+    /// Return on a login this bridge could not fill (`VaultSession.signInPageCheck`): nil when the fill is not for a
+    /// browser that is in front, and then Return opens the website as before. Otherwise the check, to start once the
+    /// panel has given the keyboard back. Off the main thread, it makes sure the process is the browser it says it is
+    /// (`isVerifiedBrowser`) and reads its window; then it answers whether the keystrokes may go into the page in
+    /// front (`typesIntoPageInFront`), which also takes that browser still being the app in front: the keystrokes go
+    /// to whatever is.
+    func signInPageCheck(_ entry: VaultEntry, website: String?) -> ((@escaping @MainActor (Bool) -> Void) -> Void)? {
+        signInPageCheck(entry, website: website, front: fillTarget())
+    }
+
+    func signInPageCheck(_ entry: VaultEntry, website: String?, front: FrontApp?) -> ((@escaping @MainActor (Bool) -> Void) -> Void)? {
+        guard let front, front.inFront, let pid = front.pid, let browser = Self.browser(forBundleID: front.bundleID) else { return nil }
+        let read = readSignInPage
+        let verified = isVerifiedBrowser
+        return { [weak self] answer in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let page = verified(pid, browser) ? read(pid) : nil
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        let stillInFront = self?.frontmostPID() == pid
+                        answer(stillInFront && typesIntoPageInFront(entry: entry, preferredWebsite: website, signInPageURL: page))
+                    }
+                }
+            }
         }
     }
 

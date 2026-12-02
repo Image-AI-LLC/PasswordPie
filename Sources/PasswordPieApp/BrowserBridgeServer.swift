@@ -8,7 +8,8 @@ import PasswordPieCore
 /// profile with the extension, in Chrome or another browser built on Chromium, numbered as they arrive. A Chrome host
 /// gets in only when the browser that started it is a signed Chromium browser the person allowed (`Approve`). One the
 /// person refused is held: its connection stays open, unregistered, and each frame it sends is ruled on by `Refused`.
-/// Frames are never logged. See docs/BROWSER_EXTENSION.md.
+/// A browser that updated itself on disk and was not restarted is known by the hash it passed the full check with
+/// earlier (`VerifiedBrowsers`). Frames are never logged. See docs/BROWSER_EXTENSION.md.
 final class BrowserBridgeServer: @unchecked Sendable {
     /// Answers one frame from `peer`. Nil sends nothing back.
     typealias Handler = @MainActor (Data, BridgePeer) -> Data?
@@ -82,24 +83,27 @@ final class BrowserBridgeServer: @unchecked Sendable {
     /// message and share 0.
     private var lastLink = 0
 
+    /// `browsers` holds the browsers this server verified: its own, unless the bridge wants to read it too (the
+    /// panel's restart line). `identify` nil is the real check, `verifiedPeer` with those records.
     init(
         handler: @escaping Handler,
         changed: @escaping Changed,
         approve: @escaping Approve,
         refused: @escaping Refused = { _, _ in .close },
-        identify: @escaping Identify = BrowserBridgeServer.verifiedPeer
+        browsers: VerifiedBrowsers = VerifiedBrowsers(),
+        identify: Identify? = nil
     ) {
         self.handler = handler
         self.changed = changed
         self.approve = approve
         self.refused = refused
-        self.identify = identify
+        self.identify = identify ?? { fd in BrowserBridgeServer.verifiedPeer(fd, browsers: browsers) }
     }
 
     /// The peer as its code signature says: the Safari app extension, or the Chrome host with the browser that started
     /// it. The host checked its parent too, but the app decides: that parent, the browser's main process, must be a
-    /// signed Chromium browser.
-    static let verifiedPeer: Identify = { fd in
+    /// signed Chromium browser, by the full check now or by a hash in `browsers` (`VerifiedBrowsers.rule`).
+    static func verifiedPeer(_ fd: Int32, browsers: VerifiedBrowsers) -> (browser: BridgeBrowser, app: ChromiumBrowserIdentity?)? {
         // A host that is not this app's own only talks to its own app, or is code this app no longer accepts. Told to
         // leave, it ends its browser's port; the extension reconnects and the browser starts this app's host, which
         // the manifests now name. Before the signature check: a host whose file was replaced or removed cannot pass it.
@@ -111,9 +115,38 @@ final class BrowserBridgeServer: @unchecked Sendable {
         guard let identifier = PeerIdentity.verifiedIdentifier(ofPeer: fd, allowed: Set(peers.keys)),
               let browser = peers[identifier] else { return nil }
         guard browser == .chrome else { return (browser, nil) }
-        guard let host = ChromiumBrowserCheck.peerPID(fd), let parent = ChromiumBrowserCheck.parentPID(of: host),
-              let identity = ChromiumBrowserCheck.identity(ofProcess: parent) else { return nil }
+        guard let host = ChromiumBrowserCheck.peerPID(fd), let identity = Self.browser(ofHost: host, browsers: browsers) else { return nil }
         return (browser, identity)
+    }
+
+    /// The browser that started the host process `host`: its parent, by the full check or by a recorded hash
+    /// (`VerifiedBrowsers.ruleConnection`). Nil refuses the connection. `check` and `kernel` are the full check and the
+    /// kernel's view, replaced in tests.
+    static func browser(
+        ofHost host: pid_t,
+        browsers: VerifiedBrowsers,
+        check: (pid_t) -> BrowserProcessCheck = { ChromiumBrowserCheck.check(ofProcess: $0) },
+        kernel: (_ parent: pid_t, _ host: pid_t) -> KernelCodeStatus? = { kernelStatus(ofParent: $0, ofHost: $1) }
+    ) -> ChromiumBrowserIdentity? {
+        guard let parent = ChromiumBrowserCheck.parentPID(of: host) else { return nil }
+        let ruling = browsers.ruleConnection(from: parent, check(parent)) { kernel(parent, host) }
+        guard case .browser(let identity) = ruling else { return nil }
+        return identity
+    }
+
+    /// The kernel's view of `parent`, the process that started the host. Asked after the full check of that pid, so
+    /// later than it: the answer counts only if the host is still that process's child once it was read. A parent that
+    /// ended meanwhile leaves the host to launchd, so a pid given to another process in between is not taken for the
+    /// browser, and the pid is trusted no longer than the full check trusts it. `KernelCode.status` itself reads one
+    /// process (the same start time before and after).
+    static func kernelStatus(ofParent parent: pid_t, ofHost host: pid_t) -> KernelCodeStatus? {
+        #if PP_DIRECT
+        guard let status = KernelCode.status(ofProcess: parent), ChromiumBrowserCheck.parentPID(of: host) == parent else { return nil }
+        return status
+        #else
+        // The App Store build has no Chrome host, and no `csops`.
+        return nil
+        #endif
     }
 
     /// The Chrome host inside this app's bundle, the one its host manifests name. Nil for a bare binary, which writes no

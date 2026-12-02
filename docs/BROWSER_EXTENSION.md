@@ -52,6 +52,12 @@ other one is:
   ones. Then `SecCodeCheckValidity` requires `anchor apple generic and cdhash H"<the code directory hash read with them>"`
   of the running code, so a binary swapped on disk between the two reads fails.
 
+This is the **full check**, and it is bound to the disk: the signature is read from the file the process was started
+from. A program whose file was replaced while it runs fails it (`errSecCSStaticCodeChanged`, -67034, "the code on disk
+does not match what is running"). For PasswordPie's own parts that is wanted: an updated app tells its old host to
+leave. For a browser that updates itself in the background it is not, and "A browser updated on disk" under "Other
+Chromium browsers" says what the app does then.
+
 | Side | Accepts only |
 |---|---|
 | App (server) | `com.passwordpie.safari` (Safari appex) or `com.passwordpie.browser-host` (Chrome host). The identifier, not anything in a message, says which browser is talking. |
@@ -638,10 +644,12 @@ within the minute of the reconnect alarm.
 
 - The host (`PasswordPieBrowserHost`) refuses to run unless the extension origin is ours and its parent is a Chromium
   browser whose signature is valid, chains to Apple (`anchor apple generic`, bound to the running code's cdhash) and has
-  a team (`PeerIdentity.verifiedSignature`, `ChromiumBrowserCheck.identity`). Ad-hoc and unsigned builds fail.
+  a team (`PeerIdentity.verifiedSignature`, `ChromiumBrowserCheck.check`). Ad-hoc and unsigned builds fail. One
+  exception, for a browser updated on disk: a parent that fails this check but still runs team-signed code intact, by
+  the kernel's word, is left for the app to decide ("A browser updated on disk").
 - The app checks the same again, on its own: after the host's own signature, it takes the host's pid from the socket
   (`LOCAL_PEERPID`), its parent from the kernel (`proc_pidinfo`; a parent that exited leaves launchd, which fails), and
-  that parent's signature. Then it asks `BrowserBridge.approve`: Google's team (`EQHXZ8M8AV`) is allowed without a
+  that parent's signature (`BrowserBridgeServer.browser(ofHost:)`). Then it asks `BrowserBridge.approve`: Google's team (`EQHXZ8M8AV`) is allowed without a
   question, so Chrome, Beta, Dev and Canary behave as before; any other browser is allowed or refused as the person
   answered, or the person is asked. The connection's thread waits for the answer with the host's connection open, so
   Allow lets it in at once; other connections of the same browser meanwhile wait for the same answer. A browser that
@@ -671,6 +679,99 @@ person picks. Now that takes a Developer ID (or App Store) signature, an app tha
 Allow, in a question that names the browser and the organization on its certificate. Before, only Google's signature
 passed; a signed impostor the person allows is the accepted risk.
 
+**A browser updated on disk.** Chrome and the browsers built on it update themselves in the background: the app on
+disk becomes the new version while the running process is still the old one, sometimes for days. In that state the
+full check of the browser fails, because the code on disk is no longer the code that runs. Until 2026-12-02 that
+disconnected the extension until the browser was restarted, in every Chromium browser, allowed or not: the host
+refused its parent and exited, and the app refused the host's parent. The person's Allow and Google's exemption were
+never the problem; they are keyed on bundle ID and team, and the failure is one step earlier, in proving which program
+the running process is.
+
+What the app does now (`VerifiedBrowsers`, `KernelCode`; direct channel only, as the Chrome host is):
+
+1. **It remembers what it verified.** Every time the full check of a browser process passes, the app records that
+   program's code directory hash (cdhash) with the browser it was verified as (`ChromiumBrowserIdentity`: bundle ID,
+   team, name, signer). The hash is the one the check itself required of the running code. Only the full check can
+   add a record: `VerifiedBrowsers.record` takes a `VerifiedBrowser`, and only `ChromiumBrowserCheck.check` makes one.
+   The last 4 hashes per browser (bundle ID and team) are kept, the oldest dropped, for at most 32 browsers.
+2. **It asks the kernel when the disk no longer answers.** When the full check of a browser process does not pass,
+   the app asks the kernel about that process with `csops`, the call Security.framework uses for the same questions
+   (not in the public SDK; looked up by name): its code directory hash (`CS_OPS_CDHASH`), the team that hash's code
+   directory names (`CS_OPS_TEAMID`) and its code-signing flags (`CS_OPS_STATUS`). The process is the recorded
+   browser when all of these hold:
+   - `CS_VALID` is set: every page the process has used matches its code directory;
+   - `CS_DEBUGGED` is not set: it was never debugged, so it cannot have been made to run other pages;
+   - the kernel's hash is a recorded one, and the team the kernel names is the recorded browser's.
+3. **Then nothing else changes.** The identity is the recorded one, and the usual decision follows: Google's without
+   a question, the person's Allow or Don't Allow for the rest, a refused browser held as before.
+
+Why this is sound. A code directory hash names one program: its code pages, its Info.plist, its entitlements, its
+identifier and its team are all sealed by it. The hash was recorded only after that program was read from disk and
+proven to be a Chromium browser signed by a certificate Apple issued to that team. The kernel then says the running
+process is still exactly that program, and it checks every page the process loads against that hash. So the process
+is the browser the full check saw, whatever happened to the file since.
+
+Nothing is let in that the full check would refuse. Both vouch for the same thing, the browser's main executable (and
+through its hash its Info.plist, entitlements, identifier and team); neither validates the rest of the bundle, the
+frameworks and helper apps, which the full check never did: it is a check of running code, not `codesign --deep` of
+the app. And a genuine old browser binary passes the full check today from wherever it sits on disk, so anyone who can
+present a process with a recorded hash can present the same program with its file in place. The fallback is stricter
+in one respect: it refuses a process that was ever debugged, which the full check does not look at.
+
+The fallback is tried on any failure of the disk-bound check, not only on -67034: while an update is half written
+the check fails with other errors (a missing file, a seal that does not hold yet), and the proof does not depend on
+why the disk no longer matches. One outcome is not a failure of it and gets no fallback: a process whose signature
+holds and matches the disk but which is no Chromium browser (`BrowserProcessCheck.notBrowser`) is refused, because
+the disk says what it is.
+
+Where the records live: in the app's memory, and nowhere else. Not in the keychain, the preferences or a file. An
+item in the file keychain made the way `KeychainSecrets` and `TouchIDSecretStore` make theirs can have its content
+overwritten by another program of the same user, and so can the preferences and any file: a forged record would name
+any program a browser. So the records end when PasswordPie quits. That gap is accepted, and item 5 below is what the
+person sees in it.
+
+The pid. The kernel is asked about the same pid the full check was just given, a little later. It is trusted no
+longer than the full check trusts it. `KernelCode.status` ties its separate reads to one program in one process: the
+start time is the same before and after (the pid did not go to another process), and the hash is read first and again
+last and must be the same (the process did not exec another program in between: an exec keeps pid and start time).
+The flags are read between the two hash reads; for one program `CS_VALID` is never set again once cleared and
+`CS_DEBUGGED` never cleared once set, so good flags then were good when the hash was first read.
+`BrowserBridgeServer.kernelStatus` then counts the answer only if the host is still that process's child. A browser
+that ended in between leaves the host to launchd, so a pid given to another process meanwhile is never taken for the
+browser.
+
+4. **The host lets the app decide.** The host is started for one connection and keeps nothing, so it cannot know a
+   recorded browser. When its own full check of its parent does not pass, it no longer exits if the kernel says the
+   parent runs team-signed code intact (`KernelCodeStatus.runsTeamSignedCodeIntact`: `CS_VALID`, not `CS_DEBUGGED`, a
+   hash and a team): it connects, and the app, which checks the same parent again and has the records, decides
+   (`ChromiumBrowserCheck.hostMayConnect`). A parent the kernel does not vouch for, one that names no team (ad-hoc
+   signed, or Apple's own, such as a shell), and one the disk says is no browser are refused as before.
+
+   This gives the parent nothing the app does not rule on. The host holds no secret and decides nothing: every frame
+   it relays to its parent came over a connection the app accepted after its own check of that parent, and a frame
+   from the parent reaches `BrowserFill` only over such a connection. A connection the app turns away is closed, and
+   the host exits. On its own the host does two things for whoever started it, neither new and neither a secret: it
+   starts PasswordPie when a `show` arrives and the app is not running, and it answers `app-unavailable` or
+   `app-not-responding`. Any program of the same user can start the app and see whether it runs.
+5. **It says when the browser really must restart.** A browser that updated on disk before it ever connected to this
+   run of PasswordPie (PasswordPie was started, or restarted, after the update) has no record, and cannot be known.
+   Its host's connection is turned away as before, and the app remembers that browser process, by pid and start time
+   (`VerifiedBrowsers.mustRestart`; at most 16, in memory). While that process is the app in front, the panel's first
+   line is `ExtensionBanner.restartBrowser`, "Restart Chrome to Reconnect", in place of "Add Chrome
+   Extension…", which would be wrong: the extension is there. Only a process whose extension really tried to connect
+   gets it, and only one that runs team-signed code intact, so restarting is what will help. A browser without the
+   extension keeps Chrome's line. The line is plain text, not a button: PasswordPie does not quit a browser.
+
+What it does not cover, and what remains:
+
+- A browser never seen in this run must restart (item 5). The records are not kept across runs, on purpose.
+- More than 4 different versions of one browser verified in one run drop the oldest record. A program of the same
+  user that owns many genuine, signed versions of a browser could run them to push out the record of the one that
+  is running: that browser then has to restart, and nothing is let in.
+- A browser whose main executable Apple treats as its own (the kernel names no team for it) gets no fallback. No
+  Chromium browser is one.
+- Safari's extension and agent access (`PasswordPieAgent/CallerIdentity.swift`) are not changed by any of this.
+
 **Several browsers at once.** Each Chrome connection carries the bundle ID of its browser (`BridgeLinks.opened(_:app:)`).
 "The profile in front" is counted per browser app (`front(_:app:)`, `recent(_:app:)`, and what the panel holds while it
 is open), the page and the fill go only to a connection of the browser the panel opened over, and a fill for no
@@ -685,6 +786,24 @@ Chromium browser the value of the toolbar's address field. The walk is bounded (
 0.3 s deadline) and runs off the main thread. It needs Accessibility to be granted already and never asks for it.
 
 - Without a connected extension it is the only source, for the "this site" list. Fill then types keystrokes as before.
+- Return on a login, when no extension can fill it and a browser is in front, asks more before it opens the
+  account's website (`BrowserBridge.signInPageCheck`, after the panel gave the keyboard back, right before typing):
+  1. Is the app the browser it says it is? A bundle ID and an accessibility tree are an app's own words, and any app
+     can say it is a browser on a sign-in page of any site. So the process must be Safari as Apple signed it
+     (`PeerIdentity.isAppleCode`, `anchor apple`), or a browser built on Chromium by the full check or a recorded hash
+     (`BrowserBridge.verifiedChromiumBrowser`). The person's Allow is not needed for this: nothing goes through the
+     extension. A browser that must restart first is not verified, so Return opens the website for it as before.
+  2. Which element has the keyboard (`kAXFocusedUIElement`, `BrowserURLReader.signInPage`)? It must be a text field
+     of the page itself (one `AXWebArea` above it, so neither the address bar nor a frame inside the page), not the
+     password field (the keystrokes are username, Tab, password), and the page must show a password field
+     (`AXSecureTextField`, looked for within the same bounds).
+  3. Is the page's own address (`AXURL`) on a site of the account, by the rule a fill follows
+     (`typesIntoPageInFront`), and is that browser still the app in front when the answer comes?
+
+  Then the keystrokes go into that page, as ⇧Return's do. Otherwise the website opens and is typed into as before
+  (`VaultSession.fill`). Until 2026-12-02 Return always opened the website again without the extension, also on the
+  account's own sign-in page. What it cannot know: whether the field with the caret is the username field of the
+  sign-in form, or another text field of that page.
 - With the extension, it checks the extension's last report. Safari asks for access per site, and a tab the extension may
   not see sends no report, so the last one goes stale. When the window shows another site than the report, the window wins
   (`resolvedPageURL`), so Return opens a new tab instead of waiting on a tab that will never answer.
@@ -696,6 +815,7 @@ Chromium browser the value of the toolbar's address field. The walk is bounded (
 | Safari extension | yes | yes (needs profiles for the appex and App Group) |
 | Chrome extension (Chrome Web Store), native host, in Chrome and other Chromium browsers | yes | not in v1 |
 | "Add Chrome Extension…" row, and Chrome's line in Preferences > Browsers | yes | not compiled / left out |
+| A browser updated on disk: the records, `csops`, "Restart Chrome to Reconnect" | yes | none of it: `KernelCode` is `#if PP_DIRECT` (`PasswordPieBridge` gets the flag from `Package.swift`), and nothing connects as Chrome's host |
 | "Enable Safari Extension…" row, and Safari's line in Preferences > Browsers | yes | yes |
 | AX fallback for the current URL | yes, if Accessibility is granted | same code; untested in the sandbox (see CHANNELS.md) |
 
@@ -711,6 +831,14 @@ Chromium browser the value of the toolbar's address field. The walk is bounded (
 - `swift test --filter 'BridgeLinks|BridgeProfiles|BrowserProfiles|ChromeFillRoute|ExtensionStatus'`: which connection is
   in front (focus said, lost, never said, held by the panel), that another profile's tab is neither the page nor
   filled, the banner for a profile without the extension, where the store page opens, and Preferences' lines.
+- `swift test --filter 'KernelCodeStatus|StaleSignatureSystem|VerifiedBrowsers|StaleBrowser|RestartBanner'`: a browser
+  updated on disk. The decision with the facts put in by hand (recorded after the full check, known by the kernel
+  afterwards, must restart without a record, refused when not valid or debugged, a refused browser still held,
+  pruning), the host's rule, the panel's line, and the system layer with real processes and no window: a team-signed
+  program is copied to a folder and started suspended, its file is replaced by another signed program, and the
+  kernel's hash stays what the full check saw while the disk-bound check now fails. The programs are helper tools
+  from the apps on the Mac (any Chromium browser or Electron app has one); with fewer than two it skips.
+  `swift test --filter FillPageInFront`: Return without the extension.
 - `swift test --filter 'BridgeAgentLogin|AgentLoginBridge'` and `cd extension && pnpm test tests/agent-login.test.ts`:
   agent logins (docs/AGENTS.md, "Testing").
 - `cd extension && pnpm test`: choosing and scaling the tab's icon; field finding and filling against HTML fixtures

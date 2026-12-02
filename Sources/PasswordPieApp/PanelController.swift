@@ -732,7 +732,7 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
     }
 
     private func installBannerExtension() {
-        guard let shownBanner, let bridge else { return }
+        guard let shownBanner, shownBanner.isAction, let bridge else { return }
         hide(refocusPrevious: false)
         bridge.install(shownBanner, in: FrontApp(previousApp, inFront: targetInFront))
     }

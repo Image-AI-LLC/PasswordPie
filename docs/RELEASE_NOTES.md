@@ -52,6 +52,8 @@ SHA-256 of `PasswordPie-0.4.0.dmg` and `PasswordPie.dmg` (same file):
 - Premium now covers agents' standing permissions as well as two-step codes. An approval each time, and everything else, stays free
 
 ### Fixed
+- A browser that updated itself in the background and was not restarted (Chrome does this, sometimes for days) lost its connection to PasswordPie: the panel said **Add Chrome Extension…** although the extension was installed, and Return opened the site in a new tab. A browser PasswordPie has checked since it started now keeps filling after such an update. One it has not checked says **Restart Chrome to Reconnect** instead of asking you to add the extension
+- Without the extension, Return on a login no longer opens the site again when you are already on its sign-in page with the caret in the username field: it types the username and password there, as ⇧Return does. Only in Safari and in a browser built on Chromium that PasswordPie can tell by its signature
 - A database made in PasswordPie named a Recycle Bin it did not have until something was deleted, and KeePassXC warned of "1 invalid group reference" when it opened the file. A new database now names none until it has one
 - Files attached to an item in a 1Password export, or in a KeePass 1 or OPVault file opened as a database, were left out when the item was saved. They are now saved as the item's attachments
 

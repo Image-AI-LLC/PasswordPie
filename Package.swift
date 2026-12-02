@@ -49,9 +49,11 @@ let package = Package(
         ),
         // The socket, framing and peer check shared by the app, the Safari extension and the Chrome host. Foundation, Security, and
         // AppKit for starting the app (`AppLaunch`).
+        // `KernelCode` (the kernel's own word on a running browser, `csops`) is PP_DIRECT only: the App Store build has no
+        // Chrome host and none of it.
         .target(
             name: "PasswordPieBridge",
-            swiftSettings: [.swiftLanguageMode(.v5)],
+            swiftSettings: [.swiftLanguageMode(.v5)] + channelSettings,
             linkerSettings: [.linkedFramework("Security")]
         ),
         // What an update is and whether one may be installed: versions, GitHub's release answer, the signature policy, the
@@ -148,12 +150,12 @@ let package = Package(
             name: "PasswordPieBrowserHost",
             dependencies: ["PasswordPieBridge"],
             path: "Sources/PasswordPieBrowserHost",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)] + channelSettings
         ),
         .testTarget(
             name: "PasswordPieBridgeTests",
             dependencies: ["PasswordPieBridge"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)] + channelSettings
         ),
         .testTarget(
             name: "PasswordPieAgentTests",

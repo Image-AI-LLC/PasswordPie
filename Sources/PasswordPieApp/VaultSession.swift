@@ -12,7 +12,8 @@ enum FillMode {
     /// ⌥Return: open the website, then fill it.
     case openAndFill
     /// Return on a login: fill the browser tab when it is already on the account's site, otherwise open the website and fill.
-    /// Without the browser extension it is Open and Fill.
+    /// Without the browser extension it types into the page in front when that page is the account's site and the
+    /// caret is in its sign-in form (`typesIntoPageInFront`), and otherwise is Open and Fill.
     case fillOrOpen
     case open
 }
@@ -319,6 +320,26 @@ final class VaultSession: ObservableObject {
     var hidePanel: (() -> Void)?
     /// Fills through the browser extension when the target browser has one; false means type the keystrokes.
     var browserFill: ((VaultEntry, FillMode, String?) -> Bool)?
+    /// Return on a login the extension cannot fill: whether the page in front already is a sign-in page of the
+    /// account, with the caret in its form, so the keystrokes go there instead of into a new tab
+    /// (`BrowserBridge.signInPageCheck`). Nil when the app the fill is for is no browser in front. Otherwise a check to
+    /// start once the panel has given the keyboard back; it answers on the main actor.
+    var signInPageCheck: ((VaultEntry, String?) -> ((@escaping @MainActor (Bool) -> Void) -> Void)?)?
+    /// Whether PasswordPie may type into other apps. Replaced in tests, which never ask for Accessibility.
+    var canTypeKeystrokes: () -> Bool = { AXIsProcessTrusted() }
+    /// Types into the app that has the keyboard. Replaced in tests, which never type.
+    var typeKeystrokes: ([FillKeystroke]) -> Void = { keystrokes in
+        for keystroke in keystrokes {
+            switch keystroke {
+            case .text(let text): typeText(text)
+            case .tab: typeTab()
+            }
+        }
+    }
+    /// Runs the rest of a fill after a pause: for the panel to give the keyboard back, or a page to load. Replaced in tests.
+    var afterFillPause: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { seconds, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { MainActor.assumeIsolated(work) }
+    }
     /// Reset Password through the browser extension: the account, the reset address and the new password for the page's
     /// new and confirm boxes. False means it did nothing, and the page is only opened.
     var browserReset: ((VaultEntry, String, String) -> Bool)?
@@ -1692,8 +1713,7 @@ final class VaultSession: ObservableObject {
             recordUse(id)
             return
         }
-        let mode: FillMode = mode == .fillOrOpen ? .openAndFill : mode
-        guard AXIsProcessTrusted() else {
+        guard canTypeKeystrokes() else {
             let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
             AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
             return
@@ -1701,24 +1721,42 @@ final class VaultSession: ObservableObject {
         onActivity?()
         recordUse(id)
         let keystrokes = fillKeystrokes(for: entry)
+        let address = webURL(website ?? entry.url)
+        // Return on a login, over a browser: when the page in front already is a sign-in page of the account, with the
+        // caret in its form, the keystrokes go there, as ⇧Return's do, instead of opening the site again in a new tab.
+        // Asked after the panel gave the keyboard back, right before typing, so it is about the page as it is then.
+        if mode == .fillOrOpen, let address, let check = signInPageCheck?(entry, website) {
+            hidePanel?()
+            afterFillPause(Self.focusPause) { [weak self] in
+                check { onSignInPage in
+                    guard let self else { return }
+                    if onSignInPage {
+                        self.typeKeystrokes(keystrokes)
+                    } else {
+                        self.openWebPage(address)
+                        self.afterFillPause(Self.pageLoadPause) { [weak self] in self?.typeKeystrokes(keystrokes) }
+                    }
+                }
+            }
+            return
+        }
+        let mode: FillMode = mode == .fillOrOpen ? .openAndFill : mode
         let delay: Double
-        if mode == .openAndFill || mode == .open, let url = webURL(website ?? entry.url) {
-            NSWorkspace.shared.open(url)
-            delay = 2.5
+        if mode == .openAndFill || mode == .open, let address {
+            openWebPage(address)
+            delay = Self.pageLoadPause
         } else {
-            delay = 0.25
+            delay = Self.focusPause
         }
         hidePanel?()
         guard mode != .open else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            for keystroke in keystrokes {
-                switch keystroke {
-                case .text(let text): typeText(text)
-                case .tab: typeTab()
-                }
-            }
-        }
+        afterFillPause(delay) { [weak self] in self?.typeKeystrokes(keystrokes) }
     }
+
+    /// How long the panel takes to give the keyboard back to the app that was in front.
+    static let focusPause: TimeInterval = 0.25
+    /// How long a website gets to load before Open and Fill types.
+    static let pageLoadPause: TimeInterval = 2.5
 
     func showLargeType(_ text: String) {
         guard !text.isEmpty else { return }

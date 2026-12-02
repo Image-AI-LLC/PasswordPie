@@ -33,6 +33,31 @@ public struct ChromiumBrowserIdentity: Hashable, Sendable {
     public var isGoogle: Bool { teamID == Self.googleTeamID }
 }
 
+/// A browser process that passed the full check, with the code directory hash that check bound it to. Only
+/// `ChromiumBrowserCheck.check(ofProcess:)` makes one: holding one is the proof that the program with this hash was
+/// read from disk as a Chromium browser signed by a certificate Apple issued to that team, while it ran.
+public struct VerifiedBrowser: Equatable, Sendable {
+    public let identity: ChromiumBrowserIdentity
+    public let cdhash: Data
+
+    init(identity: ChromiumBrowserIdentity, cdhash: Data) {
+        self.identity = identity
+        self.cdhash = cdhash
+    }
+}
+
+/// What the full, disk-bound check says of a process.
+public enum BrowserProcessCheck: Equatable, Sendable {
+    /// A browser built on Chromium, validly signed by a developer team, the same on disk as in memory.
+    case browser(VerifiedBrowser)
+    /// Its signature holds and is the disk's, and it is no Chromium browser.
+    case notBrowser
+    /// The disk-bound check did not pass: unsigned, ad-hoc signed, without a team, or the code on disk is not what
+    /// runs. The last is a browser that updated itself and was not restarted (docs/BROWSER_EXTENSION.md, "A browser
+    /// updated on disk").
+    case unverified
+}
+
 public enum ChromiumBrowserCheck {
     /// `BrowserCrApplication` is the application class of every Chromium build for the Mac. Electron apps, which are
     /// also Chromium inside, use their own and are no browser.
@@ -46,18 +71,40 @@ public enum ChromiumBrowserCheck {
     /// The process `pid` when it is a browser built on Chromium, validly signed by a certificate Apple issued to a
     /// developer team; otherwise nil. Only for a pid that cannot be reused meanwhile, such as this process's parent.
     public static func identity(ofProcess pid: pid_t) -> ChromiumBrowserIdentity? {
-        guard let signature = PeerIdentity.verifiedSignature(ofProcess: pid),
-              let bundle = Bundle(url: signature.bundleURL), isChromium(info: bundle.infoDictionary) else { return nil }
+        guard case .browser(let verified) = check(ofProcess: pid) else { return nil }
+        return verified.identity
+    }
+
+    /// The full check of the process `pid`, with the hash it verified. Only for a pid that cannot be reused meanwhile,
+    /// such as this process's parent.
+    public static func check(ofProcess pid: pid_t) -> BrowserProcessCheck {
+        guard let signature = PeerIdentity.verifiedSignature(ofProcess: pid) else { return .unverified }
+        guard let bundle = Bundle(url: signature.bundleURL), isChromium(info: bundle.infoDictionary) else { return .notBrowser }
         let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
             ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
             ?? signature.bundleURL.deletingPathExtension().lastPathComponent
-        return ChromiumBrowserIdentity(
+        let identity = ChromiumBrowserIdentity(
             bundleID: bundle.bundleIdentifier ?? signature.identifier,
             teamID: signature.teamID,
             bundleURL: signature.bundleURL,
             name: name,
             signer: signature.organization
         )
+        return .browser(VerifiedBrowser(identity: identity, cdhash: signature.cdhash))
+    }
+
+    /// Whether the Chrome host goes on to connect, given the full check of its parent. A parent that fails it may be
+    /// a browser that updated itself on disk and was not restarted, which only the app can tell (it keeps the hashes
+    /// of the browsers it verified, the host keeps nothing). So the host then connects when the kernel says its
+    /// parent still runs team-signed code intact, and the app, which checks the same parent again, decides. The host
+    /// gives its parent nothing the app does not rule on (docs/BROWSER_EXTENSION.md, "A browser updated on disk"). A
+    /// parent that passed the disk-bound check as something other than a browser is refused, as before.
+    public static func hostMayConnect(_ check: BrowserProcessCheck, kernel: () -> KernelCodeStatus?) -> Bool {
+        switch check {
+        case .browser: return true
+        case .notBrowser: return false
+        case .unverified: return kernel()?.runsTeamSignedCodeIntact == true
+        }
     }
 
     /// The pid of the process at the other end of a connected Unix socket, as the kernel recorded it at connect time.

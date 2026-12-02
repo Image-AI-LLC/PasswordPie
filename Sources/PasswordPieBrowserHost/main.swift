@@ -12,9 +12,20 @@ signal(SIGPIPE, SIG_IGN)
 // by whoever starts the host, so the host also requires its parent to be a browser built on Chromium, validly signed by
 // a developer Apple knows. The app checks the same parent again and lets it in only when the person allowed that browser
 // (Google's are allowed without asking). See docs/BROWSER_EXTENSION.md, "Other Chromium browsers".
+//
+// A browser that updated itself on disk and was not restarted fails that check here, although it is the browser it
+// was. The host keeps nothing to know it by, so it then asks the kernel only whether its parent still runs team-signed
+// code intact, and leaves the decision to the app, which has the hashes of the browsers it verified
+// (`ChromiumBrowserCheck.hostMayConnect`; docs/BROWSER_EXTENSION.md, "A browser updated on disk").
 let caller = CommandLine.arguments.dropFirst().first ?? ""
+let parent = getppid()
+#if PP_DIRECT
+let kernelStatus: () -> KernelCodeStatus? = { KernelCode.status(ofProcess: parent) }
+#else
+let kernelStatus: () -> KernelCodeStatus? = { nil }
+#endif
 guard BridgeConstants.chromeExtensionIDs.contains(where: { caller == "chrome-extension://\($0)/" }),
-      ChromiumBrowserCheck.identity(ofProcess: getppid()) != nil else {
+      ChromiumBrowserCheck.hostMayConnect(ChromiumBrowserCheck.check(ofProcess: parent), kernel: kernelStatus) else {
     FileHandle.standardError.write(Data("PasswordPie: refused a caller that is not the PasswordPie extension in a signed Chromium browser\n".utf8))
     exit(1)
 }
