@@ -302,6 +302,17 @@ final class StaleSignatureSystemTests: XCTestCase {
         XCTAssertEqual(KernelCode.status(ofProcess: fresh)?.cdhash, programs[1].cdhash)
     }
 
+    /// Safari is told by Apple's own signature (`anchor apple`). A developer's program is signed through Apple too
+    /// (`anchor apple generic`), and must not pass as Apple's under its own identifier.
+    func testADevelopersProgramIsNotApplesOwn() throws {
+        let programs = try twoSignedPrograms()
+        let pid = try startSuspended(programs[0].copy)
+        let signature = try XCTUnwrap(PeerIdentity.verifiedSignature(ofProcess: pid))
+        XCTAssertFalse(PeerIdentity.isAppleCode(ofProcess: pid, identifier: signature.identifier))
+        let apple = try startSuspended(URL(fileURLWithPath: "/bin/sleep"))
+        XCTAssertTrue(PeerIdentity.isAppleCode(ofProcess: apple, identifier: "com.apple.sleep"))
+    }
+
     func testTheKernelSaysNothingOfAProcessThatIsGone() throws {
         let programs = try twoSignedPrograms()
         let pid = try startSuspended(programs[0].copy)
