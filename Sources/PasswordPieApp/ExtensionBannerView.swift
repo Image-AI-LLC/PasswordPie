@@ -1,7 +1,9 @@
 import AppKit
 
 /// "Add Chrome Extension…" above the search field: the browser's icon and the title, laid out like a menu row.
-/// Hovering selects it; a click runs it. It never takes the keyboard from the search field.
+/// Hovering selects it; a click runs it. It never takes the keyboard from the search field. A line that only says
+/// something ("Restart Chrome to Reconnect", `ExtensionBanner.isAction` false) is plain text: hovering
+/// does not select it and a click does nothing.
 final class ExtensionBannerView: NSView {
     static let height: CGFloat = 28
     var onClick: (() -> Void)?
@@ -11,6 +13,8 @@ final class ExtensionBannerView: NSView {
     private var hovering = false {
         didSet { if oldValue != hovering { needsDisplay = true } }
     }
+    /// Hovering shows only on a line that does something.
+    private var selected: Bool { hovering && banner?.isAction == true }
     private var tracking: NSTrackingArea?
 
     override var isFlipped: Bool { true }
@@ -31,7 +35,7 @@ final class ExtensionBannerView: NSView {
             icon = nil
         }
         setAccessibilityElement(true)
-        setAccessibilityRole(.button)
+        setAccessibilityRole(banner.isAction ? .button : .staticText)
         setAccessibilityLabel(banner.title)
         needsDisplay = true
     }
@@ -50,6 +54,7 @@ final class ExtensionBannerView: NSView {
     /// Tracks the press itself: the panel moves by its background, and its drag handling would otherwise take the mouse-up.
     /// Like a menu item, it runs when released over the row.
     override func mouseDown(with event: NSEvent) {
+        guard banner?.isAction == true else { return }
         hovering = true
         while let next = window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
             let inside = bounds.contains(convert(next.locationInWindow, from: nil))
@@ -62,6 +67,7 @@ final class ExtensionBannerView: NSView {
     }
 
     override func accessibilityPerformPress() -> Bool {
+        guard banner?.isAction == true else { return false }
         onClick?()
         return true
     }
@@ -69,7 +75,7 @@ final class ExtensionBannerView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let banner else { return }
         let row = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - 1)
-        if hovering {
+        if selected {
             MenuPalette.selectionFill.setFill()
             row.fill()
         }
@@ -81,7 +87,7 @@ final class ExtensionBannerView: NSView {
         style.lineBreakMode = .byTruncatingTail
         let attributes: [NSAttributedString.Key: Any] = [
             .font: MenuMetrics.font,
-            .foregroundColor: hovering ? MenuPalette.selectionInk : MenuPalette.text,
+            .foregroundColor: selected ? MenuPalette.selectionInk : MenuPalette.text,
             .paragraphStyle: style
         ]
         let font = MenuMetrics.font

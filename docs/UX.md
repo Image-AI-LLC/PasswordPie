@@ -456,6 +456,23 @@ when its field appears, within 30 seconds.
 
 Without the extension, or in any other app, Fill types the username and password as before.
 
+**Return without the extension.** Return on a login needs the extension to fill a page. Without it (not added yet, a
+profile without it, a browser you did not allow, or one that has to restart first: "A browser that updated itself"),
+Return used to open the account's website in a new tab and type there, even when you were already on that site's
+sign-in page. Now it looks at the page in front first:
+
+| The page in front | Return |
+|---|---|
+| A page of the account's site that shows a password box, with the caret in one of the page's fields | Types the username and password into this page, as ⇧Return does. No new tab |
+| Anything else: another site, no password box, the caret in the address bar or nowhere, a frame inside the page | Opens the account's website in a new tab and types there, as before |
+
+PasswordPie reads this from the browser's window with the Accessibility access it already has for typing, after the
+panel has closed and right before it types. It is as careful as it is because typing is blind: keys go wherever the
+caret is. In the address bar they would go to the search suggestions; with the caret in no field they would be the
+page's keyboard shortcuts. So when PasswordPie cannot tell that the caret is in a sign-in form of the account's own
+site, it opens the website as it always did. It reads only where the caret is and whether the page has a password
+box, never what is typed in any field. Put the caret in the username field before you press `⌘\`.
+
 ### An account you pick on another site's sign-in page
 
 **In one line:** on a sign-in page, the account you pick fills that page, and the page's site is added to the account,
@@ -531,12 +548,65 @@ one. PasswordPie goes by the profile whose window is in front:
 - **A profile without it.** The first line is **Add Chrome Extension…**, and it opens the store page in that profile.
   Until it is installed there, PasswordPie does not go by what another profile's extension says: the site group comes
   from the window's address when PasswordPie has Accessibility access, and is left out when it has not, and Fill types
-  the username and password, as in any app without the extension.
+  the username and password, as in any app without the extension ("Return without the extension").
 - **An Incognito window** counts as a profile without the extension, until you turn on "Allow in Incognito" for
   PasswordPie in `chrome://extensions`.
 
 To add the extension to another profile later, bring a window of that profile to the front in Chrome, then choose
 **Add Chrome Extension…** in Preferences: the store page opens in the profile you used last.
+
+### A browser that updated itself
+
+**In one line:** a browser that updated itself in the background keeps filling, without being restarted.
+
+**The problem.** Chrome, and the browsers built on it, update themselves while they run: the app on your disk becomes
+the new version, and the windows you have open keep running the old one until you restart the browser, which can be
+days later. PasswordPie lets a browser in only after checking its signature, and that check reads the app on disk. Disk
+and running browser no longer matched, so PasswordPie stopped trusting a browser it had been filling all week. The
+panel then said **Add Chrome Extension…**, although the extension was installed, and Return opened the site again in a
+new tab instead of filling the page you were on.
+
+**What happens now.**
+
+- **A browser PasswordPie has already checked keeps working.** PasswordPie remembers each browser it checked, by the
+  exact program that was running. After the update, macOS itself still says which program the open browser is.
+  When that is one PasswordPie checked, it is the same browser: the site's accounts are at the top and Return fills,
+  as before the update. You notice nothing. A browser you did not allow stays not allowed.
+- **A browser PasswordPie has not checked since it started must restart, and the panel says so.** PasswordPie keeps
+  what it checked in memory only. So when the browser updated first and PasswordPie was started (or restarted, or
+  updated) afterwards, it has nothing to know the open browser by. With that browser in front, the panel's first line
+  is then **Restart Chrome to Reconnect**, with the browser's icon, where **Add Chrome Extension…** would
+  be. For another browser it names it: **Restart “ego lite” to Reconnect**. The line is not a button:
+  PasswordPie does not quit your browser. Restart the browser when it suits you (Chrome shows **Relaunch** in its own
+  menu), and the line is gone.
+- **Until then, Return still works where it safely can.** On the account's own sign-in page, with the caret in the
+  form, Return types the username and password into that page ("Return without the extension", above).
+
+**When it does not apply.**
+
+- A browser without the PasswordPie extension keeps **Add Chrome Extension…**: only a browser whose extension tried
+  to connect is told to restart.
+- A browser you said no to keeps **Allow “ego lite” to Fill Passwords…**, unless it has to restart first: it cannot
+  be asked about before that.
+- Safari is not affected: its extension is part of PasswordPie and is checked another way.
+- Only in the version downloaded from passwordpie.com, like Chrome's extension itself.
+
+**Why it is safe.** PasswordPie writes down a browser only after the full signature check passed, and only in its
+own memory, where no other program can add to the list. What it trusts later is the Mac's own word that the running
+program is still exactly the one that passed. A program that was changed, or one that was debugged, does not get
+that word. Nothing that would have been refused before is let in.
+
+#### Demo
+
+1. Chrome with the extension, PasswordPie running. Open github.com/login, press `⌘\`: GITHUB.COM is at the top, Return
+   fills.
+2. Let Chrome update itself (**Chrome > About Google Chrome** downloads it and shows **Relaunch**). Do not relaunch.
+3. Press `⌘\` on github.com/login again: the same group, and Return fills. Before, the first line was
+   **Add Chrome Extension…**.
+4. Quit PasswordPie and open it again, Chrome still not relaunched. Press `⌘\` in Chrome: the first line is
+   **Restart Chrome to Reconnect**. Click the username field, press `⌘\`, pick the account, Return: the
+   username and password are typed into this page, and no new tab opens.
+5. Relaunch Chrome. Press `⌘\`: the line is gone, and Return fills through the extension.
 
 ### Other browsers built on Chrome
 

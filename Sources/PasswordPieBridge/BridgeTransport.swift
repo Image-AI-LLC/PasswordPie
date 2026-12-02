@@ -235,6 +235,9 @@ public enum PeerIdentity {
         public let bundleURL: URL
         /// The organization the leaf certificate names, when it is a developer's certificate.
         public let organization: String?
+        /// The code directory hash the validity check required of the running code: what the disk and the process
+        /// both had when this was read.
+        public let cdhash: Data
     }
 
     /// The signature of any process signed by a certificate Apple issued to a developer team (Developer ID, or the App
@@ -271,7 +274,8 @@ public enum PeerIdentity {
             identifier: identifier,
             teamID: team,
             bundleURL: path as URL,
-            organization: summary.flatMap(ChromiumBrowserCheck.organization(fromCertificateSummary:))
+            organization: summary.flatMap(ChromiumBrowserCheck.organization(fromCertificateSummary:)),
+            cdhash: cdhash
         )
     }
 }
