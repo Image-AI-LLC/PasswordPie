@@ -201,7 +201,7 @@ public enum MenuBuilder {
                 detail: "Search what Chrome saved on this Mac"
             ))
         }
-        rows.append(MenuRow(kind: .action(.newItem), title: "New Item…", icon: .newItem, detail: "A login, password or secure note"))
+        rows.append(MenuRow(kind: .action(.newItem), title: "New Item…", icon: .newItem, detail: "A login, card, identity, note or password"))
         rows.append(.separator)
         rows.append(MenuRow(kind: .generator, title: "Password Generator", icon: .generator))
         return rows

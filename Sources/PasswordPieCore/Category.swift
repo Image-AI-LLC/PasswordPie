@@ -57,22 +57,36 @@ public enum ItemCategory: Int, CaseIterable, Sendable, Comparable {
     }
 }
 
-private let cardFieldKeys: Set<String> = [
+// The field names that sort an item, lowercased. A strong name decides before a login's website or username does; a weak
+// one only for an item with neither and no password, because logins often carry an Email or an Expires field.
+// The names come from the forms (ItemTemplates.swift) and from the apps PasswordPie imports. docs/UX.md, "How an item is sorted".
+private let strongCardKeys: Set<String> = [
     "card number", "cardnumber", "credit card number", "ccnum", "cc number",
-    "card_number", "card_cardholdername", "cardholder name"
+    "cardholder name", "cardholder", "card holder", "name on card",
+    "cvv", "cvc", "cvv2"
 ]
-private let identityFieldKeys: Set<String> = [
-    "first name", "firstname", "last name", "lastname", "identity_name", "identity_address"
+private let weakCardKeys: Set<String> = [
+    "expires", "expiry", "expiry date", "expiration date", "valid thru", "pin", "security code"
+]
+private let strongIdentityKeys: Set<String> = [
+    "first name", "firstname", "given name", "last name", "lastname", "surname", "family name", "full name",
+    "street", "street address", "address 1", "address1", "postal code", "zip code", "postcode"
+]
+private let weakIdentityKeys: Set<String> = [
+    "email", "e-mail", "email address", "phone", "phone number", "telephone", "company", "organization", "birthday",
+    "date of birth", "city", "state", "province", "country", "address"
 ]
 
 extension VaultEntry {
     /// KeePass has no item types, so the category comes from which fields are filled in.
     public var category: ItemCategory {
         let keys = Set(fields.filter { !$0.value.isEmpty }.map { $0.key.lowercased() })
-        if !keys.isDisjoint(with: cardFieldKeys) { return .creditCard }
-        if !keys.isDisjoint(with: identityFieldKeys) { return .identity }
+        if keys.contains(where: { $0.hasPrefix("card_") }) || !keys.isDisjoint(with: strongCardKeys) { return .creditCard }
+        if keys.contains(where: { $0.hasPrefix("identity_") }) || !keys.isDisjoint(with: strongIdentityKeys) { return .identity }
         if !url.isEmpty || !username.isEmpty { return .login }
         if !password.isEmpty { return .password }
+        if !keys.isDisjoint(with: weakCardKeys) { return .creditCard }
+        if !keys.isDisjoint(with: weakIdentityKeys) { return .identity }
         return .secureNote
     }
 }

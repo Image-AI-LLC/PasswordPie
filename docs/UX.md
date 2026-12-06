@@ -874,9 +874,8 @@ The menu of an empty database (nothing outside the Recycle Bin) is:
     download from passwordpie.com; the App Store app cannot read Chrome. It does not turn sync on by itself: that asks
     macOS for the Chrome key, and you should see why first. With sync on, Chrome's passwords show up in search next to
     your own, read from Chrome's files on this Mac, and Chrome is never changed.
-  - **New Item…** — "A login, password or secure note". Opens the editor, as New Item in the gear menu. The editor has
-    no card or identity form (a card is fields you add yourself: "Edit every field of an item"), so the line names
-    only what it makes directly.
+  - **New Item…** — "A login, card, identity, note or password". Opens the editor, as New Item in the gear menu,
+    with the five kinds along its top and Login chosen ("A form for each kind of item").
 - A separator, then **Password Generator**, last. Resting the pointer on it opens the generator after 0.2 s, like any
   submenu.
 
@@ -1128,8 +1127,9 @@ name and, from the next time you open the editor, it is listed with the other fi
 username and password become one item. Turn it off to keep this item on its own. A merged item says "Merged from 2
 accounts" there, with **Split…**.
 
-**A card.** PasswordPie sorts items by the fields they hold. A new item with a field named **Card number** is listed
-under Credit Cards. Add "Cardholder name", "Expires" and "CVV" the same way.
+**Cards, identities, notes.** Each kind of item has its own form ("A form for each kind of item"). Websites and
+Merging belong to the Login form, Password reminder to Login and Password; Other fields, Add Field and the one-time
+password are in every form.
 
 ### When it does not apply
 
@@ -1138,7 +1138,7 @@ under Credit Cards. Add "Cardholder name", "Expires" and "CVV" the same way.
 - Chrome is never changed. Editing a Chrome login's websites saves a copy in your database, as any other edit of it.
 - The one-time password, previous passwords and PasswordPie's own bookkeeping are not in the list; they have their
   own rows or none.
-- There is no card form and no card filling in the browser: a card is fields you name yourself.
+- Cards and identities are not filled in the browser yet.
 
 ### Demo script
 
@@ -1147,11 +1147,106 @@ under Credit Cards. Add "Cardholder name", "Expires" and "CVV" the same way.
    Chrome and open PasswordPie: the item is offered.
 2. Edit it again and press − on the second website. Save: one website.
 3. Edit an imported item with a field `no_name_eeaae`. Press − on that row and Save: the details no longer show it.
-4. Choose New Item…, title it "Visa", press Add Field, name it "Card number" and type a number. Save: the item is
-   under Credit Cards.
+4. Choose New Item…, choose Credit Card at the top, type a card number and Save: the item is under Credit Cards.
 5. Edit an item with four `no_name_…` fields: under Other fields is one line, "Unnamed form fields 4". Open it,
    rename one to "Language" and Save. Edit again: Language is under Other fields, and the line says 3. Open it, press
    Remove All…, confirm, and Save.
+
+## A form for each kind of item
+
+**In one line:** New Item asks what you are saving — a login, a credit card, an identity, a secure note or a password —
+and each one gets its own form: a card has a card number, an expiry date and a CVV, not a username and a website.
+
+### The problem
+
+The editor had one form for everything: title, username, password, website. A card was a login with fields you added
+and named yourself ("Card number", "Expires", "CVV"), and the item only showed up under Credit Cards if you spelled the
+name the way PasswordPie expected. Modern password managers ask what kind of item it is and show the fields that kind
+has.
+
+### What happens now
+
+**Choose the kind.** New Item… (the gear menu, or the empty database's "Get Started" row) opens the editor with five
+kinds along its top: **Login**, **Credit Card**, **Identity**, **Secure Note** and **Password**. Login is chosen. Click
+another and the form below changes; the title and notes stay, and what you typed in a row stays with its kind if you
+switch back before saving. The window's title says what you are making: "New Credit Card". An item that already
+exists opens in the form of the kind it is listed under, without the row of kinds.
+
+**The forms.**
+
+- **Login** — as before: username, password with Generate, one-time password, websites, the password reminder.
+- **Credit Card** — Cardholder name, Card number, Expires, CVV and PIN, then Notes.
+  - The card number is shown in groups of four (Amex: 4-6-5) and saved as digits. As soon as the number says which
+    network it is, its name appears at the end of the row: Visa, Mastercard, American Express, Discover, JCB, Diners
+    Club, UnionPay or Maestro.
+  - A full-length number that fails the card checksum (Luhn) gets one quiet line under the row, "This number doesn't
+    look like a card number. Check it for typos." It does not stop Save: some test and store cards fail the check.
+  - Expires takes MM/YY. Typing `0829` gives `08/29`.
+  - CVV and PIN show dots, with an eye to show them, like a password.
+- **Identity** — First name, Last name, Email, Phone, Company, Birthday, then an Address group: Street, City,
+  State/Province, Postal code and Country.
+- **Secure Note** — the title and a large text area for the note, and nothing else in the way.
+- **Password** — the title, the password with Generate and the eye, the one-time password, the password reminder,
+  Notes. For a Wi-Fi password, a PIN or a passphrase with no website.
+
+Every form keeps **Other fields** with **Add Field**, the **one-time password** row, Tags, and Move to Trash for an item
+that exists. Nothing changes until Save.
+
+**A title for you.** A new card saved without a title is called by its network and last four digits, "Visa •••• 1111";
+an identity, by the name in it.
+
+**The details look like the item.** A card's details start with a picture of the card: the network, the last four
+digits, the cardholder and the expiry date. Under it each field is its own row, and a click copies it: the card number
+(as digits, without spaces), the expiry date, the CVV, the PIN. An identity lists its fields in the order of the form,
+the address together. A secure note shows the note first.
+
+**Where the fields live.** PasswordPie still saves a standard KeePass entry, each value a field with a name, so KeePassXC,
+Strongbox and KeePassDX show the same item. A new card saves "Cardholder name", "Card number", "Expires", "CVV" (protected)
+and "PIN" (protected); an identity, "First name", "Last name", "Email", "Phone", "Company", "Birthday", "Street", "City",
+"State", "Postal code" and "Country". The form also reads the names other apps and imports use, and an edit keeps the
+name the field already had:
+
+- Bitwarden and KeePassXC's Bitwarden import: `card_cardholderName`, `card_number`, `card_expMonth` with
+  `card_expYear` (one Expires row; an edit writes both back), `card_code`, `card_brand`; `identity_name`,
+  `identity_address`, `identity_email`, `identity_phone`, `identity_company`, `identity_ssn`,
+  `identity_passportNumber`, `identity_licenseNumber`, `identity_username`.
+- Proton Pass, which keeps a card's number in the username and its CVV in the password: they are the Card number and
+  CVV rows when they look like them (12 to 19 digits; 3 or 4 digits).
+- 1Password and other apps: "number", "cardholder name", "expiry date", "verification number", "security code",
+  "name on card", "zip", "date of birth" and similar names.
+
+A combined field from an import, a whole name or a whole address, is one row (Name, Address) in place of the rows it
+covers. A field the form has no row for stays under Other fields.
+
+**How an item is sorted.** KeePass has no item kinds, so the kind still comes from the fields: a card number, a
+cardholder, a CVV or any `card_` field makes a card; a first or last name, a full name, a street, a postal code or any
+`identity_` field makes an identity. Then a website or a username makes a login, and a password alone a password. An
+item with none of these but an expiry date is a card, and one with an email, phone, company, city or country is an
+identity. Anything else is a secure note.
+
+### When it does not apply
+
+- An item's kind cannot be changed after it is saved. It follows its fields: delete the card number and the item stops
+  being a card.
+- An item saved with nothing but a title is a secure note, whichever kind was chosen.
+- Cards and identities are not filled into web pages yet, and there are no API Key, Wi-Fi or Document forms; a Document
+  imported from another app opens in the Secure Note form.
+- A login that also holds a card's fields (a field named `card_number` on a bank login) is listed as a card, as
+  before.
+
+### Demo script
+
+1. Open the gear menu and choose New Item…: the editor shows Login, Credit Card, Identity, Secure Note and Password
+   along the top, Login chosen.
+2. Choose Credit Card. Type `4111111111111111`: the row shows `4111 1111 1111 1111` and "Visa". Type `0829` in
+   Expires (`08/29`), `123` in CVV, leave the title empty and Save. The menu lists "Visa •••• 1111" under Credit Cards.
+3. Open it: the details show the card picture (VISA, •••• 1111, 08/29). Click Card number and paste it somewhere:
+   `4111111111111111`.
+4. Edit it and change a digit of the number: the line under the row says the number doesn't look like a card number.
+   Cancel.
+5. Choose New Item… again, choose Identity, fill First name, Last name, Email and City, and Save: it is under
+   Identities, titled by the name.
+6. Import a Bitwarden export with a card and an identity: both open in their forms, the card's expiry as one row.
 
 ## A reminder to change a password
 

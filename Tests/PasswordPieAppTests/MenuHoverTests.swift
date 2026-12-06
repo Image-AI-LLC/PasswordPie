@@ -365,7 +365,7 @@ final class MenuHoverTests: XCTestCase {
         let elements = try XCTUnwrap(menu.root.list.accessibilityChildren() as? [NSAccessibilityElement])
         let labels = elements.compactMap { $0.accessibilityLabel() }
         XCTAssertTrue(labels.contains("Import Passwords…, From a browser or a password manager"), "\(labels)")
-        XCTAssertTrue(labels.contains("New Item…, A login, password or secure note"), "\(labels)")
+        XCTAssertTrue(labels.contains("New Item…, A login, card, identity, note or password"), "\(labels)")
         XCTAssertTrue(labels.contains("Password Generator"), "an ordinary row reads its title")
         let selected = elements.filter { $0.isAccessibilitySelected() }.compactMap { $0.accessibilityLabel() }
         XCTAssertEqual(selected, ["Import Passwords…, From a browser or a password manager"])

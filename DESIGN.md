@@ -349,7 +349,7 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   last. "Import Passwords…" (From a browser or a password manager) opens Preferences at Import. "Sync
   Chrome Passwords…" (Search what Chrome saved on this Mac; direct channel only, the App Store app has no Chrome
   reader) opens Preferences at Browsers, and does not switch sync on: that asks macOS for the Chrome key, which the user
-  has not asked for yet. "New Item…" (A login, password or secure note) opens the editor, as the gear's New Item.
+  has not asked for yet. "New Item…" (A login, card, identity, note or password) opens the editor, as the gear's New Item.
   The first action is selected on open. Action rows are selectable, run on Return or click with the usual flash, hide
   the panel, have no arrow, and open nothing on hover. Selected, the row takes the `selection` fill with
   `on-selection` title, symbol and tile (14 %) and its line at 85 % (78 % falls to 4.1:1). VoiceOver reads the title, then the line. The
