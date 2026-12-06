@@ -30,6 +30,36 @@ final class EditorFormTypingTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
+    private func textViews(in view: NSView) -> [NSTextView] {
+        view.subviews.flatMap { ($0 as? NSTextView).map { [$0] } ?? [] } + view.subviews.flatMap { textViews(in: $0) }
+    }
+
+    /// An existing note opens with its text, its secrets in place; saving it unchanged loses nothing.
+    func testANoteOpensWithItsTextAndSecrets() throws {
+        let session = VaultSession(writes: .inline)
+        session.restore()
+        session.passwordDraft = "pw"
+        session.confirmDraft = "pw"
+        session.unlock()
+        var note = VaultEntry()
+        note.title = "Wi-Fi"
+        note.notes = "password {S:Secret 1}"
+        note.setValue("tall-river-38", for: "Secret 1", protected: true)
+        session.entries = [note]
+        session.edit(note.id)
+        XCTAssertEqual(session.editingCategory, .secureNote)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 450, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: EditorView(session: session))
+        window.makeKeyAndOrderFront(nil)
+        spin()
+        let text = try XCTUnwrap(textViews(in: window.contentView!).first { $0 is SecretNoteTextView })
+        XCTAssertEqual(text.string, "password tall-river-38")
+        let (_, spans) = SecretNoteModel.spans(of: try XCTUnwrap(text.textStorage))
+        XCTAssertEqual(spans, [NoteSecrets.Span(range: NSRange(location: 9, length: 13), key: "Secret 1")])
+        window.close()
+    }
+
     func testWhatIsTypedInACardReachesItsForm() throws {
         let session = VaultSession(writes: .inline)
         session.restore()
@@ -58,6 +88,13 @@ final class EditorFormTypingTests: XCTestCase {
         window.makeFirstResponder(nil)
         spin()
         XCTAssertEqual(expires.stringValue, "08/29")
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                   context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        XCTAssertTrue(window.performKeyEquivalent(with: enter), "Return saves")
+        spin(1)
+        let saved = try XCTUnwrap(session.entries.first { !$0.value(for: "Card number").isEmpty }, "the card is saved with its number")
+        XCTAssertEqual(saved.value(for: "Card number"), "4242424242424242")
+        XCTAssertEqual(saved.value(for: "Expires"), "08/29")
         window.close()
     }
 }

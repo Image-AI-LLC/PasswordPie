@@ -273,6 +273,7 @@ struct FormQuietButtonStyle: ButtonStyle {
         configuration.label
             .font(.system(size: 13))
             .foregroundStyle(Palette.text(dark: dark))
+            .padding(.horizontal, 12)
             .frame(minWidth: 76, minHeight: 28)
             .background(RoundedRectangle(cornerRadius: 6).fill(dark ? Palette.fieldSurface(dark: true) : Color(hex: 0xFFFDF8)))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.text(dark: dark).opacity(0.16), lineWidth: 0.6))

@@ -35,9 +35,11 @@ final class SecretNoteModel: ObservableObject {
     fileprivate var spans: [NoteSecrets.Span] = []
     fileprivate weak var textView: SecretNoteTextView?
 
+    /// The text view may already be on screen, empty: the editor reads the item when it appears, after making its views.
     func load(_ entry: VaultEntry) {
         (text, spans) = NoteSecrets.read(entry)
         loaded = true
+        textView?.load(text: text, spans: spans)
     }
 
     /// The text and where its secrets are, as typed so far.
