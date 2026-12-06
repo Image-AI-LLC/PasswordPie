@@ -421,11 +421,14 @@ public struct TemplateForm: Sendable, Equatable {
 
     /// The rows the form shows: a fill-only row that was read empty is left out, and so is a row a filled combined row
     /// stands in for.
+    /// A value of only spaces, commas and line breaks (an import's empty address) counts as empty.
     public var visibleRows: [TemplateRow] {
-        let covered = Set(rows.filter { !$0.original.isEmpty }.flatMap(\.field.covers))
-        let present = Set(rows.filter { !$0.original.isEmpty }.map(\.field.id))
+        let blank = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))
+        let filled = { (row: TemplateRow) in !row.original.trimmingCharacters(in: blank).isEmpty }
+        let covered = Set(rows.filter(filled).flatMap(\.field.covers))
+        let present = Set(rows.filter(filled).map(\.field.id))
         return rows.filter { row in
-            if row.field.fillOnly, row.original.isEmpty { return false }
+            if row.field.fillOnly, !filled(row) { return false }
             return !covered.contains(row.field.id) || present.contains(row.field.id)
         }
     }

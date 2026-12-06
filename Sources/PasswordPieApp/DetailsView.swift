@@ -58,7 +58,8 @@ enum FieldAction: Equatable, Hashable {
 /// current password, never another hidden field or a previous password. It is not shown when the user gave ⇧⌘O to
 /// the shortcut that opens the menu, because the key then opens the menu.
 func fieldActionShortcut(_ action: FieldAction, on field: DetailField, menuShortcut: HotKeyConfig) -> KeyboardShortcut? {
-    guard action == .largeType, field.kind == .password else { return nil }
+    // The account's password only: a Proton card's CVV kept in the password field is not it.
+    guard action == .largeType, field.kind == .password, field.label == "password" else { return nil }
     let available = pinnedItemHotKeys(excluding: menuShortcut).contains { $0.shortcut == .largeTypePassword }
     return available ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil
 }
@@ -468,7 +469,7 @@ final class DetailsModel: ObservableObject {
     /// Street; city, state and ZIP; country: as an envelope has it. Or the whole address an import kept in one field.
     static func identityAddress(_ form: TemplateForm) -> String {
         let whole = form.value("identity.address")
-        if !whole.isEmpty { return whole }
+        if !whole.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))).isEmpty { return whole }
         let city = form.value("identity.city")
         let region = [form.value("identity.state"), form.value("identity.postal")].filter { !$0.isEmpty }.joined(separator: " ")
         let middle = [city, region].filter { !$0.isEmpty }.joined(separator: ", ")

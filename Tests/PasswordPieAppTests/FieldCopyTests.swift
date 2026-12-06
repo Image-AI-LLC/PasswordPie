@@ -141,6 +141,8 @@ final class FieldCopyTests: XCTestCase {
         XCTAssertNil(fieldActionShortcut(.copy, on: password, menuShortcut: .default))
         let pin = DetailField(id: "PIN", kind: .custom("PIN"), label: "PIN", value: "4242", secret: true)
         XCTAssertNil(fieldActionShortcut(.largeType, on: pin, menuShortcut: .default))
+        let cvv = DetailField(id: "password", kind: .password, label: "cvv", value: "123", secret: true)
+        XCTAssertNil(fieldActionShortcut(.largeType, on: cvv, menuShortcut: .default), "a Proton card's CVV in the password")
     }
 
     func testTheLargeTypeShortcutIsNotShownWhenItOpensTheMenu() {

@@ -211,6 +211,18 @@ final class ItemFormsTests: XCTestCase {
         XCTAssertEqual(lines.last, ["online banking"])
     }
 
+    /// An import's empty address ("\n,  \n") is no address: the parts show, and the details compose them.
+    func testABlankImportedAddressIsEmpty() {
+        var entry = VaultEntry()
+        entry.setValue("Ada", for: "identity_firstName")
+        entry.setValue("\n,  \n", for: "identity_address")
+        entry.setValue("London", for: "identity_city")
+        let form = TemplateForm.read(entry, as: .identity)
+        XCTAssertFalse(form.visibleRows.contains { $0.field.id == "identity.address" })
+        XCTAssertTrue(form.visibleRows.contains { $0.field.id == "identity.city" })
+        XCTAssertEqual(DetailsModel.identityAddress(form), "London")
+    }
+
     func testSavingANoteKeepsItsSecretsAsHiddenFields() {
         var entry = VaultEntry()
         entry.title = "Wi-Fi"
