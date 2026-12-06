@@ -319,6 +319,66 @@ final class ImportTests: XCTestCase {
         XCTAssertTrue(cpPaths.isEmpty || cpPaths.contains { $0.hasPrefix("CP-1252") }, "\(cpPaths)")
     }
 
+    /// Cards and identities from each import open in their forms. docs/UX.md, "A form for each kind of item".
+    func testImportedCardsAndIdentitiesLandInTheirForms() throws {
+        func form(_ entry: VaultEntry) -> TemplateForm { TemplateForm.read(entry, as: entry.category) }
+        func others(_ entry: VaultEntry) -> [String] { EntryFields.custom(of: entry, excluding: form(entry).boundKeys).map(\.key) }
+
+        let bitwarden = try open("bitwarden_export.json")
+        let bwCard = try require(bitwarden, ["Second Folder"], "Card Name")
+        XCTAssertEqual(bwCard.category, .creditCard)
+        XCTAssertEqual(form(bwCard).value("card.number"), "1234567891011121")
+        XCTAssertEqual(form(bwCard).value("card.expires"), "10/21")
+        XCTAssertEqual(form(bwCard).value("card.cvv"), "123")
+        XCTAssertEqual(others(bwCard), ["Text Field", "Hidden Field", "Boolean Field"])
+        let bwIdentity = try require(bitwarden, ["My Folder"], "My Identity")
+        XCTAssertEqual(bwIdentity.category, .identity)
+        XCTAssertEqual(form(bwIdentity).value("identity.name"), "Mrs Jane A Doe")
+        XCTAssertEqual(form(bwIdentity).value("identity.email"), "myemail@gmail.com")
+        XCTAssertEqual(form(bwIdentity).value("extra.username"), "myusername")
+
+        let proton = try require(open("protonpass_export.json"), ["Personal"], "Test Card")
+        XCTAssertEqual(proton.category, .creditCard)
+        XCTAssertEqual(form(proton).value("card.number"), "1234222233334444")
+        XCTAssertEqual(form(proton).value("card.cvv"), "333")
+        XCTAssertEqual(form(proton).value("card.expires"), "01/25")
+        XCTAssertEqual(form(proton).value("card.pin"), "1234")
+
+        let opvault = try open("keepassxc.opvault", password: "a")
+        let opCard = try require(opvault, ["Credit Card"], "My Credit Card")
+        XCTAssertEqual(opCard.category, .creditCard)
+        XCTAssertEqual(form(opCard).value("card.holder"), "Team KeePassXC")
+        XCTAssertEqual(form(opCard).value("card.expires"), "12/20")
+        XCTAssertEqual(form(opCard).value("card.pin"), "1234")
+        XCTAssertEqual(form(opCard).value("card.brand"), "visa")
+        let opIdentity = try require(opvault, ["Identity"], "Team KeePassXC")
+        XCTAssertEqual(opIdentity.category, .identity)
+        XCTAssertEqual(form(opIdentity).value("identity.first"), "Team")
+        XCTAssertEqual(form(opIdentity).value("identity.street"), "123 Password Lane")
+        XCTAssertEqual(form(opIdentity).value("identity.company"), "KeePassXC")
+    }
+
+    func testImported1PasswordCardsAndIdentitiesLandInTheirForms() throws {
+        let matches = (try? FileManager.default.contentsOfDirectory(at: fixtures, includingPropertiesForKeys: nil))?
+            .filter { $0.pathExtension.lowercased() == "1pux" } ?? []
+        try XCTSkipUnless(matches.count == 1, "PUX fixture is not on this machine")
+        let vault = try VaultFormat.load(url: matches[0], password: "")
+        let card = try require(vault, ["Personal"], "Credit Card")
+        XCTAssertEqual(card.category, .creditCard)
+        let cardForm = TemplateForm.read(card, as: .creditCard)
+        XCTAssertEqual(cardForm.value("card.holder"), "KeePassXC")
+        XCTAssertEqual(cardForm.value("card.number"), "1234567890")
+        XCTAssertEqual(cardForm.value("card.expires"), "06/22")
+        XCTAssertEqual(cardForm.value("card.cvv"), "123")
+        let identity = try require(vault, ["Personal"], "Identity")
+        XCTAssertEqual(identity.category, .identity)
+        let identityForm = TemplateForm.read(identity, as: .identity)
+        XCTAssertEqual(identityForm.value("identity.first"), "KeePass")
+        XCTAssertEqual(identityForm.value("identity.last"), "XC")
+        XCTAssertTrue(identityForm.visibleRows.contains { $0.field.id == "identity.address" }, "the whole address is one row")
+        XCTAssertFalse(identityForm.visibleRows.contains { $0.field.id == "identity.street" })
+    }
+
     private func fixture(_ name: String) throws -> URL {
         let url = fixtures.appendingPathComponent(name, isDirectory: name.hasSuffix(".opvault"))
         var directory: ObjCBool = false

@@ -175,6 +175,13 @@ public enum CardExpiry {
             }
         } else if parts.count == 1, text.count == 4, text.allSatisfy(\.isASCIIDigit) {
             (month, year) = (Int(text.prefix(2)), Int(text.suffix(2)))
+        } else if parts.count == 1, text.count == 6, text.allSatisfy(\.isASCIIDigit) {
+            // 1Password's month-year field: 202206.
+            if text.hasPrefix("19") || text.hasPrefix("20") {
+                (year, month) = (Int(text.prefix(4)), Int(text.suffix(2)))
+            } else {
+                (month, year) = (Int(text.prefix(2)), Int(text.suffix(4)))
+            }
         }
         guard let month, let year, (1...12).contains(month) else { return nil }
         return (month, year)
@@ -252,7 +259,7 @@ public struct ItemTemplate: Sendable {
         TemplateField("card.expires", "Expires", custom("Expires", "expiry", "expiry date", "expiration", "expiration date", "exp", "valid thru", "card_expirationdate"), kind: .expiry),
         TemplateField("card.cvv", "CVV", custom("CVV", "cvc", "cvv2", "security code", "verification number", "card_code", "card_cvv"), kind: .secret),
         TemplateField("card.pin", "PIN", custom("PIN", "card_pin"), kind: .secret),
-        TemplateField("card.brand", "Brand", custom("Brand", "card_brand", "card type"), fillOnly: true),
+        TemplateField("card.brand", "Brand", custom("Brand", "card_brand", "card type", "type"), fillOnly: true),
     ]
 
     static let identity: [TemplateField] = [
@@ -317,11 +324,15 @@ public struct TemplateForm: Sendable, Equatable {
         var rows: [TemplateRow] = []
         var usedStandard: Set<StandardField> = []
         var usedKeys: Set<String> = []
+        // The exact name first; then a name after a section, as 1Password exports write them: "Credit Card Fields_cardholder
+        // name", "Additional Details_PIN", "address_street".
         func field(matching aliases: [String]) -> VaultField? {
+            let open = entry.fields.filter { !$0.value.isEmpty && !usedKeys.contains($0.key) }
             for alias in aliases {
-                if let found = entry.fields.first(where: { $0.key.lowercased() == alias && !$0.value.isEmpty && !usedKeys.contains($0.key) }) {
-                    return found
-                }
+                if let found = open.first(where: { $0.key.lowercased() == alias }) { return found }
+            }
+            for alias in aliases {
+                if let found = open.first(where: { $0.key.lowercased().hasSuffix("_" + alias) }) { return found }
             }
             return nil
         }

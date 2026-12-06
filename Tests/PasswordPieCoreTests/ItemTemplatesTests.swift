@@ -71,6 +71,11 @@ final class CardExpiryTests: XCTestCase {
         XCTAssertEqual(CardExpiry.typed("082999"), "08/29")
     }
 
+    func testOnePasswordMonthYear() {
+        XCTAssertEqual(CardExpiry.display("202206"), "06/22")
+        XCTAssertEqual(CardExpiry.display("062022"), "06/22")
+    }
+
     func testStoredFormsShowAsMonthAndYear() {
         XCTAssertEqual(CardExpiry.display("08/29"), "08/29")
         XCTAssertEqual(CardExpiry.display("8/29"), "08/29")
@@ -371,6 +376,14 @@ final class CategoryInferenceTests: XCTestCase {
         XCTAssertEqual(entry(["Email": "a@b.c", "Phone": "1"]).category, .identity)
         XCTAssertEqual(entry(["Expires": "08/29"]).category, .creditCard)
         XCTAssertEqual(entry(["Country": "UK"]).category, .identity)
+    }
+
+    /// 1Password exports put a section's name before each field's.
+    func testNamesAfterASectionCount() {
+        XCTAssertEqual(entry(["Credit Card Fields_cardholder name": "Ada"]).category, .creditCard)
+        XCTAssertEqual(entry(["Identification_first name": "Ada"], username: "ada").category, .identity)
+        XCTAssertEqual(entry(["Additional Details_PIN": "1"], password: "p").category, .password)
+        XCTAssertEqual(entry(["login_email": "a@b.c"], username: "ada").category, .login)
     }
 
     func testEmptyFieldsDoNotCount() {

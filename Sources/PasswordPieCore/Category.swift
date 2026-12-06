@@ -82,16 +82,25 @@ private let weakIdentityKeys: Set<String> = [
     "date of birth", "city", "state", "province", "country", "address"
 ]
 
+/// A name in `names`, alone or after a section as 1Password exports write it ("Credit Card Fields_cardholder name").
+private func holdsAny(_ keys: Set<String>, of names: Set<String>) -> Bool {
+    keys.contains { key in
+        if names.contains(key) { return true }
+        guard let underscore = key.lastIndex(of: "_") else { return false }
+        return names.contains(String(key[key.index(after: underscore)...]))
+    }
+}
+
 extension VaultEntry {
     /// KeePass has no item types, so the category comes from which fields are filled in.
     public var category: ItemCategory {
         let keys = Set(fields.filter { !$0.value.isEmpty }.map { $0.key.lowercased() })
-        if keys.contains(where: { $0.hasPrefix("card_") }) || !keys.isDisjoint(with: strongCardKeys) { return .creditCard }
-        if keys.contains(where: { $0.hasPrefix("identity_") }) || !keys.isDisjoint(with: strongIdentityKeys) { return .identity }
+        if keys.contains(where: { $0.hasPrefix("card_") }) || holdsAny(keys, of: strongCardKeys) { return .creditCard }
+        if keys.contains(where: { $0.hasPrefix("identity_") }) || holdsAny(keys, of: strongIdentityKeys) { return .identity }
         if !url.isEmpty || !username.isEmpty { return .login }
         if !password.isEmpty { return .password }
-        if !keys.isDisjoint(with: weakCardKeys) { return .creditCard }
-        if !keys.isDisjoint(with: weakIdentityKeys) { return .identity }
+        if holdsAny(keys, of: weakCardKeys) { return .creditCard }
+        if holdsAny(keys, of: weakIdentityKeys) { return .identity }
         return .secureNote
     }
 }

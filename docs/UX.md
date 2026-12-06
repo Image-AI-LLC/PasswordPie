@@ -1213,7 +1213,9 @@ name the field already had:
 - Proton Pass, which keeps a card's number in the username and its CVV in the password: they are the Card number and
   CVV rows when they look like them (12 to 19 digits; 3 or 4 digits).
 - 1Password and other apps: "number", "cardholder name", "expiry date", "verification number", "security code",
-  "name on card", "zip", "date of birth" and similar names.
+  "name on card", "zip", "date of birth" and similar names, also after a section name as 1Password exports write
+  them ("Credit Card Fields_cardholder name", "Additional Details_PIN", "address_street"). 1Password's month-year
+  `202206` shows as `06/22`.
 
 A combined field from an import, a whole name or a whole address, is one row (Name, Address) in place of the rows it
 covers. A field the form has no row for stays under Other fields.
@@ -1222,7 +1224,8 @@ covers. A field the form has no row for stays under Other fields.
 cardholder, a CVV or any `card_` field makes a card; a first or last name, a full name, a street, a postal code or any
 `identity_` field makes an identity. Then a website or a username makes a login, and a password alone a password. An
 item with none of these but an expiry date is a card, and one with an email, phone, company, city or country is an
-identity. Anything else is a secure note.
+identity. A name counts alone or after a section name ("Credit Card Fields_cardholder name"). Anything else is a
+secure note.
 
 ### When it does not apply
 
