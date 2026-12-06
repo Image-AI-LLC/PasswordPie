@@ -874,8 +874,8 @@ The menu of an empty database (nothing outside the Recycle Bin) is:
     download from passwordpie.com; the App Store app cannot read Chrome. It does not turn sync on by itself: that asks
     macOS for the Chrome key, and you should see why first. With sync on, Chrome's passwords show up in search next to
     your own, read from Chrome's files on this Mac, and Chrome is never changed.
-  - **New Item…** — "A login, card, identity, note or password". Opens the editor, as New Item in the gear menu,
-    with the five kinds along its top and Login chosen ("A form for each kind of item").
+  - **New Item** — "A login, card, identity, note or password". Opens a submenu of those five kinds, as New Item
+    in the gear menu does; each opens the editor on its form ("A form for each kind of item").
 - A separator, then **Password Generator**, last. Resting the pointer on it opens the generator after 0.2 s, like any
   submenu.
 
@@ -896,7 +896,7 @@ the browser is on) opens when the pointer moves onto it, and an account the arro
    the other actions, and Password Generator at the bottom.
 2. Move the pointer onto Password Generator: the generator opens.
 3. Choose Import Passwords…: Preferences opens at Import, on the list of sources. Close it.
-4. Open the menu, choose New Item…, and save an item. Open the menu again: the group is gone, and the item's
+4. Open the menu, choose New Item → Login, and save an item. Open the menu again: the group is gone, and the item's
    category is there.
 
 ## Scan a two-step QR code
@@ -1147,7 +1147,7 @@ password are in every form.
    Chrome and open PasswordPie: the item is offered.
 2. Edit it again and press − on the second website. Save: one website.
 3. Edit an imported item with a field `no_name_eeaae`. Press − on that row and Save: the details no longer show it.
-4. Choose New Item…, choose Credit Card at the top, type a card number and Save: the item is under Credit Cards.
+4. Choose New Item → Credit Card, type a card number and Save: the item is under Credit Cards.
 5. Edit an item with four `no_name_…` fields: under Other fields is one line, "Unnamed form fields 4". Open it,
    rename one to "Language" and Save. Edit again: Language is under Other fields, and the line says 3. Open it, press
    Remove All…, confirm, and Save.
@@ -1166,39 +1166,65 @@ has.
 
 ### What happens now
 
-**Choose the kind.** New Item… (the gear menu, or the empty database's "Get Started" row) opens the editor with five
-kinds along its top: **Login**, **Credit Card**, **Identity**, **Secure Note** and **Password**. Login is chosen. Click
-another and the form below changes; the title and notes stay, and what you typed in a row stays with its kind if you
-switch back before saving. The window's title says what you are making: "New Credit Card". An item that already
-exists opens in the form of the kind it is listed under, without the row of kinds.
+**Choose the kind.** New Item, in the menu above Password Generator, in the empty database's "Get Started" group and
+in the gear menu, opens a submenu of five kinds with a line icon each: **Login**, **Credit Card**, **Identity**,
+**Secure Note** and **Password**. Choosing one opens the editor on that kind's form. ⌘N, typed in the menu, still
+opens a login. The editor of a new item shows the same five kinds as a strip along its top (Login, Card, Identity,
+Note, Password); click another and the form below changes. The title and notes stay, and what you typed in a field
+stays with its kind if you switch back before saving. The window says "New Item". An item that already exists opens
+in the form of the kind it is listed under, without the strip, and the window says what it is: "Edit Identity".
 
-**The forms.**
+**The forms.** A card, an identity, a note and a password have a form of labelled fields: the type's tile and the
+title at the top, then each field's name in small lowercase letters above a white field, fields that belong together
+side by side. The window is as tall as its form.
 
 - **Login** — as before: username, password with Generate, one-time password, websites, the password reminder.
-- **Credit Card** — Cardholder name, Card number, Expires, CVV and PIN, then Notes.
-  - The card number is shown in groups of four (Amex: 4-6-5) and saved as digits. As soon as the number says which
-    network it is, its name appears at the end of the row: Visa, Mastercard, American Express, Discover, JCB, Diners
-    Club, UnionPay or Maestro.
-  - A full-length number that fails the card checksum (Luhn) gets one quiet line under the row, "This number doesn't
+- **Credit Card** — card number; expires, CVV and PIN side by side; cardholder; notes.
+  - The card number is shown in groups of four (Amex: 4-6-5) in fixed-width digits and saved as digits. As soon as
+    the number says which network it is, its name appears in a small box at the end of the field: VISA, MASTERCARD,
+    AMERICAN EXPRESS, DISCOVER, JCB, DINERS CLUB, UNIONPAY or MAESTRO.
+  - A full-length number that fails the card checksum (Luhn) gets one quiet line under the field, "This number doesn't
     look like a card number. Check it for typos." It does not stop Save: some test and store cards fail the check.
   - Expires takes MM/YY. Typing `0829` gives `08/29`.
-  - CVV and PIN show dots, with an eye to show them, like a password.
-- **Identity** — First name, Last name, Email, Phone, Company, Birthday, then an Address group: Street, City,
-  State/Province, Postal code and Country.
-- **Secure Note** — the title and a large text area for the note, and nothing else in the way.
-- **Password** — the title, the password with Generate and the eye, the one-time password, the password reminder,
-  Notes. For a Wi-Fi password, a PIN or a passphrase with no website.
+  - CVV and PIN show dots, with an eye inside the field to show them, like a password.
+- **Identity** — first and last name side by side; birthday and phone side by side; email; company; then an
+  ADDRESS heading over street, city, state and ZIP side by side, and country.
+- **Secure Note** — the title, a small toolbar, and a large text area for the note. See "Secrets in a note" below.
+- **Password** — the title, the password with an eye and a Generate button, notes, tags and the password reminder. For
+  a Wi-Fi password, a PIN or a passphrase with no website.
 
-Every form keeps **Other fields** with **Add Field**, the **one-time password** row, Tags, and Move to Trash for an item
-that exists. Nothing changes until Save.
+Under the last field, **Add Field** adds a field with a name of your own, and **Add One-Time Password** adds the
+one-time password field (it is there already when the item has one). Notes, Tags, and Move to Trash for an item that
+exists are in every form. A secure note has no Add Field; fields it already has are listed under the note. Nothing
+changes until Save.
+
+**Secrets in a note.** A secure note is often a few lines with a password in the middle of them: "Guests use the
+second network: name pinecone-guest, password tall-river-38". Select the password and click **Mark secret** (⌘⇧S) in
+the toolbar above the note: it becomes a small chip in fixed-width letters. With **Conceal secrets** on, which it is
+whenever the editor opens, a chip shows dots on grey until it is clicked; the rest of the note stays readable. Select
+a chip and click **Unmark secret** to make it ordinary text again. In the details, the note shows its secrets as dots,
+and each secret is a row of its own that copies by itself, named by the word or two before it on its line
+("password"), or "secret".
 
 **A title for you.** A new card saved without a title is called by its network and last four digits, "Visa •••• 1111";
 an identity, by the name in it.
 
-**The details look like the item.** A card's details start with a picture of the card: the network, the last four
-digits, the cardholder and the expiry date. Under it each field is its own row, and a click copies it: the card number
-(as digits, without spaces), the expiry date, the CVV, the PIN. An identity lists its fields in the order of the form,
-the address together. A secure note shows the note first.
+**The menu says which one.** A card, an identity, a note or a password shows a small tinted tile of its kind in place
+of a letter: a card glyph, the person's initials ("EC"), a page, a lock. A login keeps its site's icon. After the
+title, a card shows its last four digits, "Visa · Personal — 4242" (not when the title has them already), and an
+identity its email, even when no other item has the same title.
+
+**The details look like the item.** The header has the same tile, larger, then the title, the star and Edit.
+
+- A card: the card number first, a size larger and hidden as "•••• •••• •••• 4242"; Reveal shows it in groups of four
+  and Copy copies the digits. Under it the expiry date, CVV and PIN sit side by side, then the cardholder. Short fields
+  of the card's own, such as a bank and its phone number, sit two to a line. The notes come last, in quieter ink.
+- An identity: the email first, a size larger; phone and birthday side by side (a birthday saved as 1991-03-14 reads
+  "Mar 14, 1991"); then the address as an envelope has it: street, "city, state ZIP", country. Copy copies it as
+  shown. The name is listed only when the title says something else.
+- A secure note shows the note first, then its secrets.
+
+Every field copies with a click, as before.
 
 **Where the fields live.** PasswordPie still saves a standard KeePass entry, each value a field with a name, so KeePassXC,
 Strongbox and KeePassDX show the same item. A new card saves "Cardholder name", "Card number", "Expires", "CVV" (protected)
@@ -1217,8 +1243,13 @@ name the field already had:
   them ("Credit Card Fields_cardholder name", "Additional Details_PIN", "address_street"). 1Password's month-year
   `202206` shows as `06/22`.
 
-A combined field from an import, a whole name or a whole address, is one row (Name, Address) in place of the rows it
-covers. A field the form has no row for stays under Other fields.
+A combined field from an import, a whole name or a whole address, is one field (Name, Address) in place of the fields it
+covers. A field the form has no place for is listed after the form's own fields, where it can be renamed or removed.
+
+A secret in a note is kept as KeePass's placeholder for a field, `{S:Secret 1}`, where it stands in the note, and its
+value as a protected field named "Secret 1" (the next free number for each new one). KeePassXC and Strongbox show the
+placeholder in the note and the value as a hidden field, so the note reads sensibly there and the secret is never in
+the clear.
 
 **How an item is sorted.** KeePass has no item kinds, so the kind still comes from the fields: a card number, a
 cardholder, a CVV or any `card_` field makes a card; a first or last name, a full name, a street, a postal code or any
@@ -1229,6 +1260,7 @@ secure note.
 
 ### When it does not apply
 
+- A login's form is as it was: rows in cards, not labelled fields.
 - An item's kind cannot be changed after it is saved. It follows its fields: delete the card number and the item stops
   being a card.
 - An item saved with nothing but a title is a secure note, whichever kind was chosen.
@@ -1236,20 +1268,28 @@ secure note.
   imported from another app opens in the Secure Note form.
 - A login that also holds a card's fields (a field named `card_number` on a bank login) is listed as a card, as
   before.
+- Secrets can be marked only in a secure note. Conceal secrets is not remembered: each time the editor opens, the
+  secrets are concealed. Text you copy out of the note in the editor is copied as written, secrets included.
+- A `{S:…}` placeholder for a field the item does not have, or for the username or password, is only text.
 
 ### Demo script
 
-1. Open the gear menu and choose New Item…: the editor shows Login, Credit Card, Identity, Secure Note and Password
-   along the top, Login chosen.
-2. Choose Credit Card. Type `4111111111111111`: the row shows `4111 1111 1111 1111` and "Visa". Type `0829` in
-   Expires (`08/29`), `123` in CVV, leave the title empty and Save. The menu lists "Visa •••• 1111" under Credit Cards.
-3. Open it: the details show the card picture (VISA, •••• 1111, 08/29). Click Card number and paste it somewhere:
-   `4111111111111111`.
-4. Edit it and change a digit of the number: the line under the row says the number doesn't look like a card number.
-   Cancel.
-5. Choose New Item… again, choose Identity, fill First name, Last name, Email and City, and Save: it is under
-   Identities, titled by the name.
-6. Import a Bitwarden export with a card and an identity: both open in their forms, the card's expiry as one row.
+1. Open the menu and point at New Item: a submenu lists Login, Credit Card, Identity, Secure Note and Password, each
+   with its icon.
+2. Choose Credit Card. The editor says "New Item" with Card chosen on the strip at the top. Type `4242424242424242`:
+   the field shows `4242 4242 4242 4242` and a VISA box at its end. Type `0829` in expires (`08/29`), `123` in cvv,
+   leave the title empty and Save. The menu lists "Visa •••• 4242" with a card tile; the last four digits are in the
+   title already, so they are not said again after it.
+3. Point at it: the details show the card number as "•••• •••• •••• 4242", and expires, cvv and pin side by side.
+   Click the card number and paste it somewhere: `4242424242424242`.
+4. Edit it: the window says "Edit Credit Card" and has no strip. Change a digit of the number: the line under the
+   field says the number doesn't look like a card number. Cancel.
+5. New Item → Identity: fill first name, last name, email and city, and Save. The menu shows the initials tile and the
+   email after the name; the details show the email, then the address.
+6. New Item → Secure Note. Type "password tall-river-38", select `tall-river-38` and press ⌘⇧S: it turns into a chip
+   of dots. Click it and it shows. Save, and open the details: the note shows dots, and a "password" row copies
+   `tall-river-38`.
+7. Import a Bitwarden export with a card and an identity: both open in their forms, the card's expiry as one field.
 
 ## A reminder to change a password
 

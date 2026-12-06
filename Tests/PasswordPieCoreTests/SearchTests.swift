@@ -160,6 +160,8 @@ final class TopLevelMenuTests: XCTestCase {
         XCTAssertEqual(Dictionary(uniqueKeysWithValues: rows.map { ($0.title, $0.username) }), [
             "Visa · Personal": "4242", "Emily Chen": "emily@chen.studio", "github.com": "",
         ], "a login keeps its username for when two titles are the same")
+        card.title = "Visa •••• 4242"
+        XCTAssertEqual(MenuBuilder.entryRows([card]).first?.username, "", "the title says it already")
     }
 
     func testEmptyDatabaseIsAGetStartedGroupWithTheGeneratorLast() {

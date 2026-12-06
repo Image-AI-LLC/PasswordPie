@@ -312,7 +312,10 @@ public enum MenuBuilder {
     /// What follows a row's title: the username, a card's last four digits, an identity's email.
     static func subtitle(of entry: VaultEntry) -> String {
         switch entry.category {
-        case .creditCard: return CardFace(TemplateForm.read(entry, as: .creditCard)).lastFour
+        case .creditCard:
+            // "Visa •••• 4242" says it already.
+            let lastFour = CardFace(TemplateForm.read(entry, as: .creditCard)).lastFour
+            return entry.title.hasSuffix(lastFour) ? "" : lastFour
         case .identity: return TemplateForm.read(entry, as: .identity).value("identity.email")
         default: return entry.username
         }
