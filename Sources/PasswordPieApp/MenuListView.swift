@@ -144,7 +144,7 @@ final class MenuListView: NSView {
             }
             if isTwoLine(row) {
                 let text = max(textWidth(row.title, MenuMetrics.actionTitleFont), textWidth(row.detail, MenuMetrics.detailFont))
-                widest = max(widest, MenuMetrics.actionTextX + ceil(text) + MenuMetrics.actionTrailing)
+                widest = max(widest, MenuMetrics.actionTextX + ceil(text) + MenuMetrics.actionTrailing + (row.opensSubmenu ? 16 : 0))
                 continue
             }
             var width = ceil(textWidth(row.title, MenuMetrics.font) + 20) + 16 + 22
@@ -392,7 +392,7 @@ final class MenuListView: NSView {
             let glyph = NSRect(x: tile.midX - symbol.size.width / 2, y: tile.midY - symbol.size.height / 2, width: symbol.size.width, height: symbol.size.height)
             symbol.draw(in: glyph, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
-        let width = rect.width - MenuMetrics.actionTextX - MenuMetrics.actionTrailing
+        let width = rect.width - MenuMetrics.actionTextX - MenuMetrics.actionTrailing - (row.opensSubmenu ? 16 : 0)
         drawLine(
             row.title, baseline: rect.minY + MenuMetrics.actionTitleBaseline, width: width,
             font: MenuMetrics.actionTitleFont, color: selected ? MenuPalette.selectionInk : MenuPalette.text
@@ -401,6 +401,7 @@ final class MenuListView: NSView {
             row.detail, baseline: rect.minY + MenuMetrics.actionDetailBaseline, width: width,
             font: MenuMetrics.detailFont, color: selected ? MenuPalette.selectedActionDetail : MenuPalette.secondaryText
         )
+        if row.opensSubmenu { drawArrow(in: rect, selected: selected) }
     }
 
     private static let lineMetrics = NSLayoutManager()
@@ -482,6 +483,10 @@ enum MenuIcons {
 
     static func image(for row: MenuRow, selected: Bool) -> NSImage? {
         if row.entryID != nil {
+            // A card, an identity, a note: its type tile (DESIGN.md, "Type tile").
+            if TypeTile.applies(to: row.category), let category = row.category {
+                return TypeTile.image(category, title: row.title, side: 16, selected: selected)
+            }
             if let icon = SiteIconStore.shared.image(forHost: row.siteHost) { return icon }
             return tile(row.title)
         }
@@ -495,7 +500,8 @@ enum MenuIcons {
         case .tags, .tag: name = "tag.fill"; tint = MenuPalette.tag
         case .importPasswords: name = "square.and.arrow.down.fill"; tint = MenuPalette.neutralIcon
         case .syncChrome: name = "arrow.triangle.2.circlepath"; tint = MenuPalette.neutralIcon
-        case .newItem: name = "plus.square.fill"; tint = MenuPalette.neutralIcon
+        case .newItem: name = "plus"; tint = MenuPalette.secondaryText
+        case .kind(let kind): name = kindGlyph(kind); tint = MenuPalette.secondaryText
         case nil:
             guard let category = row.category else { return nil }
             (name, tint) = symbol(for: category)

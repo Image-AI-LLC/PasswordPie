@@ -235,13 +235,20 @@ final class MenuHoverTests: XCTestCase {
         await wait(0.4)
         XCTAssertEqual(host.performed, [.importPasswords])
 
-        guard let newItem = menu.root.rows.firstIndex(where: { $0.title == "New Item…" }) else {
-            return XCTFail("the empty menu offers New Item…")
+        guard let newItem = menu.root.rows.firstIndex(where: { $0.title == "New Item" }) else {
+            return XCTFail("the empty menu offers New Item")
         }
         menu.menuList(menu.root.list, pressed: newItem)
         menu.menuList(menu.root.list, released: newItem)
         await wait(0.4)
-        XCTAssertEqual(host.performed, [.importPasswords, .newItem])
+        XCTAssertEqual(menu.levels.count, 2, "New Item opens its kinds")
+        guard let kinds = menu.levels.last, let card = kinds.rows.firstIndex(where: { $0.title == "Credit Card" }) else {
+            return XCTFail("New Item offers Credit Card")
+        }
+        menu.menuList(kinds.list, pressed: card)
+        menu.menuList(kinds.list, released: card)
+        await wait(0.4)
+        XCTAssertEqual(host.performed, [.importPasswords, .newItem(.creditCard)])
     }
 
     // MARK: Get Started
@@ -249,7 +256,7 @@ final class MenuHoverTests: XCTestCase {
     private var emptyTitles: [String] {
         var titles = ["Get Started", "Import Passwords…"]
         if AppChannel.current == .direct { titles.append("Sync Chrome Passwords…") }
-        return titles + ["New Item…", "", "Password Generator"]
+        return titles + ["New Item", "", "Password Generator"]
     }
 
     func testTheEmptyMenuIsTallActionRowsThenTheGenerator() {
@@ -257,13 +264,13 @@ final class MenuHoverTests: XCTestCase {
         menu.reset()
         let rows = menu.root.rows
         XCTAssertEqual(rows.map(\.title), emptyTitles)
-        let actions = rows.filter { if case .action = $0.kind { return true } else { return false } }
+        let actions = rows.filter { !$0.detail.isEmpty }
         XCTAssertEqual(actions.count, AppChannel.current == .direct ? 3 : 2)
         for index in rows.indices {
             let expected: CGFloat
             switch rows[index].kind {
             case .header: expected = 16
-            case .action: expected = 42
+            case .action, .submenu: expected = 42
             case .separator: expected = 11
             default: expected = 21
             }
@@ -280,7 +287,7 @@ final class MenuHoverTests: XCTestCase {
             MenuRow(kind: .entry(UUID()), title: "GitHub"),
             MenuRow(kind: .showMore, title: "Show 2 more items"),
             MenuRow(kind: .disabled, title: "No items found"),
-            MenuRow(kind: .action(.newItem), title: "New Item…")
+            MenuRow(kind: .action(.newItem(.login)), title: "Login", icon: .kind(.login))
         ] {
             XCTAssertEqual(MenuListView.height(of: row), 21, row.title)
         }
@@ -306,14 +313,15 @@ final class MenuHoverTests: XCTestCase {
     func testHoveringAnActionRowSelectsItAndOpensNothing() async {
         let (_, menu, host) = makeMenu()
         menu.reset()
-        let newItem = menu.root.rows.firstIndex { $0.title == "New Item…" }!
+        // New Item opens its kinds, as any submenu does.
+        let newItem = menu.root.rows.firstIndex { $0.title == "New Item" }!
         menu.menuList(menu.root.list, pointerMovedTo: newItem)
         XCTAssertEqual(menu.root.list.selectedIndex, newItem)
         await wait(0.4)
-        XCTAssertEqual(menu.levels.count, 1)
+        XCTAssertEqual(menu.levels.count, 2)
         XCTAssertFalse(menu.popoverIsOpen)
         XCTAssertEqual(host.performed, [], "hover never runs an action")
-        // Back on the first action, which the showing selected: still nothing opens.
+        // Back on the first action, which the showing selected: its submenu closes and nothing opens.
         menu.menuList(menu.root.list, pointerMovedTo: 1)
         await wait(0.4)
         XCTAssertEqual(menu.levels.count, 1)
@@ -334,13 +342,13 @@ final class MenuHoverTests: XCTestCase {
     func testTheFirstEntryBringsBackTheUsualMenu() {
         let (_, menu, _) = makeMenu(entries: [login("GitHub")])
         menu.reset()
-        XCTAssertEqual(menu.root.rows.first?.title, "Password Generator")
+        XCTAssertEqual(menu.root.rows.first?.title, "New Item")
         XCTAssertFalse(menu.root.rows.contains { $0.title == "Get Started" })
         XCTAssertTrue(menu.root.rows.allSatisfy { MenuListView.height(of: $0) <= 21 })
     }
 
     func testWidthCountsTheSecondLine() {
-        let title = MenuRow(kind: .action(.newItem), title: "New Item…", detail: "")
+        let title = MenuRow(kind: .action(.importPasswords), title: "Import Passwords…", detail: "")
         var long = title
         long.detail = String(repeating: "A login, password or secure note ", count: 3)
         let detailWidth = MenuListView.textWidth(long.detail, MenuMetrics.detailFont)
@@ -365,7 +373,7 @@ final class MenuHoverTests: XCTestCase {
         let elements = try XCTUnwrap(menu.root.list.accessibilityChildren() as? [NSAccessibilityElement])
         let labels = elements.compactMap { $0.accessibilityLabel() }
         XCTAssertTrue(labels.contains("Import Passwords…, From a browser or a password manager"), "\(labels)")
-        XCTAssertTrue(labels.contains("New Item…, A login, password or secure note"), "\(labels)")
+        XCTAssertTrue(labels.contains("New Item, A login, card, identity, note or password"), "\(labels)")
         XCTAssertTrue(labels.contains("Password Generator"), "an ordinary row reads its title")
         let selected = elements.filter { $0.isAccessibilitySelected() }.compactMap { $0.accessibilityLabel() }
         XCTAssertEqual(selected, ["Import Passwords…, From a browser or a password manager"])

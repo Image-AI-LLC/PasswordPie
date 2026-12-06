@@ -76,6 +76,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Back to front. `NSApp.orderedWindows` is empty while another app is in front, which is when the shortcuts run.
     private var pinnedOrder: [UUID] = []
     private var editorWindow: NSWindow?
+    /// The editor's top edge. Its height follows its form, and it grows and shrinks downward from here.
+    private var editorTop: CGFloat?
     private var preferencesWindow: NSWindow?
     private let preferencesNavigator = PreferencesNavigator()
     /// Preferences > Import. It outlives the window, so what Apple Passwords sends has somewhere to land.
@@ -220,6 +222,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         session.$editing
             .receive(on: DispatchQueue.main)
             .sink { [weak self] entry in self?.editingChanged(entry) }
+            .store(in: &cancellables)
+        // Choosing another kind in a new item's editor renames the window: "New Credit Card".
+        session.$editingCategory
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.retitleEditor() }
             .store(in: &cancellables)
         // Large Type shows a secret on screen at screen-saver level; it must not outlive the unlocked vault.
         session.$locked
@@ -512,6 +519,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// The item editor is a detached window; the panel hides while it is open.
+    private func retitleEditor() {
+        guard session.editing != nil else { return }
+        editorWindow?.title = editorWindowTitle(choosesKind: session.editingChoosesKind, category: session.editingCategory)
+    }
+
     private func editingChanged(_ entry: VaultEntry?) {
         guard let entry else {
             editorWindow?.close()
@@ -526,9 +538,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.delegate = self
             window.center()
             editorWindow = window
+            editorTop = nil
         }
-        // A Chrome login being saved is new to the database but already has a name.
-        editorWindow?.title = session.editingIsNew && entry.title.isEmpty ? "New Item" : "Edit \(entry.title)"
+        retitleEditor()
         panelController.hide(refocusPrevious: false)
         NSApp.activate(ignoringOtherApps: true)
         editorWindow?.makeKeyAndOrderFront(nil)
@@ -777,6 +789,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// to say so.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         !((sender === editorWindow && session.editorSaving) || (sender === scanWindow && otpScan.phase == .saving))
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === editorWindow else { return }
+        if let top = editorTop, window.frame.maxY != top {
+            window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
+        }
+        editorTop = window.frame.maxY
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === editorWindow else { return }
+        editorTop = window.frame.maxY
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -1151,9 +1176,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             session.pinEntry(id)
         }
         // `new` opens a new item's editor; anything else, the editor of the item with that title.
+        // `new:creditCard` (or identity, secureNote, password) opens a new item's editor on that kind.
         if let title = env["PASSWORDPIE_EDIT"] {
-            if title == "new" {
-                session.newEntry()
+            if title == "new" || title.hasPrefix("new:") {
+                session.newEntry(ItemCategory.named(String(title.dropFirst(4))) ?? .login)
             } else if let id = session.allEntries.first(where: { $0.title == title })?.id {
                 session.edit(id)
             }

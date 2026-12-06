@@ -5,6 +5,11 @@ import UniformTypeIdentifiers
 
 // MARK: Editor (detached window)
 
+private struct EditorHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 struct EditorView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var session: VaultSession
@@ -31,58 +36,45 @@ struct EditorView: View {
     @State private var resetLink = ""
     /// The row Add Website or Add Field just made, which takes the keyboard.
     @State private var added: UUID?
+    /// One form per kind, read from the item when first shown. Switching kinds keeps what was typed in each.
+    @State private var forms: [ItemCategory: TemplateForm] = [:]
+    /// Secret form rows (CVV, PIN) shown with the eye.
+    @State private var revealedRows: Set<String> = []
+    /// A secure note's text and its secrets.
+    @StateObject private var note = SecretNoteModel()
+    /// The form's height, which the window follows.
+    @State private var contentHeight: CGFloat = 480
+    /// A card, identity or password shows the one-time password once it has one or Add One-Time Password was clicked.
+    @State private var showsOneTimePassword = false
+    /// Whether the form has the rows a kind has: websites and merging only for a login. docs/UX.md, "A form for each kind of item".
+    private var sections: EditorSections { EditorSections(session.editingCategory) }
 
     private var dark: Bool { colorScheme == .dark }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    identity
-                    mainCard
-                    reminderCard
-                    otherFieldsCard
-                    if !unnamed.isEmpty { unnamedFieldsCard }
-                    notesCard
-                    EditorCard {
-                        EditorRow(label: "Tags") { EditorField(placeholder: "Comma separated", text: $tagsInput) }
+                VStack(alignment: .leading, spacing: 0) {
+                    if session.editingChoosesKind {
+                        KindStrip(selection: session.editingCategory, choose: choose).padding(.bottom, 18)
                     }
-                    mergeCard
+                    if sections.loginRows { loginBody } else { formBody }
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 18)
+                .background(GeometryReader { Color.clear.preference(key: EditorHeightKey.self, value: $0.size.height) })
             }
+            // As tall as the form, up to what the screen has room for.
+            .frame(height: min(contentHeight, maxBodyHeight))
             // The file is being written: nothing typed now would be in it.
             .disabled(session.editorSaving)
             .opacity(session.editorSaving ? 0.5 : 1)
-            Divider()
-            HStack(spacing: 8) {
-                if !session.editingIsNew {
-                    Button("Move to Trash", role: .destructive) { session.deleteEditing() }
-                }
-                if !session.editorError.isEmpty {
-                    Text(session.editorError)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Palette.error(dark: dark))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .help(session.editorError)
-                }
-                Spacer()
-                if session.editorSaving {
-                    ProgressView().controlSize(.small).accessibilityHidden(true)
-                }
-                Button("Cancel") { session.cancelEditing() }.keyboardShortcut(.cancelAction)
-                Button(session.editorSaving ? "Saving…" : "Save") { commit() }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(BrandPrimaryButtonStyle())
-            }
-            .disabled(session.editorSaving)
-            .padding(12)
+            footer
         }
-        .frame(width: 450, height: 640)
+        .frame(width: 450)
         .tint(Palette.brandAccent)
+        .onPreferenceChange(EditorHeightKey.self) { contentHeight = ceil($0) }
         .alert("Split these accounts?", isPresented: $confirmSplit) {
             Button("Split") { session.splitEditing() }
             Button("Cancel", role: .cancel) {}
@@ -97,11 +89,16 @@ struct EditorView: View {
         }
         .onAppear {
             guard !loaded, let entry = session.editing else { return }
+            let category = session.editingCategory
+            forms = [category: TemplateForm.read(entry, as: category)]
+            if category == .secureNote { note.load(entry) }
             otpInput = entry.otp
+            showsOneTimePassword = !entry.otp.isEmpty
             tagsInput = entry.tagList.filter { $0.caseInsensitiveCompare("Favorite") != .orderedSame }.joined(separator: ", ")
             keepSeparate = EntryMerge.keepsSeparate(entry)
             websites = EntryFields.websites(of: entry)
-            let custom = EntryFields.custom(of: entry)
+            let noteKeys = category == .secureNote ? NoteSecrets.keys(in: entry) : []
+            let custom = EntryFields.custom(of: entry, excluding: (forms[category]?.boundKeys ?? []).union(noteKeys))
             fields = custom.filter { !EntryFields.isUnnamed($0.name) }
             unnamed = custom.filter { EntryFields.isUnnamed($0.name) }
             let days = PasswordRotation.period(of: entry) ?? 0
@@ -109,6 +106,60 @@ struct EditorView: View {
             customDays = changeEvery == -1 ? String(days) : ""
             resetLink = PasswordRotation.resetLink(of: entry)
             loaded = true
+        }
+    }
+
+    private var maxBodyHeight: CGFloat {
+        min(720, (NSScreen.main?.visibleFrame.height ?? 900) - 160)
+    }
+
+    /// A hairline, then Move to Trash on the left and Cancel and Save on the right.
+    private var footer: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Palette.text(dark: dark).opacity(0.10)).frame(height: 1).padding(.horizontal, 20)
+            HStack(spacing: 10) {
+                if !session.editingIsNew {
+                    Button("Move to Trash", role: .destructive) { session.deleteEditing() }
+                        .buttonStyle(FormQuietButtonStyle())
+                }
+                if !session.editorError.isEmpty {
+                    Text(session.editorError)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.error(dark: dark))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(session.editorError)
+                }
+                Spacer()
+                if session.editorSaving {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                }
+                Button("Cancel") { session.cancelEditing() }
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(FormQuietButtonStyle())
+                Button(session.editorSaving ? "Saving…" : "Save") { commit() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(FormPrimaryButtonStyle())
+            }
+            .disabled(session.editorSaving)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+        }
+    }
+
+    /// A login's form, as it has always been.
+    private var loginBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            identity
+            mainCard
+            reminderCard
+            otherFieldsCard
+            if !unnamed.isEmpty { unnamedFieldsCard }
+            notesCard
+            EditorCard {
+                EditorRow(label: "Tags") { EditorField(placeholder: "Comma separated", text: $tagsInput) }
+            }
+            mergeCard
         }
     }
 
@@ -341,44 +392,206 @@ struct EditorView: View {
         }
     }
 
+    // MARK: Kinds and their forms (docs/UX.md, "A form for each kind of item")
+
+    /// Shows a kind's form, read from the item the first time. What was typed in each kind's form stays with it.
+    private func choose(_ kind: ItemCategory) {
+        guard let entry = session.editing else { return }
+        if forms[kind] == nil { forms[kind] = TemplateForm.read(entry, as: kind) }
+        if kind == .secureNote, !note.loaded { note.load(entry) }
+        session.editingCategory = kind
+    }
+
+    private var form: TemplateForm? { forms[session.editingCategory] }
+
+    private var titlePlaceholder: String {
+        switch session.editingCategory {
+        case .creditCard: return form?.suggestedTitle ?? "Credit Card"
+        case .identity: return form?.suggestedTitle ?? "Name"
+        default: return "Title"
+        }
+    }
+
+    /// A card's, identity's, note's or password's form: labels above white fields (DESIGN.md, "Item editor").
+    private var formBody: some View {
+        let category = session.editingCategory
+        return VStack(alignment: .leading, spacing: 0) {
+            FormTitleRow(kind: category, title: binding(\.title), placeholder: titlePlaceholder)
+            if category == .secureNote {
+                SecretNoteToolbar(model: note).padding(.top, 14)
+                VStack(alignment: .leading, spacing: 5) {
+                    FormLabel(text: "note")
+                    SecretNoteEditor(model: note, height: 268)
+                        .modifier(FormBox(focused: note.focused, height: 268))
+                }
+                .padding(.top, 20)
+            } else {
+                formLines.padding(.top, 20)
+            }
+            VStack(alignment: .leading, spacing: FormMetrics.gap) {
+                ForEach($fields) { $field in
+                    FormCustomField(field: $field, takesKeyboard: added == field.id) { fields.removeAll { $0.id == field.id } }
+                }
+                if !unnamed.isEmpty { unnamedFieldsCard }
+                // A note offers no Add One-Time Password, but one it already has stays editable.
+                if showsOneTimePassword || !otpInput.isEmpty { stackedOneTimePassword }
+                if category != .secureNote { FormTextArea(label: "notes", text: binding(\.notes)) }
+                if category != .secureNote || !tagsInput.isEmpty {
+                    FormTextField(label: "tags", placeholder: "Comma separated", text: $tagsInput)
+                }
+                if sections.reminder { stackedReminder }
+            }
+            .padding(.top, FormMetrics.gap)
+            if category != .secureNote {
+                HStack(spacing: 18) {
+                    FormAddButton(title: "Add Field") {
+                        let row = EditableField()
+                        added = row.id
+                        fields.append(row)
+                    }
+                    if !showsOneTimePassword, otpInput.isEmpty {
+                        FormAddButton(title: "Add One-Time Password") { showsOneTimePassword = true }
+                    }
+                }
+                .padding(.top, 16)
+            }
+        }
+    }
+
+    /// The template's lines: fields side by side where the template pairs them, a heading where a section starts.
+    private var formLines: some View {
+        let lines = form?.lines ?? []
+        return VStack(alignment: .leading, spacing: FormMetrics.gap) {
+            ForEach(Array(lines.enumerated()), id: \.element.rows.first?.id) { index, line in
+                VStack(alignment: .leading, spacing: 8) {
+                    if let section = line.section { FormSectionLabel(text: section).padding(.top, index == 0 ? 0 : 10) }
+                    let widths = formWidths(line.weights)
+                    HStack(alignment: .top, spacing: FormMetrics.gap) {
+                        ForEach(Array(line.rows.enumerated()), id: \.element.id) { position, row in
+                            templateField(row).frame(width: widths[position])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func formBinding(_ id: String, transform: @escaping (String) -> String = { $0 }) -> Binding<String> {
+        Binding(
+            get: { form?.value(id) ?? "" },
+            set: { forms[session.editingCategory]?.set(id, to: transform($0)) }
+        )
+    }
+
+    @ViewBuilder
+    private func templateField(_ row: TemplateRow) -> some View {
+        let id = row.field.id
+        let label = row.field.label
+        let shown = revealedRows.contains(id)
+        switch row.field.kind {
+        case .cardNumber:
+            let number = form?.value(id) ?? ""
+            VStack(alignment: .leading, spacing: 4) {
+                FormTextField(
+                    label: label,
+                    placeholder: "1234 5678 9012 3456",
+                    text: Binding(
+                        get: { CardNumber.formatted(form?.value(id) ?? "") },
+                        set: { forms[session.editingCategory]?.set(id, to: CardNumber.formatted($0)) }
+                    ),
+                    mono: true
+                ) {
+                    if let network = CardNetwork.detect(number) { CardNetworkBadge(network: network) }
+                }
+                if CardNumber.looksMistyped(number) {
+                    Text("This number doesn't look like a card number. Check it for typos.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.secondaryText(dark: dark))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 2)
+                }
+            }
+        case .expiry:
+            FormTextField(label: label, placeholder: "MM/YY", text: formBinding(id, transform: CardExpiry.typed), mono: true)
+        case .secret:
+            FormTextField(label: label, text: formBinding(id), secure: !shown, mono: true) {
+                if row.slot == .standard(.password) {
+                    EditorIconButton(symbol: "dice", label: "Generate Password") {
+                        forms[session.editingCategory]?.set(id, to: PasswordGenerator.generate(CharacterRecipe()))
+                        revealedRows.insert(id)
+                    }
+                }
+                FormEyeButton(shown: shown, label: label) { revealedRows.formSymmetricDifference([id]) }
+            }
+        case .multiline:
+            FormTextArea(label: label, text: formBinding(id), height: 68)
+        case .date:
+            FormTextField(label: label, placeholder: "Mar 14, 1991", text: formBinding(id))
+        case .phone:
+            FormTextField(label: label, text: formBinding(id), mono: true)
+        case .text, .email:
+            FormTextField(label: label, text: formBinding(id))
+        }
+    }
+
+    /// The one-time password as a stacked field.
+    private var stackedOneTimePassword: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            FormLabel(text: "one-time password")
+            otpControls
+                .padding(.leading, 4)
+                .padding(.trailing, 8)
+                .modifier(FormBox(focused: false))
+            otpNotes.padding(.leading, -10)
+        }
+        .onDrop(of: [.fileURL, .image], isTargeted: nil) { providers in
+            readDrop(providers)
+            return true
+        }
+        .onChange(of: otpInput) { _, _ in otpScanError = "" }
+    }
+
+    /// A password item's reminder, stacked.
+    private var stackedReminder: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            FormLabel(text: "change password every")
+            HStack(spacing: 8) {
+                Picker("Change every", selection: $changeEvery) {
+                    Text("Never").tag(0)
+                    ForEach(PasswordRotation.presets, id: \.self) { days in
+                        Text(days == 365 ? "1 year" : "\(days) days").tag(days)
+                    }
+                    Text("Custom…").tag(-1)
+                }
+                .labelsHidden()
+                .fixedSize()
+                if changeEvery == -1 {
+                    EditorField(placeholder: "90", text: $customDays).frame(width: 56)
+                    Text("days").font(.system(size: 12)).foregroundStyle(Palette.secondaryText(dark: dark))
+                }
+                Spacer(minLength: 0)
+            }
+            if !reminderError.isEmpty {
+                Text(reminderError)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.error(dark: dark))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if changeEvery != 0 {
+                FormTextField(label: "reset link", placeholder: "The page where you change it", text: $resetLink).padding(.top, 7)
+            }
+        }
+        .onChange(of: customDays) { _, _ in reminderError = "" }
+        .onChange(of: changeEvery) { _, _ in reminderError = "" }
+    }
+
     // MARK: One-time password
 
     /// The field, its QR button, what went wrong with the last scan, and the current code once there is one.
     private var oneTimePasswordRow: some View {
         VStack(alignment: .leading, spacing: 0) {
-            EditorRow(label: "One-time password") {
-                OTPInputField(text: $otpInput, placeholder: "Secret or otpauth:// link") { pasteboard in
-                    guard OTPInputScanner.holdsOnlyAnImage(pasteboard) else { return false }
-                    apply(OTPInputScanner.scan(pasteboard: pasteboard))
-                    return true
-                }
-                .padding(.horizontal, 6)
-                Menu {
-                    Button("Scan Clipboard") { apply(OTPInputScanner.scan(pasteboard: .general)) }
-                    Button("Choose Image…") { chooseQRImage() }
-                } label: {
-                    Image(systemName: "qrcode.viewfinder")
-                } primaryAction: {
-                    apply(OTPInputScanner.scan(pasteboard: .general))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Scan a QR code from the clipboard. Take a screenshot of it with ⌃⇧⌘4 first.")
-                .accessibilityLabel("Scan QR Code")
-            }
-            if !otpScanError.isEmpty {
-                Text(otpScanError)
-                    .font(.caption)
-                    .foregroundStyle(Palette.error(dark: colorScheme == .dark))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
-            }
-            if let draft = otpDraft {
-                OneTimeCodePreview(session: session, premium: session.premium, draft: draft)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
-            }
+            EditorRow(label: "One-time password") { otpControls }
+            otpNotes
         }
         .onDrop(of: [.fileURL, .image], isTargeted: nil) { providers in
             readDrop(providers)
@@ -387,6 +600,48 @@ struct EditorView: View {
         .onChange(of: otpInput) { _, _ in otpScanError = "" }
         .onChange(of: customDays) { _, _ in reminderError = "" }
         .onChange(of: changeEvery) { _, _ in reminderError = "" }
+    }
+
+    /// The field and its QR button.
+    private var otpControls: some View {
+        HStack(spacing: 0) {
+            OTPInputField(text: $otpInput, placeholder: "Secret or otpauth:// link") { pasteboard in
+                guard OTPInputScanner.holdsOnlyAnImage(pasteboard) else { return false }
+                apply(OTPInputScanner.scan(pasteboard: pasteboard))
+                return true
+            }
+            .padding(.horizontal, 6)
+            Menu {
+                Button("Scan Clipboard") { apply(OTPInputScanner.scan(pasteboard: .general)) }
+                Button("Choose Image…") { chooseQRImage() }
+            } label: {
+                Image(systemName: "qrcode.viewfinder")
+            } primaryAction: {
+                apply(OTPInputScanner.scan(pasteboard: .general))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Scan a QR code from the clipboard. Take a screenshot of it with ⌃⇧⌘4 first.")
+            .accessibilityLabel("Scan QR Code")
+        }
+    }
+
+    /// What went wrong with the last scan, and the current code once there is one.
+    @ViewBuilder
+    private var otpNotes: some View {
+        if !otpScanError.isEmpty {
+            Text(otpScanError)
+                .font(.caption)
+                .foregroundStyle(Palette.error(dark: colorScheme == .dark))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+        }
+        if let draft = otpDraft {
+            OneTimeCodePreview(session: session, premium: session.premium, draft: draft)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+        }
     }
 
     /// The item as it would be saved with what the field holds now, for the code preview.
@@ -460,7 +715,11 @@ struct EditorView: View {
         entry.tags = tags.joined(separator: ",")
         entry.favorite = favorite
         EntryMerge.setKeepSeparate(keepSeparate, on: &entry)
-        EntryFields.apply(websites: websites, custom: fields + unnamed, to: &entry)
+        entry = editorSave(
+            entry, category: session.editingCategory, form: forms[session.editingCategory],
+            websites: websites, custom: fields + unnamed, isNew: session.editingIsNew,
+            note: session.editingCategory == .secureNote ? note.current : nil
+        )
         PasswordRotation.setPeriod(chosenPeriod, on: &entry)
         PasswordRotation.setResetLink(chosenPeriod == nil ? "" : resetLink, on: &entry)
         session.saveEditing(entry)

@@ -28,10 +28,11 @@ public enum EntryFields {
         EntryMerge.otherWebsites(entry).map { EditableField(key: $0.key, name: $0.key, value: $0.value, protected: $0.protected) }
     }
 
-    /// Every filled field that has no row of its own. PasswordPie's bookkeeping and the one-time password settings are left out.
-    public static func custom(of entry: VaultEntry) -> [EditableField] {
+    /// Every filled field that has no row of its own. PasswordPie's bookkeeping and the one-time password settings are left out,
+    /// and so are `excluding`, the fields a card's or an identity's form shows (`TemplateForm.boundKeys`).
+    public static func custom(of entry: VaultEntry, excluding: Set<String> = []) -> [EditableField] {
         let websites = Set(EntryMerge.otherWebsites(entry).map(\.key))
-        return entry.fields.filter { isCustom($0, websites: websites) }
+        return entry.fields.filter { isCustom($0, websites: websites) && !excluding.contains($0.key) }
             .map { EditableField(key: $0.key, name: $0.key, value: $0.value, protected: $0.protected) }
     }
 
@@ -49,8 +50,9 @@ public enum EntryFields {
 
     /// Puts the editor's rows back. A row that is gone removes its field, an empty row is dropped, and a row that was not
     /// touched keeps its place, so saving without a change leaves the entry as it was.
-    public static func apply(websites: [EditableField], custom: [EditableField], to entry: inout VaultEntry) {
-        let listed = Set((Self.websites(of: entry) + Self.custom(of: entry)).map(\.key))
+    /// `excluding` are the fields the item's form wrote, which these rows leave alone (and whose names they cannot take).
+    public static func apply(websites: [EditableField], custom: [EditableField], excluding: Set<String> = [], to entry: inout VaultEntry) {
+        let listed = Set((Self.websites(of: entry) + Self.custom(of: entry, excluding: excluding)).map(\.key))
         var sites = websites.map { row -> EditableField in
             var row = row
             row.value = row.value.trimmingCharacters(in: .whitespacesAndNewlines)
