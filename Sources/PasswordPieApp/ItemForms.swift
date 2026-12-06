@@ -1,3 +1,4 @@
+import Foundation
 import PasswordPieCore
 
 // What the editor and the details need to know about an item's kind. docs/UX.md, "A form for each kind of item".
@@ -8,22 +9,10 @@ func editorCategory(of entry: VaultEntry) -> ItemCategory {
     return category == .document ? .secureNote : category
 }
 
-/// "New Credit Card" for a new item still without a title; "Edit Visa" once it has one. A Chrome login being saved is
-/// new to the database but already has a name.
-func editorWindowTitle(isNew: Bool, title: String, category: ItemCategory) -> String {
-    isNew && title.isEmpty ? "New \(category.singularName)" : "Edit \(title)"
-}
-
-/// The SF Symbol of a kind, as the menu shows it.
-func categorySymbol(_ category: ItemCategory) -> String {
-    switch category {
-    case .login: return "lock.square.fill"
-    case .secureNote: return "note.text"
-    case .creditCard: return "creditcard.fill"
-    case .identity: return "person.crop.rectangle.fill"
-    case .password: return "key.fill"
-    case .document: return "doc.fill"
-    }
+/// "New Item" while New Item's kinds are on show; "Edit Identity" otherwise, the kind and not the title, which is in
+/// the window already. A Chrome login being saved is new to the database but has no kinds to choose from.
+func editorWindowTitle(choosesKind: Bool, category: ItemCategory) -> String {
+    choosesKind ? "New Item" : "Edit \(category.singularName)"
 }
 
 /// Which of the editor's shared groups a kind's form has.
@@ -48,7 +37,8 @@ struct EditorSections: Equatable {
 /// was typed in the Login form before switching to Credit Card is not saved out of sight. A new card or identity saved
 /// without a title is named from the form.
 func editorSave(
-    _ entry: VaultEntry, category: ItemCategory, form: TemplateForm?, websites: [EditableField], custom: [EditableField], isNew: Bool
+    _ entry: VaultEntry, category: ItemCategory, form: TemplateForm?, websites: [EditableField], custom: [EditableField], isNew: Bool,
+    note: (text: String, spans: [NoteSecrets.Span])? = nil
 ) -> VaultEntry {
     var entry = entry
     var websites = websites
@@ -59,9 +49,25 @@ func editorSave(
         websites = []
     }
     form?.write(into: &entry)
-    EntryFields.apply(websites: websites, custom: custom, excluding: form?.boundKeys ?? [], to: &entry)
+    // A secure note's secrets are fields the note holds, not Other fields.
+    let noteKeys = note == nil ? [] : NoteSecrets.keys(in: entry)
+    EntryFields.apply(websites: websites, custom: custom, excluding: (form?.boundKeys ?? []).union(noteKeys), to: &entry)
+    if let note { NoteSecrets.write(text: note.text, spans: note.spans, into: &entry) }
     if isNew, entry.title.trimmingCharacters(in: .whitespaces).isEmpty, let title = form?.suggestedTitle {
         entry.title = title
     }
     return entry
+}
+
+/// "Mar 14, 1991" for a birthday kept as 1991-03-14. Nil for anything else, which is shown as it was typed.
+func birthdayDisplay(_ value: String) -> String? {
+    let parser = DateFormatter()
+    parser.locale = Locale(identifier: "en_US_POSIX")
+    parser.timeZone = TimeZone(identifier: "UTC")
+    parser.dateFormat = "yyyy-MM-dd"
+    guard let date = parser.date(from: value.trimmingCharacters(in: .whitespaces)) else { return nil }
+    let shown = DateFormatter()
+    shown.timeZone = TimeZone(identifier: "UTC")
+    shown.dateStyle = .medium
+    return shown.string(from: date)
 }

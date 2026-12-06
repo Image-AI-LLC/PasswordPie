@@ -93,7 +93,7 @@ final class CatalogIndexingTests: XCTestCase {
         // The catalog is empty again: the generator and what to do next, never the rows of the locked database.
         var empty = ["Get Started", "Import Passwords…"]
         if AppChannel.current == .direct { empty.append("Sync Chrome Passwords…") }
-        empty += ["New Item…", "", "Password Generator"]
+        empty += ["New Item", "", "Password Generator"]
         XCTAssertEqual(session.topLevelRows?.map(\.title), empty)
     }
 

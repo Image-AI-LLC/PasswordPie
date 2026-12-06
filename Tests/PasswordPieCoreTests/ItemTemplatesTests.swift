@@ -390,3 +390,116 @@ final class CategoryInferenceTests: XCTestCase {
         XCTAssertEqual(entry(["Card number": ""], password: "p").category, .password)
     }
 }
+
+/// DESIGN.md, "Item editor": which fields sit side by side.
+final class TemplateLineTests: XCTestCase {
+    func ids(_ form: TemplateForm) -> [[String]] {
+        form.lines.map { $0.rows.map(\.field.id) }
+    }
+
+    func testACardsLines() {
+        XCTAssertEqual(ids(TemplateForm.read(VaultEntry(), as: .creditCard)), [["card.number"], ["card.expires", "card.cvv", "card.pin"], ["card.holder"]])
+    }
+
+    func testAnIdentitysLinesAndItsAddressHeading() {
+        let form = TemplateForm.read(VaultEntry(), as: .identity)
+        XCTAssertEqual(ids(form), [
+            ["identity.first", "identity.last"], ["identity.birthday", "identity.phone"], ["identity.email"], ["identity.company"],
+            ["identity.street"], ["identity.city", "identity.state", "identity.postal"], ["identity.country"],
+        ])
+        XCTAssertEqual(form.lines.map(\.section), [nil, nil, nil, nil, "Address", nil, nil])
+        XCTAssertEqual(form.lines[5].weights, [1.4, 0.6, 1])
+    }
+
+    /// A whole address from Bitwarden takes the street's place, under the same heading; a username kept from a login
+    /// comes last on its own.
+    func testRowsAnImportFilledFindTheirPlace() {
+        var entry = VaultEntry()
+        entry.username = "ada"
+        entry.setValue("1 Main St\nLondon", for: "identity_address")
+        let form = TemplateForm.read(entry, as: .identity)
+        XCTAssertEqual(form.lines.first { $0.section == "Address" }?.rows.map(\.field.id), ["identity.address"])
+        XCTAssertEqual(form.lines.filter { $0.section == "Address" }.count, 1, "one heading for the address")
+        XCTAssertEqual(form.lines.last?.rows.map(\.field.id), ["extra.username"])
+    }
+
+    func testTheLabelsTheFormsShow() {
+        let card = TemplateForm.read(VaultEntry(), as: .creditCard)
+        XCTAssertEqual(card.lines.flatMap(\.rows).map { $0.field.label.lowercased() }, ["card number", "expires", "cvv", "pin", "cardholder"])
+        let identity = TemplateForm.read(VaultEntry(), as: .identity)
+        XCTAssertEqual(identity.lines[5].rows.map { $0.field.label.lowercased() }, ["city", "state", "zip"])
+    }
+}
+
+/// docs/UX.md, "A form for each kind of item": secrets inside a secure note.
+final class NoteSecretsTests: XCTestCase {
+    func note(_ notes: String, _ fields: [String: String] = [:]) -> VaultEntry {
+        var entry = VaultEntry()
+        entry.notes = notes
+        for (key, value) in fields.sorted(by: { $0.key < $1.key }) { entry.setValue(value, for: key, protected: true) }
+        return entry
+    }
+
+    func testReadingPutsEachSecretInItsPlace() {
+        let entry = note("name {S:Secret 1} and {S:Secret 2}.", ["Secret 1": "pinecone", "Secret 2": "tall-river"])
+        let (text, spans) = NoteSecrets.read(entry)
+        XCTAssertEqual(text, "name pinecone and tall-river.")
+        XCTAssertEqual(spans.map { (text as NSString).substring(with: $0.range) }, ["pinecone", "tall-river"])
+        XCTAssertEqual(spans.map(\.key), ["Secret 1", "Secret 2"])
+        XCTAssertEqual(NoteSecrets.keys(in: entry), ["Secret 1", "Secret 2"])
+    }
+
+    /// A placeholder for a field the item does not have, or for a standard field, is only text.
+    func testOnlyAFieldOfTheItemIsASecret() {
+        let entry = note("{S:Missing} {S:Password} {S:Secret 1}", ["Secret 1": "x"])
+        XCTAssertEqual(NoteSecrets.read(entry).text, "{S:Missing} {S:Password} x")
+        XCTAssertEqual(NoteSecrets.keys(in: entry), ["Secret 1"])
+    }
+
+    func testWritingNamesNewSecretsAndKeepsOldOnes() {
+        var entry = note("old {S:Secret 1}", ["Secret 1": "first"])
+        entry.setValue("taken", for: "Secret 2")
+        let text = "old first new second"
+        let spans = [NoteSecrets.Span(range: NSRange(location: 4, length: 5), key: "Secret 1"), NoteSecrets.Span(range: NSRange(location: 14, length: 6))]
+        NoteSecrets.write(text: text, spans: spans, into: &entry)
+        XCTAssertEqual(entry.notes, "old {S:Secret 1} new {S:Secret 3}", "Secret 2 is another field's name")
+        XCTAssertEqual(entry.value(for: "Secret 3"), "second")
+        XCTAssertEqual(entry.value(for: "Secret 2"), "taken")
+        XCTAssertEqual(entry.fields.first { $0.key == "Secret 3" }?.protected, true)
+    }
+
+    func testASecretTakenOutRemovesItsField() {
+        var entry = note("a {S:Secret 1} b {S:Secret 2}", ["Secret 1": "x", "Secret 2": "y"])
+        NoteSecrets.write(text: "a x b y", spans: [NoteSecrets.Span(range: NSRange(location: 6, length: 1), key: "Secret 2")], into: &entry)
+        XCTAssertEqual(entry.notes, "a x b {S:Secret 2}")
+        XCTAssertEqual(entry.value(for: "Secret 1"), "")
+        XCTAssertFalse(entry.fields.contains { $0.key == "Secret 1" })
+    }
+
+    func testReadThenWriteChangesNothing() {
+        let entry = note("Wi-Fi\nname {S:Secret 1}\npassword {S:Secret 2}", ["Secret 1": "pinecone-guest", "Secret 2": "tall-river-38"])
+        var written = entry
+        let (text, spans) = NoteSecrets.read(entry)
+        NoteSecrets.write(text: text, spans: spans, into: &written)
+        XCTAssertEqual(written, entry)
+    }
+
+    func testTwoSecretsCannotShareAField() {
+        var entry = note("{S:Secret 1}", ["Secret 1": "x"])
+        let spans = [NoteSecrets.Span(range: NSRange(location: 0, length: 1), key: "Secret 1"), NoteSecrets.Span(range: NSRange(location: 2, length: 1), key: "Secret 1")]
+        NoteSecrets.write(text: "x y", spans: spans, into: &entry)
+        XCTAssertEqual(entry.notes, "{S:Secret 1} {S:Secret 2}")
+        XCTAssertEqual(entry.value(for: "Secret 2"), "y")
+    }
+
+    func testMaskedAndLabels() {
+        let entry = note("Guests:\nname {S:Secret 1}\nThe code is {S:Secret 2}", ["Secret 1": "pinecone", "Secret 2": "1234"])
+        XCTAssertEqual(NoteSecrets.masked(entry), "Guests:\nname ••••••\nThe code is ••••••")
+        let (text, spans) = NoteSecrets.read(entry)
+        XCTAssertEqual(spans.map { NoteSecrets.label(of: $0, in: text) }, ["name", "secret"], "three words are a sentence, not a label")
+    }
+
+    func testANoteWithSecretsIsStillANote() {
+        XCTAssertEqual(note("x {S:Secret 1}", ["Secret 1": "y"]).category, .secureNote)
+    }
+}

@@ -137,11 +137,36 @@ final class TopLevelMenuTests: XCTestCase {
         rows.map { $0.kind == .separator ? "-" : $0.title }
     }
 
+    /// docs/UX.md, "A form for each kind of item": New Item opens the five kinds, Login first, with no shortcuts.
+    func testNewItemOpensTheKinds() {
+        for entries in [[], [entry("GitHub", user: "u", password: "p")]] {
+            let rows = MenuBuilder.topLevel(entries: entries, channel: .direct)
+            guard let newItem = rows.first(where: { $0.title == "New Item" }) else { return XCTFail("no New Item") }
+            XCTAssertEqual(newItem.kind, .submenu)
+            XCTAssertEqual(newItem.children.map(\.title), ["Login", "Credit Card", "Identity", "Secure Note", "Password"])
+            XCTAssertEqual(newItem.children.map(\.kind), ItemTemplate.creatable.map { .action(.newItem($0)) })
+            XCTAssertEqual(newItem.children.map(\.icon), ItemTemplate.creatable.map { .kind($0) })
+        }
+    }
+
+    func testACardSaysItsLastFourAndAnIdentityItsEmail() {
+        var card = entry("Visa · Personal")
+        card.setValue("4242 4242 4242 4242", for: "Card number")
+        var person = entry("Emily Chen")
+        person.setValue("Emily", for: "First name")
+        person.setValue("emily@chen.studio", for: "Email")
+        let login = entry("github.com", user: "emily", password: "p")
+        let rows = MenuBuilder.entryRows([card, person, login])
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: rows.map { ($0.title, $0.username) }), [
+            "Visa · Personal": "4242", "Emily Chen": "emily@chen.studio", "github.com": "",
+        ], "a login keeps its username for when two titles are the same")
+    }
+
     func testEmptyDatabaseIsAGetStartedGroupWithTheGeneratorLast() {
         let rows = MenuBuilder.topLevel(entries: [], channel: .direct)
-        XCTAssertEqual(titles(rows), ["Get Started", "Import Passwords…", "Sync Chrome Passwords…", "New Item…", "-", "Password Generator"])
+        XCTAssertEqual(titles(rows), ["Get Started", "Import Passwords…", "Sync Chrome Passwords…", "New Item", "-", "Password Generator"])
         XCTAssertEqual(rows.map(\.kind), [
-            .header, .action(.importPasswords), .action(.syncChrome), .action(.newItem), .separator, .generator
+            .header, .action(.importPasswords), .action(.syncChrome), .submenu, .separator, .generator
         ])
         XCTAssertEqual(rows.map(\.detail), [
             "", "From a browser or a password manager", "Search what Chrome saved on this Mac", "A login, card, identity, note or password", "", ""
@@ -151,7 +176,7 @@ final class TopLevelMenuTests: XCTestCase {
         XCTAssertEqual(rows.firstIndex { $0.isSelectable }, 1, "Import Passwords… is the first row you can pick")
         for row in rows[1...3] {
             XCTAssertTrue(row.isSelectable, row.title)
-            XCTAssertFalse(row.opensSubmenu, row.title)
+            XCTAssertEqual(row.opensSubmenu, row.title == "New Item", row.title)
             XCTAssertNotNil(row.icon, row.title)
         }
         XCTAssertFalse(rows.contains { $0.title == "No items yet" })
@@ -159,7 +184,7 @@ final class TopLevelMenuTests: XCTestCase {
 
     func testTheAppStoreAppHasNoChromeRow() {
         let rows = MenuBuilder.topLevel(entries: [], channel: .appStore)
-        XCTAssertEqual(titles(rows), ["Get Started", "Import Passwords…", "New Item…", "-", "Password Generator"])
+        XCTAssertEqual(titles(rows), ["Get Started", "Import Passwords…", "New Item", "-", "Password Generator"])
         XCTAssertEqual(rows.map(\.detail), ["", "From a browser or a password manager", "A login, card, identity, note or password", "", ""])
     }
 
@@ -172,7 +197,7 @@ final class TopLevelMenuTests: XCTestCase {
     func testOneEntryRemovesTheGroup() {
         for channel in [AppChannel.direct, .appStore] {
             let rows = MenuBuilder.topLevel(entries: [entry("GitHub", user: "u", password: "p")], channel: channel)
-            XCTAssertEqual(titles(rows), ["Password Generator", "-", "Logins"])
+            XCTAssertEqual(titles(rows), ["New Item", "Password Generator", "-", "Logins"])
             XCTAssertFalse(rows.contains { if case .action = $0.kind { return true } else { return false } })
             XCTAssertFalse(rows.contains { $0.kind == .header })
         }
@@ -193,7 +218,7 @@ final class TopLevelMenuTests: XCTestCase {
             entry("Direct", user: "u", password: "p", path: ["Internet"])
         ]
         let rows = MenuBuilder.topLevel(entries: items)
-        XCTAssertEqual(titles(rows), ["Favorites", "Password Generator", "-", "Logins", "Secure Notes", "-", "Folders", "Tags"])
+        XCTAssertEqual(titles(rows), ["Favorites", "New Item", "Password Generator", "-", "Logins", "Secure Notes", "-", "Folders", "Tags"])
         XCTAssertTrue(rows.allSatisfy { $0.entryID == nil })
         let folders = rows.first { $0.title == "Folders" }!.children
         XCTAssertEqual(titles(folders), ["Internet"])
@@ -207,7 +232,7 @@ final class TopLevelMenuTests: XCTestCase {
         let items = [entry("L", user: "u", password: "p"), entry("N", notes: "n"), entry("P", password: "p"), card]
         XCTAssertFalse(titles(MenuBuilder.topLevel(entries: items, categoryLimit: 3)).contains { $0.hasPrefix("Show") }, "limit + 1 categories still fit")
         let rows = MenuBuilder.topLevel(entries: items, categoryLimit: 2)
-        XCTAssertEqual(titles(rows), ["Password Generator", "-", "Logins", "Secure Notes", "Show 2 more categories"])
+        XCTAssertEqual(titles(rows), ["New Item", "Password Generator", "-", "Logins", "Secure Notes", "Show 2 more categories"])
         XCTAssertEqual(rows.last?.children.map(\.title), ["Credit Cards", "Passwords"])
     }
 

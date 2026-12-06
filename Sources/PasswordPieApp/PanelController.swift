@@ -1040,7 +1040,7 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
             #else
             showPreferences(at: nil)
             #endif
-        case .newItem: newItem()
+        case .newItem(let kind): newItem(kind)
         }
     }
 
@@ -1070,7 +1070,14 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         let all = add(to: gear, "Search All Fields", #selector(searchAll))
         all.state = session.searchAll ? .on : .off
         gear.addItem(.separator())
-        add(to: gear, "New Item…", #selector(newItem), key: "n")
+        // The kinds New Item makes, as in the menu's New Item; ⌘N, typed in the menu, still makes a login.
+        let kinds = NSMenu()
+        for (index, kind) in ItemTemplate.creatable.enumerated() {
+            let item = add(to: kinds, kind.singularName, #selector(newItemOfKind(_:)))
+            item.tag = index
+            item.image = NSImage(systemSymbolName: newItemSymbol(kind), accessibilityDescription: nil)
+        }
+        gear.addItem(withTitle: "New Item", action: nil, keyEquivalent: "").submenu = kinds
         add(to: gear, "Lock", #selector(lockNow), key: "l")
         #if PP_DIRECT
         // Beside Lock while this database has standing permissions in force on this Mac.
@@ -1102,7 +1109,10 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
 
     @objc private func searchMajor() { session.searchAll = false }
     @objc private func searchAll() { session.searchAll = true }
-    @objc private func newItem() { hide(refocusPrevious: false); session.newEntry() }
+    private func newItem(_ kind: ItemCategory = .login) { hide(refocusPrevious: false); session.newEntry(kind) }
+    @objc private func newItemOfKind(_ sender: NSMenuItem) {
+        newItem(ItemTemplate.creatable.indices.contains(sender.tag) ? ItemTemplate.creatable[sender.tag] : .login)
+    }
     @objc private func lockNow() { session.lock() }
     #if PP_DIRECT
     @objc private func revokeAgentPermissions() { AppDelegate.shared?.agentAccess?.revokeAll() }

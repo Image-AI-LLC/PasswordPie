@@ -1,4 +1,5 @@
 @testable import PasswordPieCore
+import Foundation
 import XCTest
 @testable import PasswordPie
 
@@ -6,10 +7,10 @@ import XCTest
 @MainActor
 final class ItemFormsTests: XCTestCase {
     func testWindowTitleNamesTheKind() {
-        XCTAssertEqual(editorWindowTitle(isNew: true, title: "", category: .creditCard), "New Credit Card")
-        XCTAssertEqual(editorWindowTitle(isNew: true, title: "", category: .login), "New Login")
-        XCTAssertEqual(editorWindowTitle(isNew: true, title: "github.com", category: .login), "Edit github.com", "a Chrome login being saved")
-        XCTAssertEqual(editorWindowTitle(isNew: false, title: "Visa", category: .creditCard), "Edit Visa")
+        XCTAssertEqual(editorWindowTitle(choosesKind: true, category: .creditCard), "New Item")
+        XCTAssertEqual(editorWindowTitle(choosesKind: false, category: .login), "Edit Login", "a Chrome login being saved")
+        XCTAssertEqual(editorWindowTitle(choosesKind: false, category: .identity), "Edit Identity")
+        XCTAssertEqual(editorWindowTitle(choosesKind: false, category: .secureNote), "Edit Secure Note")
     }
 
     func testADocumentOpensAsASecureNote() {
@@ -98,7 +99,8 @@ final class ItemFormsTests: XCTestCase {
 
     // MARK: Details
 
-    func testACardsDetailsFollowTheForm() {
+    /// DESIGN.md, "Details of a card": the number, then expiry, CVV and PIN side by side, then the cardholder.
+    func testACardsDetailsFollowTheDesign() {
         var entry = VaultEntry()
         entry.title = "Visa"
         entry.setValue("Ada", for: "card_cardholderName")
@@ -106,17 +108,26 @@ final class ItemFormsTests: XCTestCase {
         entry.setValue("8", for: "card_expMonth")
         entry.setValue("2029", for: "card_expYear")
         entry.setValue("123", for: "card_code", protected: true)
+        entry.setValue("1234", for: "PIN", protected: true)
         entry.setValue("Example Bank", for: "Bank")
+        entry.setValue("+1 800 555 0199", for: "Support")
         entry.notes = "Travel card"
         let fields = DetailsModel.detailFields(of: entry)
-        XCTAssertEqual(fields.map(\.label), ["cardholder name", "card number", "expires", "CVV", "Bank", "notes"])
-        let number = fields[1]
+        XCTAssertEqual(fields.map(\.label), ["card number", "expires", "cvv", "pin", "cardholder", "Bank", "Support", "notes"])
+        let number = fields[0]
         XCTAssertEqual(number.value, "4111111111111111", "Copy copies digits")
         XCTAssertEqual(number.display, "4111 1111 1111 1111")
-        XCTAssertEqual(fields[2].value, "08/29")
-        XCTAssertEqual(fields[2].kind, .shown)
-        XCTAssertTrue(fields[3].secret)
-        XCTAssertEqual(fields[3].kind, .custom("card_code"))
+        XCTAssertEqual(number.masked, "•••• •••• •••• 1111")
+        XCTAssertTrue(number.secret && number.prominent)
+        XCTAssertEqual(fields[1].value, "08/29")
+        XCTAssertEqual(fields[1].kind, .shown)
+        XCTAssertTrue(fields[2].secret)
+        XCTAssertEqual(fields[2].kind, .custom("card_code"))
+        XCTAssertTrue(fields[6].mono, "a phone number in fixed width")
+        XCTAssertTrue(fields[7].quiet)
+        XCTAssertEqual(DetailsModel.detailLines(fields).map { $0.map(\.label) }, [
+            ["card number"], ["expires", "cvv", "pin"], ["cardholder"], ["Bank", "Support"], ["notes"],
+        ])
     }
 
     func testAProtonCardsCVVInThePasswordIsLabelledCVV() {
@@ -125,18 +136,39 @@ final class ItemFormsTests: XCTestCase {
         entry.password = "123"
         entry.setValue("Ada", for: "card_cardholderName")
         let fields = DetailsModel.detailFields(of: entry)
-        XCTAssertEqual(fields.map(\.label), ["cardholder name", "card number", "CVV"])
-        XCTAssertEqual(fields[1].value, "4111111111111111")
-        XCTAssertEqual(fields[2].kind, .password)
+        XCTAssertEqual(fields.map(\.label), ["card number", "cvv", "cardholder"])
+        XCTAssertEqual(fields[0].value, "4111111111111111")
+        XCTAssertEqual(fields[1].kind, .password)
     }
 
-    func testAnIdentityListsItsFieldsInFormOrder() {
+    /// DESIGN.md, "Details of an identity": the email, phone and birthday side by side, the address as an envelope has it.
+    func testAnIdentityShowsItsAddressAsOneField() {
         var entry = VaultEntry()
-        entry.setValue("London", for: "City")
-        entry.setValue("ada@example.com", for: "Email")
-        entry.setValue("Lovelace", for: "Last name")
-        entry.setValue("Ada", for: "First name")
-        XCTAssertEqual(DetailsModel.detailFields(of: entry).map(\.label), ["first name", "last name", "email", "city"])
+        entry.title = "Emily Chen"
+        entry.setValue("San Francisco", for: "City")
+        entry.setValue("emily@chen.studio", for: "Email")
+        entry.setValue("Chen", for: "Last name")
+        entry.setValue("Emily", for: "First name")
+        entry.setValue("1 Market Street, Apt 4", for: "Street")
+        entry.setValue("CA", for: "State")
+        entry.setValue("94105", for: "Postal code")
+        entry.setValue("United States", for: "Country")
+        entry.setValue("+1 415 555 0142", for: "Phone")
+        entry.setValue("1991-03-14", for: "Birthday")
+        let fields = DetailsModel.detailFields(of: entry)
+        XCTAssertEqual(fields.map(\.label), ["email", "phone", "birthday", "address"], "the name is the title already")
+        XCTAssertEqual(fields[3].value, "1 Market Street, Apt 4\nSan Francisco, CA 94105\nUnited States")
+        XCTAssertEqual(fields[2].value, "1991-03-14", "Copy copies what is stored")
+        XCTAssertNotNil(fields[2].display)
+        XCTAssertTrue(fields[0].prominent)
+        XCTAssertEqual(DetailsModel.detailLines(fields).map(\.count), [1, 2, 1])
+        entry.title = "Personal"
+        XCTAssertEqual(DetailsModel.detailFields(of: entry).first?.value, "Emily Chen", "a name the title does not say")
+    }
+
+    func testABirthdayIsWrittenAsADate() {
+        XCTAssertNotNil(birthdayDisplay("1991-03-14"))
+        XCTAssertNil(birthdayDisplay("14 March"), "anything else as typed")
     }
 
     func testASecureNoteShowsTheNoteFirst() {
@@ -144,6 +176,36 @@ final class ItemFormsTests: XCTestCase {
         entry.notes = "codes"
         entry.setValue("x", for: "Serial")
         XCTAssertEqual(DetailsModel.detailFields(of: entry).map(\.kind), [.notes, .custom("Serial")])
+    }
+
+    /// docs/UX.md, "A form for each kind of item": the note shows its secrets as dots, and each copies on its own.
+    func testANotesSecretsAreHiddenInTheDetails() {
+        var entry = VaultEntry()
+        entry.notes = "Guests:\npassword {S:Secret 1}\nThanks"
+        entry.setValue("tall-river-38", for: "Secret 1", protected: true)
+        let fields = DetailsModel.detailFields(of: entry)
+        XCTAssertEqual(fields.map(\.label), ["note", "password"])
+        XCTAssertEqual(fields[0].value, "Guests:\npassword tall-river-38\nThanks", "Copy copies the note as written")
+        XCTAssertEqual(fields[0].display, "Guests:\npassword ••••••\nThanks")
+        XCTAssertEqual(fields[1].kind, .custom("Secret 1"))
+        XCTAssertTrue(fields[1].secret)
+    }
+
+    func testSavingANoteKeepsItsSecretsAsHiddenFields() {
+        var entry = VaultEntry()
+        entry.title = "Wi-Fi"
+        let text = "name pinecone-guest\npassword tall-river-38"
+        let spans = [NoteSecrets.Span(range: NSRange(location: 29, length: 13))]
+        let saved = editorSave(entry, category: .secureNote, form: TemplateForm.read(entry, as: .secureNote), websites: [], custom: [],
+                               isNew: true, note: (text, spans))
+        XCTAssertEqual(saved.notes, "name pinecone-guest\npassword {S:Secret 1}")
+        XCTAssertEqual(saved.value(for: "Secret 1"), "tall-river-38")
+        XCTAssertEqual(saved.fields.first { $0.key == "Secret 1" }?.protected, true)
+        XCTAssertEqual(saved.category, .secureNote)
+        entry = saved
+        let again = editorSave(entry, category: .secureNote, form: TemplateForm.read(entry, as: .secureNote), websites: [],
+                               custom: EntryFields.custom(of: entry, excluding: NoteSecrets.keys(in: entry)), isNew: false, note: NoteSecrets.read(entry))
+        XCTAssertEqual(again, entry, "saving without a change leaves the note as it was")
     }
 
     func testALoginsDetailsAreUnchanged() {

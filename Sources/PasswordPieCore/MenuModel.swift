@@ -23,8 +23,8 @@ public enum MenuAction: Equatable, Sendable {
     case importPasswords
     /// Preferences, at "Browsers". Direct channel only.
     case syncChrome
-    /// The item editor with a new item, as the gear's New Item.
-    case newItem
+    /// The item editor with a new item of this kind, as the gear's New Item.
+    case newItem(ItemCategory)
 }
 
 /// One row of the menu. Submenus carry their rows so a menu can be built and tested without any UI.
@@ -33,6 +33,8 @@ public struct MenuRow: Equatable, Sendable {
     public enum Icon: Equatable, Sendable {
         case favorites, generator, folders, folder, tags, tag, passwordsToChange
         case importPasswords, syncChrome, newItem
+        /// A kind in New Item's submenu: its outline glyph.
+        case kind(ItemCategory)
     }
 
     public enum Kind: Equatable, Sendable {
@@ -146,6 +148,7 @@ public enum MenuBuilder {
         if !favorites.isEmpty {
             rows.append(MenuRow(kind: .submenu, title: "Favorites", children: entryRows(favorites, sources: sources), icon: .favorites))
         }
+        rows.append(newItem())
         rows.append(MenuRow(kind: .generator, title: "Password Generator", icon: .generator))
 
         let byCategory = Dictionary(grouping: visible, by: \.category)
@@ -201,10 +204,18 @@ public enum MenuBuilder {
                 detail: "Search what Chrome saved on this Mac"
             ))
         }
-        rows.append(MenuRow(kind: .action(.newItem), title: "New Item…", icon: .newItem, detail: "A login, card, identity, note or password"))
+        rows.append(newItem(detail: "A login, card, identity, note or password"))
         rows.append(.separator)
         rows.append(MenuRow(kind: .generator, title: "Password Generator", icon: .generator))
         return rows
+    }
+
+    /// New Item and its submenu of the kinds it makes (docs/UX.md, "A form for each kind of item").
+    static func newItem(detail: String = "") -> MenuRow {
+        let kinds = ItemTemplate.creatable.map { kind in
+            MenuRow(kind: .action(.newItem(kind)), title: kind.singularName, icon: .kind(kind))
+        }
+        return MenuRow(kind: .submenu, title: "New Item", children: kinds, icon: .newItem, detail: detail)
     }
 
     /// Search results: one group per category, each with a header, capped at `groupLimit` rows plus "Show N more items".
@@ -276,12 +287,13 @@ public enum MenuBuilder {
         for index in entries.indices {
             groups[titleKey(entries[index].title), default: []].append(index)
         }
-        var details = Array(repeating: "", count: entries.count)
+        // A card says its last four digits and an identity its email, whatever the other titles are: "Visa — 4242".
+        var details = entries.map { $0.category == .creditCard || $0.category == .identity ? subtitle(of: $0) : "" }
         for members in groups.values where members.count > 1 {
             let labels = DatabaseRoster.menuTitles(for: members.map { sources[entries[$0].id] ?? "" })
             let distinct = Set(labels.filter { !$0.isEmpty })
             for (position, index) in members.enumerated() {
-                let username = entries[index].username
+                let username = subtitle(of: entries[index])
                 guard distinct.count > 1 else {
                     details[index] = username
                     continue
@@ -295,6 +307,15 @@ public enum MenuBuilder {
             }
         }
         return details
+    }
+
+    /// What follows a row's title: the username, a card's last four digits, an identity's email.
+    static func subtitle(of entry: VaultEntry) -> String {
+        switch entry.category {
+        case .creditCard: return CardFace(TemplateForm.read(entry, as: .creditCard)).lastFour
+        case .identity: return TemplateForm.read(entry, as: .identity).value("identity.email")
+        default: return entry.username
+        }
     }
 
     /// Titles compare after Any-Latin; Latin-ASCII; Any-Lower, as the real menu does.

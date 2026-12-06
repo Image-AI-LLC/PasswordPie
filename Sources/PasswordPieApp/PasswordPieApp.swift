@@ -76,6 +76,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Back to front. `NSApp.orderedWindows` is empty while another app is in front, which is when the shortcuts run.
     private var pinnedOrder: [UUID] = []
     private var editorWindow: NSWindow?
+    /// The editor's top edge. Its height follows its form, and it grows and shrinks downward from here.
+    private var editorTop: CGFloat?
     private var preferencesWindow: NSWindow?
     private let preferencesNavigator = PreferencesNavigator()
     /// Preferences > Import. It outlives the window, so what Apple Passwords sends has somewhere to land.
@@ -518,8 +520,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// The item editor is a detached window; the panel hides while it is open.
     private func retitleEditor() {
-        guard let entry = session.editing else { return }
-        editorWindow?.title = editorWindowTitle(isNew: session.editingIsNew, title: entry.title, category: session.editingCategory)
+        guard session.editing != nil else { return }
+        editorWindow?.title = editorWindowTitle(choosesKind: session.editingChoosesKind, category: session.editingCategory)
     }
 
     private func editingChanged(_ entry: VaultEntry?) {
@@ -536,6 +538,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.delegate = self
             window.center()
             editorWindow = window
+            editorTop = nil
         }
         retitleEditor()
         panelController.hide(refocusPrevious: false)
@@ -786,6 +789,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// to say so.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         !((sender === editorWindow && session.editorSaving) || (sender === scanWindow && otpScan.phase == .saving))
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === editorWindow else { return }
+        if let top = editorTop, window.frame.maxY != top {
+            window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
+        }
+        editorTop = window.frame.maxY
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === editorWindow else { return }
+        editorTop = window.frame.maxY
     }
 
     func windowWillClose(_ notification: Notification) {

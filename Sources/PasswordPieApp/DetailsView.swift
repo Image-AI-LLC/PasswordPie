@@ -17,6 +17,16 @@ struct DetailField: Identifiable, Equatable {
     var secret: Bool
     /// How the value is written on screen when that differs from what Copy copies: a card number in groups of four.
     var display: String? = nil
+    /// Written while the value is hidden, when dots alone would say less: "•••• •••• •••• 4242".
+    var masked: String? = nil
+    /// The item's main value, a size up: a card's number, an identity's email.
+    var prominent = false
+    /// Digits that read better in fixed width: an expiry, a phone number.
+    var mono = false
+    /// Fields with the same group sit side by side: a card's expiry, CVV and PIN.
+    var group: String? = nil
+    /// In the secondary ink: a card's notes, under what matters more.
+    var quiet = false
 
     /// The address this field opens. Nil when it is not a website.
     var website: String? {
@@ -164,6 +174,8 @@ final class DetailsModel: ObservableObject {
     let title: String
     /// Website host for the site icon. Nil when the entry has no website.
     let siteHost: String?
+    /// What the header's icon is: a login's site icon, or the type tile of anything else.
+    let category: ItemCategory
     @Published private(set) var fields: [DetailField] = []
     let tags: [String]
     /// The names of the files attached to the item. The details list them; they are not opened here.
@@ -219,6 +231,7 @@ final class DetailsModel: ObservableObject {
         entryID = entry.id
         title = entry.title.isEmpty ? "Untitled" : entry.title
         siteHost = websiteHost(of: entry)
+        category = editorCategory(of: entry)
         favorite = entry.favorite
         attachments = session.attachmentNames(of: entry.id)
         tags = entry.tagList.filter { $0.caseInsensitiveCompare("Favorite") != .orderedSame }
@@ -357,52 +370,160 @@ final class DetailsModel: ObservableObject {
         return order
     }
 
-    /// A card or an identity lists its form's rows first, in the form's order; a secure note shows its note first.
-    /// docs/UX.md, "A form for each kind of item".
+    /// A card or an identity lists its form's rows first, in the order its details show them; a secure note shows its
+    /// note first, then its secrets. docs/UX.md, "A form for each kind of item"; DESIGN.md, "Details of a card".
     static func detailFields(of entry: VaultEntry) -> [DetailField] {
         let category = editorCategory(of: entry)
         guard category == .creditCard || category == .identity else {
-            let fields = accountFields(of: entry)
-            guard category == .secureNote else { return fields }
-            return fields.filter { $0.kind == .notes } + fields.filter { $0.kind != .notes }
+            guard category == .secureNote else { return accountFields(of: entry) }
+            return noteFields(of: entry)
         }
         let form = TemplateForm.read(entry, as: category)
+        let rows = form.visibleRows.filter { !$0.value.isEmpty }
         var fields: [DetailField] = []
-        for row in form.visibleRows where !row.value.isEmpty {
-            let label = detailLabel(row.field.label)
-            switch (row.field.kind, row.slot) {
-            case (.cardNumber, _):
-                let digits = CardNumber.digits(row.value)
-                fields.append(DetailField(id: "form:" + row.field.id, kind: .shown, label: label, value: digits.isEmpty ? row.value : digits,
-                                          secret: false, display: CardNumber.formatted(row.value)))
-            case (.expiry, _):
-                fields.append(DetailField(id: "form:" + row.field.id, kind: .shown, label: label, value: row.value, secret: false))
-            case (_, .standard(let field)):
-                let kind: DetailField.Kind = field == .username ? .username : field == .password ? .password : .url
-                // The CVV a Proton Pass card keeps in the password is still the CVV.
-                let shownAs = row.field.id.hasPrefix("extra.") ? field == .url ? "website" : label : label
-                fields.append(DetailField(id: field == .username ? "username" : field == .password ? "password" : "url",
-                                          kind: kind, label: shownAs, value: row.value, secret: row.field.secret))
-            case (_, .custom(let key)):
-                fields.append(DetailField(id: "custom:" + key, kind: .custom(key), label: label, value: row.value, secret: row.field.secret))
-            case (_, .expirySplit):
-                fields.append(DetailField(id: "form:" + row.field.id, kind: .shown, label: label, value: row.value, secret: false))
+        func add(_ id: String, group: String? = nil, prominent: Bool = false) {
+            guard let row = rows.first(where: { $0.field.id == id }) else { return }
+            var field = detailField(row)
+            field.group = group
+            field.prominent = prominent
+            fields.append(field)
+        }
+        if category == .creditCard {
+            add("card.number", prominent: true)
+            for id in ["card.expires", "card.cvv", "card.pin"] { add(id, group: "card.dates") }
+            add("card.holder")
+        } else {
+            let name = [form.value("identity.first"), form.value("identity.last")].filter { !$0.isEmpty }.joined(separator: " ")
+            let shownName = form.value("identity.name").isEmpty ? name : form.value("identity.name")
+            if !shownName.isEmpty, shownName != entry.title {
+                fields.append(DetailField(id: "form:identity.name", kind: .shown, label: "name", value: shownName, secret: false))
             }
+            add("identity.email", prominent: true)
+            add("identity.phone", group: "identity.contact")
+            add("identity.birthday", group: "identity.contact")
+            let address = identityAddress(form)
+            if !address.isEmpty {
+                fields.append(DetailField(id: "form:identity.address", kind: .shown, label: "address", value: address, secret: false))
+            }
+            add("identity.company")
+        }
+        let placed = Set(fields.map(\.id))
+        let addressRows: Set<String> = ["identity.address", "identity.street", "identity.city", "identity.state", "identity.postal", "identity.country",
+                                        "identity.name", "identity.first", "identity.last"]
+        for row in rows where !addressRows.contains(row.field.id) {
+            let field = detailField(row)
+            if !placed.contains(field.id) { fields.append(field) }
         }
         if OneTimeCodes.hasCode(entry) { fields.append(DetailField(id: "otp", kind: .oneTimePassword, label: "one-time password", value: "", secret: false)) }
         for website in EntryMerge.otherWebsites(entry) {
             fields.append(DetailField(id: "custom:" + website.key, kind: .otherWebsite(website.key), label: "website", value: website.value, secret: false))
         }
-        for field in EntryFields.custom(of: entry, excluding: form.boundKeys) where !EntryMerge.otherWebsites(entry).contains(where: { $0.key == field.key }) {
-            fields.append(DetailField(id: "custom:" + field.key, kind: .custom(field.key), label: field.key, value: field.value, secret: field.protected))
+        var others: [DetailField] = []
+        for field in EntryFields.custom(of: entry, excluding: form.boundKeys) where !EntryMerge.otherWebsites(entry).contains(where: { $0.key == field.key }) && !field.value.isEmpty {
+            others.append(DetailField(id: "custom:" + field.key, kind: .custom(field.key), label: field.key, value: field.value, secret: field.protected,
+                                      mono: looksLikeDigits(field.value)))
         }
-        if !entry.notes.isEmpty { fields.append(DetailField(id: "notes", kind: .notes, label: "notes", value: entry.notes, secret: false)) }
+        fields += paired(others)
+        if !entry.notes.isEmpty { fields.append(DetailField(id: "notes", kind: .notes, label: "notes", value: entry.notes, secret: false, quiet: true)) }
         return fields
     }
 
-    /// "card number", but "CVV" and "PIN" as they are written.
-    private static func detailLabel(_ label: String) -> String {
-        label == label.uppercased() ? label : label.lowercased()
+    /// The fields as the details lay them out: one to a line, or side by side when they share a group.
+    static func detailLines(_ fields: [DetailField]) -> [[DetailField]] {
+        var lines: [[DetailField]] = []
+        for field in fields {
+            if let group = field.group, let last = lines.last?.last, last.group == group {
+                lines[lines.count - 1].append(field)
+            } else {
+                lines.append([field])
+            }
+        }
+        return lines
+    }
+
+    /// A form row as a details field.
+    private static func detailField(_ row: TemplateRow) -> DetailField {
+        let label = row.field.label.lowercased()
+        switch (row.field.kind, row.slot) {
+        case (.cardNumber, _):
+            let digits = CardNumber.digits(row.value)
+            let lastFour = CardNumber.lastFour(row.value)
+            return DetailField(id: "form:" + row.field.id, kind: .shown, label: label, value: digits.isEmpty ? row.value : digits, secret: true,
+                               display: CardNumber.formatted(row.value), masked: lastFour.isEmpty ? nil : "•••• •••• •••• " + lastFour, mono: true)
+        case (.expiry, _), (_, .expirySplit):
+            return DetailField(id: "form:" + row.field.id, kind: .shown, label: label, value: row.value, secret: false, mono: true)
+        case (_, .standard(let field)):
+            let kind: DetailField.Kind = field == .username ? .username : field == .password ? .password : .url
+            // The CVV a Proton Pass card keeps in the password is still the CVV.
+            let shownAs = row.field.id.hasPrefix("extra.") ? field == .url ? "website" : label : label
+            return DetailField(id: field == .username ? "username" : field == .password ? "password" : "url",
+                               kind: kind, label: shownAs, value: row.value, secret: row.field.secret, mono: row.field.secret)
+        case (_, .custom(let key)):
+            let date = row.field.kind == .date ? birthdayDisplay(row.value) : nil
+            return DetailField(id: "custom:" + key, kind: .custom(key), label: label, value: row.value, secret: row.field.secret,
+                               display: date, mono: row.field.secret || row.field.kind == .phone)
+        }
+    }
+
+    /// Street; city, state and ZIP; country: as an envelope has it. Or the whole address an import kept in one field.
+    static func identityAddress(_ form: TemplateForm) -> String {
+        let whole = form.value("identity.address")
+        if !whole.isEmpty { return whole }
+        let city = form.value("identity.city")
+        let region = [form.value("identity.state"), form.value("identity.postal")].filter { !$0.isEmpty }.joined(separator: " ")
+        let middle = [city, region].filter { !$0.isEmpty }.joined(separator: ", ")
+        return [form.value("identity.street"), middle, form.value("identity.country")].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    /// Short fields of a card or an identity, two to a line: bank and support.
+    private static func paired(_ fields: [DetailField]) -> [DetailField] {
+        var result: [DetailField] = []
+        var open: Int?
+        for var field in fields {
+            let short = !field.secret && field.value.count <= 24 && !field.value.contains("\n")
+            if short, let index = open {
+                let group = "pair:" + result[index].id
+                result[index].group = group
+                field.group = group
+                open = nil
+            } else {
+                open = short ? result.count : nil
+            }
+            result.append(field)
+        }
+        return result
+    }
+
+    /// A phone number, an account number: digits with the odd space, plus or dash.
+    static func looksLikeDigits(_ value: String) -> Bool {
+        let digits = value.filter(\.isNumber).count
+        return digits >= 5 && value.allSatisfy { $0.isNumber || " +-().".contains($0) }
+    }
+
+    /// A secure note: the note with its secrets as dots (Copy copies it as written), then each secret, which copies on
+    /// its own, then any other field.
+    private static func noteFields(of entry: VaultEntry) -> [DetailField] {
+        let (text, spans) = NoteSecrets.read(entry)
+        let secretKeys = Set(spans.compactMap(\.key))
+        var fields: [DetailField] = []
+        if !text.isEmpty {
+            if spans.isEmpty {
+                fields.append(DetailField(id: "notes", kind: .notes, label: "note", value: text, secret: false))
+            } else {
+                fields.append(DetailField(id: "notes", kind: .shown, label: "note", value: text, secret: false, display: NoteSecrets.masked(entry)))
+            }
+        }
+        for span in spans {
+            guard let key = span.key else { continue }
+            fields.append(DetailField(id: "custom:" + key, kind: .custom(key), label: NoteSecrets.label(of: span, in: text), value: entry.value(for: key),
+                                      secret: true, mono: true))
+        }
+        fields += accountFields(of: entry).filter { field in
+            if field.kind == .notes { return false }
+            if case .custom(let key) = field.kind { return !secretKeys.contains(key) }
+            return true
+        }
+        return fields
     }
 
     /// A login's or a password's fields: username, password, one-time password, websites, other fields, notes.
@@ -664,13 +785,18 @@ struct DetailsView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 0) {
                 header
-                ForEach(Array(model.fields.enumerated()), id: \.element.id) { index, field in
-                    DetailRow(model: model, premium: model.session.premium, field: field, focused: model.isFocused(.field(field.id)))
-                    if field.kind == .password {
-                        StrengthRow(password: field.value)
-                        if let days = model.changeInDays { PasswordReminderRow(model: model, days: days) }
-                        if model.updateFailed { UpdateFailedRow(model: model) }
-                        if !model.previous.isEmpty { PreviousPasswordsSection(model: model) }
+                ForEach(DetailsModel.detailLines(model.fields), id: \.first?.id) { line in
+                    if line.count > 1 {
+                        fieldsSideBySide(line)
+                    } else if let field = line.first {
+                        DetailRow(model: model, premium: model.session.premium, field: field, focused: model.isFocused(.field(field.id)))
+                        // A Proton Pass card's CVV is in the password, and has no strength or history to show.
+                        if field.kind == .password, field.label == "password" {
+                            StrengthRow(password: field.value)
+                            if let days = model.changeInDays { PasswordReminderRow(model: model, days: days) }
+                            if model.updateFailed { UpdateFailedRow(model: model) }
+                            if !model.previous.isEmpty { PreviousPasswordsSection(model: model) }
+                        }
                     }
                 }
                 if !model.tags.isEmpty {
@@ -705,6 +831,21 @@ struct DetailsView: View {
         }
     }
 
+    /// A card's expiry, CVV and PIN: equal columns, a line above all of them, a line between each.
+    private func fieldsSideBySide(_ line: [DetailField]) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(line.enumerated()), id: \.element.id) { index, field in
+                DetailRow(model: model, premium: model.session.premium, field: field, focused: model.isFocused(.field(field.id)), rule: false)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .leading) {
+                        if index > 0 { Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.5).accessibilityHidden(true) }
+                    }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .overlay(alignment: .top) { DetailRule() }
+    }
+
     @ViewBuilder
     private var headerBadge: some View {
         if iconMark(favorite: model.favorite, fromChrome: model.fromChrome) == .chrome {
@@ -720,17 +861,12 @@ struct DetailsView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
-            SiteIconView(host: model.siteHost, title: model.title, side: 32)
+            ItemIconView(category: model.category, host: model.siteHost, title: model.title, side: 32)
                 .overlay(alignment: .bottomTrailing) { headerBadge }
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
-                    Text(model.title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                HStack(spacing: 12) {
+                    Text(model.title).font(.system(size: 18, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 0)
-                    Button { model.edit() } label: {
-                        Image(systemName: "pencil").font(.system(size: 13)).foregroundStyle(Color.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Edit (⌘E)")
                     if showsPinButton(model.presentation) {
                         Button { model.pin() } label: {
                             Image(systemName: "pin").font(.system(size: 13)).foregroundStyle(Color.secondary)
@@ -745,6 +881,11 @@ struct DetailsView: View {
                     }
                     .buttonStyle(.plain)
                     .help(model.favorite ? "Remove from Favorites" : "Add to Favorites")
+                    Button { model.edit() } label: {
+                        Text("Edit").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Palette.accentText(dark: colorScheme == .dark))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Edit (⌘E)")
                 }
                 LinkedAppsLine(model: model)
             }
@@ -1139,6 +1280,8 @@ private struct DetailChrome<Content: View>: View {
     var tint: Color? = nil
     /// After the label: where this value came from.
     var labelDetail: AnyView? = nil
+    /// The hairline above. A field beside another leaves it to its line, which draws one across both.
+    var rule = true
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -1154,7 +1297,14 @@ private struct DetailChrome<Content: View>: View {
         .padding(.vertical, 5)
         .frame(minHeight: 38)
         .background(highlighted ? Palette.brandAccent.opacity(0.2) : tint ?? Color.clear)
-        .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 0.5) }
+        .overlay(alignment: .top) { if rule { DetailRule() } }
+    }
+}
+
+/// The line between fields, 14 pt in from each side.
+private struct DetailRule: View {
+    var body: some View {
+        Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 0.5).padding(.horizontal, 14).accessibilityHidden(true)
     }
 }
 
@@ -1177,6 +1327,7 @@ private struct DetailRow: View {
     @ObservedObject var premium: PremiumStore
     var field: DetailField
     var focused: Bool
+    var rule = true
 
     var body: some View {
         let hovering = model.hoveredField == field.id
@@ -1188,7 +1339,8 @@ private struct DetailRow: View {
             label: field.label,
             highlighted: focused,
             tint: locked ? Palette.fieldSurface(dark: colorScheme == .dark).opacity(0.55) : nil,
-            labelDetail: locked ? lockMark : updateLabel
+            labelDetail: locked ? lockMark : updateLabel,
+            rule: rule
         ) { value }
             .contentShape(Rectangle())
             .onTapGesture { model.perform(control.primary, on: field) }
@@ -1233,11 +1385,19 @@ private struct DetailRow: View {
             Text(field.value).font(.system(size: 13)).foregroundStyle(Palette.accentText(dark: colorScheme == .dark)).lineLimit(1).truncationMode(.middle)
         case .notes:
             Text(field.value).font(.system(size: 13)).lineLimit(8)
+                .foregroundStyle(field.quiet ? Palette.secondaryText(dark: colorScheme == .dark) : Palette.text(dark: colorScheme == .dark))
         default:
+            let size: CGFloat = field.prominent ? 15 : 13
+            let mono = field.secret || field.mono
             if model.isShown(field) {
-                Text(field.display ?? field.value).font(.system(size: 13, design: field.secret ? .monospaced : .default)).lineLimit(1).truncationMode(.middle)
+                let text = field.display ?? field.value
+                Text(text).font(.system(size: size, design: mono ? .monospaced : .default))
+                    .lineLimit(text.contains("\n") ? 8 : 1).truncationMode(.middle)
             } else {
-                Text(String(repeating: "•", count: min(max(field.value.count, 8), 16))).font(.system(size: 13))
+                Text(field.masked ?? String(repeating: "•", count: min(max(field.value.count, 8), 16)))
+                    .font(.system(size: size, weight: .semibold, design: mono ? .monospaced : .default))
+                    .lineLimit(1)
+                    .accessibilityLabel("Hidden")
             }
         }
     }

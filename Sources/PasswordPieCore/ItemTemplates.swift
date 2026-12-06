@@ -231,6 +231,28 @@ public struct TemplateField: Sendable, Identifiable, Equatable {
     public var secret: Bool { kind == .secret }
 }
 
+/// Rows that sit side by side in the form and in the details.
+public struct TemplateLine: Sendable, Equatable {
+    public let ids: [String]
+    public let weights: [Double]
+
+    public init(_ ids: [String], weights: [Double]) {
+        self.ids = ids
+        self.weights = weights
+    }
+
+    public init(_ ids: String...) {
+        self.init(ids, weights: ids.map { _ in 1 })
+    }
+}
+
+/// A line of the form as shown: the rows it has, their widths, and the heading it starts (ADDRESS).
+public struct TemplateFormLine: Equatable, Sendable {
+    public var rows: [TemplateRow]
+    public var weights: [Double]
+    public var section: String?
+}
+
 public struct ItemTemplate: Sendable {
     public let category: ItemCategory
     public let fields: [TemplateField]
@@ -249,12 +271,34 @@ public struct ItemTemplate: Sendable {
     /// The kinds New Item offers, in the order of its picker.
     public static let creatable: [ItemCategory] = [.login, .creditCard, .identity, .secureNote, .password]
 
+    /// How the form lays its rows out: the rows of a line sit side by side, in proportion to `weights`. A row no line
+    /// names gets a line of its own at the end. DESIGN.md, "Item editor".
+    public var lines: [TemplateLine] {
+        switch category {
+        case .creditCard:
+            return [TemplateLine("card.number"), TemplateLine("card.expires", "card.cvv", "card.pin"), TemplateLine("card.holder"),
+                    TemplateLine("card.brand")]
+        case .identity:
+            return [
+                TemplateLine("identity.name"), TemplateLine("identity.first", "identity.last"),
+                TemplateLine("identity.birthday", "identity.phone"), TemplateLine("identity.email"), TemplateLine("identity.company"),
+                TemplateLine("identity.username"), TemplateLine("identity.ssn"), TemplateLine("identity.passport"),
+                TemplateLine("identity.license"), TemplateLine("identity.address"), TemplateLine("identity.street"),
+                TemplateLine(["identity.city", "identity.state", "identity.postal"], weights: [1.4, 0.6, 1]), TemplateLine("identity.country"),
+            ]
+        case .password:
+            return [TemplateLine("password.password")]
+        case .login, .secureNote, .document:
+            return []
+        }
+    }
+
     private static func custom(_ key: String, _ aliases: String...) -> TemplateSource {
         .custom(key: key, aliases: [key.lowercased()] + aliases)
     }
 
     static let card: [TemplateField] = [
-        TemplateField("card.holder", "Cardholder name", custom("Cardholder name", "cardholder", "card holder", "name on card", "card_cardholdername")),
+        TemplateField("card.holder", "Cardholder", custom("Cardholder name", "cardholder", "card holder", "name on card", "card_cardholdername")),
         TemplateField("card.number", "Card number", custom("Card number", "cardnumber", "credit card number", "ccnum", "cc number", "card_number", "number"), kind: .cardNumber),
         TemplateField("card.expires", "Expires", custom("Expires", "expiry", "expiry date", "expiration", "expiration date", "exp", "valid thru", "card_expirationdate"), kind: .expiry),
         TemplateField("card.cvv", "CVV", custom("CVV", "cvc", "cvv2", "security code", "verification number", "card_code", "card_cvv"), kind: .secret),
@@ -280,8 +324,8 @@ public struct ItemTemplate: Sendable {
         ),
         TemplateField("identity.street", "Street", custom("Street", "street address", "address 1", "address1", "identity_address1"), section: "Address"),
         TemplateField("identity.city", "City", custom("City", "town", "identity_city")),
-        TemplateField("identity.state", "State/Province", custom("State", "province", "state/province", "region", "identity_state")),
-        TemplateField("identity.postal", "Postal code", custom("Postal code", "zip", "zip code", "postcode", "identity_postalcode")),
+        TemplateField("identity.state", "State", custom("State", "province", "state/province", "region", "identity_state")),
+        TemplateField("identity.postal", "ZIP", custom("Postal code", "zip", "zip code", "postcode", "identity_postalcode")),
         TemplateField("identity.country", "Country", custom("Country", "identity_country")),
     ]
 
@@ -384,6 +428,35 @@ public struct TemplateForm: Sendable, Equatable {
             if row.field.fillOnly, row.original.isEmpty { return false }
             return !covered.contains(row.field.id) || present.contains(row.field.id)
         }
+    }
+
+    /// The visible rows in the template's lines; a row no line names, such as a website kept from a login, comes last
+    /// on a line of its own. A line starts a section (ADDRESS) when its first row's section differs from the last one shown.
+    public var lines: [TemplateFormLine] {
+        let visible = visibleRows
+        var placed: Set<String> = []
+        var lines: [TemplateFormLine] = []
+        var lastSection: String?
+        func add(_ rows: [TemplateRow], weights: [Double]) {
+            var section: String?
+            if let wanted = rows.first?.field.section, wanted != lastSection {
+                section = wanted
+                lastSection = wanted
+            }
+            lines.append(TemplateFormLine(rows: rows, weights: weights, section: section))
+        }
+        for line in ItemTemplate.of(category).lines {
+            let members = line.ids.indices.compactMap { index in
+                visible.first { $0.field.id == line.ids[index] }.map { ($0, line.weights[index]) }
+            }
+            guard !members.isEmpty else { continue }
+            members.forEach { placed.insert($0.0.field.id) }
+            add(members.map(\.0), weights: members.map(\.1))
+        }
+        for row in visible where !placed.contains(row.field.id) {
+            add([row], weights: [1])
+        }
+        return lines
     }
 
     public func value(_ id: String) -> String {
