@@ -27,7 +27,8 @@ public enum NoteSecrets {
     private static func placeholders(in entry: VaultEntry) -> [(range: NSRange, key: String)] {
         let notes = entry.notes as NSString
         guard notes.range(of: "{S:").location != NSNotFound else { return [] }
-        let keys = Set(entry.fields.map(\.key))
+        // A field that is empty has nothing to hide: its placeholder stays as text.
+        let keys = Set(entry.fields.filter { !$0.value.isEmpty }.map(\.key))
         return placeholder.matches(in: entry.notes, range: NSRange(location: 0, length: notes.length)).compactMap { match in
             let key = notes.substring(with: match.range(at: 1))
             return keys.contains(key) && !isStandard(key) ? (match.range, key) : nil
@@ -71,17 +72,19 @@ public enum NoteSecrets {
             .filter { $0.range.length > 0 && $0.range.location + $0.range.length <= source.length }
             .sorted { $0.range.location < $1.range.location }
         var taken = Set(entry.fields.map(\.key)).subtracting(before)
-        var kept: Set<String> = []
+        var kept: [String: String] = [:]
         var named: [(Span, String)] = []
         for span in ordered {
-            if let key = span.key, before.contains(key), !kept.contains(key) {
-                kept.insert(key)
+            let value = source.substring(with: span.range)
+            // A key used twice ({S:Code} in two places) stays one field while both places hold the same secret.
+            if let key = span.key, before.contains(key), kept[key] == nil || kept[key] == value {
+                kept[key] = value
                 named.append((span, key))
             } else {
                 named.append((span, ""))
             }
         }
-        taken.formUnion(kept)
+        taken.formUnion(kept.keys)
         var number = 1
         for index in named.indices where named[index].1.isEmpty {
             while taken.contains(keyPrefix + String(number)) { number += 1 }
@@ -114,9 +117,13 @@ public enum NoteSecrets {
 
     /// What a secret is called in the details: the words before it on its line ("password" in "password ••••"), or
     /// "secret" when the line has none or too many to be a label.
-    public static func label(of span: Span, in text: String) -> String {
+    /// Only the words after the secret before it on the line count: a label is never another secret.
+    public static func label(of span: Span, in text: String, among spans: [Span] = []) -> String {
         let source = text as NSString
-        let lineStart = source.lineRange(for: NSRange(location: span.range.location, length: 0)).location
+        var lineStart = source.lineRange(for: NSRange(location: span.range.location, length: 0)).location
+        for other in spans where NSMaxRange(other.range) <= span.range.location {
+            lineStart = max(lineStart, NSMaxRange(other.range))
+        }
         let before = source.substring(with: NSRange(location: lineStart, length: span.range.location - lineStart))
         let words = before.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ":-–—="))).split(separator: " ")
         guard (1...2).contains(words.count) else { return "secret" }

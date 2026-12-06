@@ -433,7 +433,8 @@ struct EditorView: View {
                     FormCustomField(field: $field, takesKeyboard: added == field.id) { fields.removeAll { $0.id == field.id } }
                 }
                 if !unnamed.isEmpty { unnamedFieldsCard }
-                if category != .secureNote, showsOneTimePassword || !otpInput.isEmpty { stackedOneTimePassword }
+                // A note offers no Add One-Time Password, but one it already has stays editable.
+                if showsOneTimePassword || !otpInput.isEmpty { stackedOneTimePassword }
                 if category != .secureNote { FormTextArea(label: "notes", text: binding(\.notes)) }
                 if category != .secureNote || !tagsInput.isEmpty {
                     FormTextField(label: "tags", placeholder: "Comma separated", text: $tagsInput)

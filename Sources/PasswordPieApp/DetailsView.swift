@@ -513,9 +513,10 @@ final class DetailsModel: ObservableObject {
                 fields.append(DetailField(id: "notes", kind: .shown, label: "note", value: text, secret: false, display: NoteSecrets.masked(entry)))
             }
         }
+        var listed: Set<String> = []
         for span in spans {
-            guard let key = span.key else { continue }
-            fields.append(DetailField(id: "custom:" + key, kind: .custom(key), label: NoteSecrets.label(of: span, in: text), value: entry.value(for: key),
+            guard let key = span.key, listed.insert(key).inserted else { continue }
+            fields.append(DetailField(id: "custom:" + key, kind: .custom(key), label: NoteSecrets.label(of: span, in: text, among: spans), value: entry.value(for: key),
                                       secret: true, mono: true))
         }
         fields += accountFields(of: entry).filter { field in

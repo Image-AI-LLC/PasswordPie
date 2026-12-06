@@ -140,6 +140,11 @@ struct SecretNoteEditor: NSViewRepresentable {
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
+        // A note holds secrets: nothing rewrites them as they are typed, and no text service reads them.
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isGrammarCheckingEnabled = false
+        if #available(macOS 15.0, *) { textView.writingToolsBehavior = .none }
         textView.insertionPointColor = MenuPalette.caret
         textView.selectedTextAttributes = [.backgroundColor: MenuPalette.textSelection]
         textView.setAccessibilityLabel("Note")

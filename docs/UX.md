@@ -1253,11 +1253,13 @@ placeholder in the note and the value as a hidden field, so the note reads sensi
 the clear.
 
 **How an item is sorted.** KeePass has no item kinds, so the kind still comes from the fields: a card number, a
-cardholder, a CVV or any `card_` field makes a card; a first or last name, a full name, a street, a postal code or any
-`identity_` field makes an identity. Then a website or a username makes a login, and a password alone a password. An
-item with none of these but an expiry date is a card, and one with an email, phone, company, city or country is an
-identity. A name counts alone or after a section name ("Credit Card Fields_cardholder name"). Anything else is a
-secure note.
+cardholder name or any `card_` field makes a card, and a first or last name or any `identity_` field an identity,
+whatever else the item has. Then a website makes a login: a shop's login that keeps a ZIP code or a CVV stays a login.
+Then a card holder, a CVV, a full name, a street or a postal code makes a card or an identity, a username a login and a
+password alone a password. An item with none of these but an expiry date, a PIN or a security code is a card, and one
+with an email, phone, company, birthday, address, city, state or country an identity: a new card saved with only its
+expiry stays a card. A name counts alone or after a section name ("Credit Card Fields_cardholder
+name"). Anything else is a secure note.
 
 ### When it does not apply
 
@@ -1265,6 +1267,8 @@ secure note.
 - An item's kind cannot be changed after it is saved. It follows its fields: delete the card number and the item stops
   being a card.
 - An item saved with nothing but a title is a secure note, whichever kind was chosen.
+- A secure note that has a one-time password shows it in its editor; a note has no Add One-Time Password.
+- A placeholder whose field is empty stays as text in the note. Two placeholders of one field stay one field.
 - Cards and identities are not filled into web pages yet, and there are no API Key, Wi-Fi or Document forms; a Document
   imported from another app opens in the Secure Note form.
 - A login that also holds a card's fields (a field named `card_number` on a bank login) is listed as a card, as

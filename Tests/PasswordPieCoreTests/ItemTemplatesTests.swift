@@ -127,6 +127,14 @@ final class ItemTemplateTests: XCTestCase {
         }
     }
 
+    /// A shop's login keeps a ZIP code or a CVV: its website still makes it a login. A card number decides anyway.
+    func testALoginWithAWebsiteStaysALogin() {
+        XCTAssertEqual(entry(["ZIP code": "94105", "Street": "1 Market"], username: "ada", url: "https://shop.example").category, .login)
+        XCTAssertEqual(entry(["CVV": "123"], url: "https://shop.example").category, .login)
+        XCTAssertEqual(entry(["Card number": "4111111111111111"], url: "https://bank.example").category, .creditCard)
+        XCTAssertEqual(entry(["CVV": "123"], username: "ada").category, .creditCard, "no website: the CVV decides")
+    }
+
     func testNewItemsOfEachKindAreSortedAsThatKind() {
         var password = TemplateForm.read(VaultEntry(), as: .password)
         password.set("password.password", to: "hunter2")
@@ -454,6 +462,35 @@ final class NoteSecretsTests: XCTestCase {
         let entry = note("{S:Missing} {S:Password} {S:Secret 1}", ["Secret 1": "x"])
         XCTAssertEqual(NoteSecrets.read(entry).text, "{S:Missing} {S:Password} x")
         XCTAssertEqual(NoteSecrets.keys(in: entry), ["Secret 1"])
+    }
+
+    /// An empty field has nothing to hide: its placeholder is text, and saving keeps both.
+    func testAPlaceholderOfAnEmptyFieldStaysText() {
+        var entry = note("code {S:Code}")
+        entry.setValue("", for: "Code")
+        let (text, spans) = NoteSecrets.read(entry)
+        XCTAssertEqual(text, "code {S:Code}")
+        XCTAssertTrue(spans.isEmpty)
+        NoteSecrets.write(text: text, spans: spans, into: &entry)
+        XCTAssertEqual(entry.notes, "code {S:Code}")
+        XCTAssertTrue(entry.fields.contains { $0.key == "Code" })
+    }
+
+    /// {S:Code} in two places stays one field when saved unchanged.
+    func testAFieldUsedTwiceStaysOneField() {
+        var entry = note("a {S:Code} b {S:Code}", ["Code": "4821"])
+        let (text, spans) = NoteSecrets.read(entry)
+        NoteSecrets.write(text: text, spans: spans, into: &entry)
+        XCTAssertEqual(entry.notes, "a {S:Code} b {S:Code}")
+        XCTAssertEqual(entry.fields.map(\.key), ["Code"])
+    }
+
+    /// The label of a secret is the words before it, never the secret before it on the line.
+    func testALabelIsNeverAnotherSecret() {
+        let entry = note("admin {S:Secret 1} {S:Secret 2}", ["Secret 1": "root", "Secret 2": "hunter2"])
+        let (text, spans) = NoteSecrets.read(entry)
+        XCTAssertEqual(NoteSecrets.label(of: spans[0], in: text, among: spans), "admin")
+        XCTAssertEqual(NoteSecrets.label(of: spans[1], in: text, among: spans), "secret")
     }
 
     func testWritingNamesNewSecretsAndKeepsOldOnes() {
