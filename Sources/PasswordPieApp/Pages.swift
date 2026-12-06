@@ -31,6 +31,12 @@ struct EditorView: View {
     @State private var resetLink = ""
     /// The row Add Website or Add Field just made, which takes the keyboard.
     @State private var added: UUID?
+    /// One form per kind, read from the item when first shown. Switching kinds keeps what was typed in each.
+    @State private var forms: [ItemCategory: TemplateForm] = [:]
+    /// Secret form rows (CVV, PIN) shown with the eye.
+    @State private var revealedRows: Set<String> = []
+    /// Whether the form has the rows a kind has: websites and merging only for a login. docs/UX.md, "A form for each kind of item".
+    private var sections: EditorSections { EditorSections(session.editingCategory) }
 
     private var dark: Bool { colorScheme == .dark }
 
@@ -38,16 +44,21 @@ struct EditorView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if session.editingChoosesKind { kindPicker }
                     identity
-                    mainCard
-                    reminderCard
+                    if sections.loginRows {
+                        mainCard
+                    } else {
+                        templateCards
+                    }
+                    if sections.reminder { reminderCard }
                     otherFieldsCard
                     if !unnamed.isEmpty { unnamedFieldsCard }
                     notesCard
                     EditorCard {
                         EditorRow(label: "Tags") { EditorField(placeholder: "Comma separated", text: $tagsInput) }
                     }
-                    mergeCard
+                    if sections.merge || isMerged { mergeCard }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
@@ -97,11 +108,12 @@ struct EditorView: View {
         }
         .onAppear {
             guard !loaded, let entry = session.editing else { return }
+            forms = [session.editingCategory: TemplateForm.read(entry, as: session.editingCategory)]
             otpInput = entry.otp
             tagsInput = entry.tagList.filter { $0.caseInsensitiveCompare("Favorite") != .orderedSame }.joined(separator: ", ")
             keepSeparate = EntryMerge.keepsSeparate(entry)
             websites = EntryFields.websites(of: entry)
-            let custom = EntryFields.custom(of: entry)
+            let custom = EntryFields.custom(of: entry, excluding: forms[session.editingCategory]?.boundKeys ?? [])
             fields = custom.filter { !EntryFields.isUnnamed($0.name) }
             unnamed = custom.filter { EntryFields.isUnnamed($0.name) }
             let days = PasswordRotation.period(of: entry) ?? 0
@@ -117,7 +129,15 @@ struct EditorView: View {
     /// The site icon, the title, and the favorite star.
     private var identity: some View {
         HStack(spacing: 4) {
-            SiteIconView(host: websiteHost(forWebsite: session.editing?.url ?? ""), title: session.editing?.title ?? "", side: 28)
+            if sections.loginRows {
+                SiteIconView(host: websiteHost(forWebsite: session.editing?.url ?? ""), title: session.editing?.title ?? "", side: 28)
+            } else {
+                Image(systemName: categorySymbol(session.editingCategory))
+                    .font(.system(size: 18))
+                    .foregroundStyle(Palette.secondaryText(dark: dark))
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+            }
             EditorField(placeholder: "Title", text: binding(\.title), size: 16, weight: .semibold)
             Button { session.editing?.favorite.toggle() } label: {
                 Image(systemName: favoriteBinding.wrappedValue ? "star.fill" : "star")
@@ -299,12 +319,12 @@ struct EditorView: View {
 
     private var notesCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            EditorSectionLabel(title: "Notes")
+            EditorSectionLabel(title: sections.tallNotes ? "Note" : "Notes")
             EditorCard {
                 TextEditor(text: binding(\.notes))
                     .font(.system(size: 13))
                     .scrollContentBackground(.hidden)
-                    .frame(height: 58)
+                    .frame(height: sections.tallNotes ? 300 : 58)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 6)
                     .accessibilityLabel("Notes")
@@ -338,6 +358,144 @@ struct EditorView: View {
                 .controlSize(.mini)
                 .help("Accounts with the same website, username and password become one item.")
             }
+        }
+    }
+
+    private var isMerged: Bool {
+        session.editing.map { EntryMerge.partCount($0) >= 2 } ?? false
+    }
+
+    // MARK: Kinds and their forms (docs/UX.md, "A form for each kind of item")
+
+    /// New Item's five kinds. Choosing one shows its form; the title, notes and Other fields stay.
+    private var kindPicker: some View {
+        Picker("Kind", selection: Binding(
+            get: { session.editingCategory },
+            set: { kind in
+                if forms[kind] == nil, let entry = session.editing { forms[kind] = TemplateForm.read(entry, as: kind) }
+                session.editingCategory = kind
+            }
+        )) {
+            ForEach(ItemTemplate.creatable, id: \.self) { kind in
+                Label(kind.singularName, systemImage: categorySymbol(kind)).tag(kind)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("Kind of item")
+    }
+
+    private var form: TemplateForm? { forms[session.editingCategory] }
+
+    /// The form's rows, a card per section, then the one-time password, which every kind keeps.
+    @ViewBuilder
+    private var templateCards: some View {
+        let rows = form?.visibleRows ?? []
+        let groups = templateGroups(rows)
+        ForEach(groups.indices, id: \.self) { index in
+            VStack(alignment: .leading, spacing: 6) {
+                if let title = groups[index].title { EditorSectionLabel(title: title) }
+                EditorCard {
+                    ForEach(Array(groups[index].rows.enumerated()), id: \.element.id) { position, row in
+                        if position > 0 { EditorDivider() }
+                        templateRow(row)
+                    }
+                    if index == groups.count - 1, session.editingCategory == .password {
+                        EditorDivider()
+                        oneTimePasswordRow
+                    }
+                }
+            }
+        }
+        if session.editingCategory != .password {
+            EditorCard { oneTimePasswordRow }
+        }
+    }
+
+    private func templateGroups(_ rows: [TemplateRow]) -> [(title: String?, rows: [TemplateRow])] {
+        var groups: [(title: String?, rows: [TemplateRow])] = []
+        for row in rows {
+            if let section = row.field.section, groups.last?.title != section {
+                groups.append((section, [row]))
+            } else if groups.isEmpty {
+                groups.append((nil, [row]))
+            } else {
+                groups[groups.count - 1].rows.append(row)
+            }
+        }
+        return groups
+    }
+
+    private func formBinding(_ id: String, transform: @escaping (String) -> String = { $0 }) -> Binding<String> {
+        Binding(
+            get: { form?.value(id) ?? "" },
+            set: { forms[session.editingCategory]?.set(id, to: transform($0)) }
+        )
+    }
+
+    @ViewBuilder
+    private func templateRow(_ row: TemplateRow) -> some View {
+        let id = row.field.id
+        let shown = revealedRows.contains(id)
+        switch row.field.kind {
+        case .cardNumber:
+            VStack(alignment: .leading, spacing: 0) {
+                EditorRow(label: row.field.label) {
+                    EditorField(
+                        placeholder: "1234 5678 9012 3456",
+                        text: Binding(
+                            get: { CardNumber.formatted(form?.value(id) ?? "") },
+                            set: { forms[session.editingCategory]?.set(id, to: CardNumber.formatted($0)) }
+                        ),
+                        mono: true
+                    )
+                    if let network = CardNetwork.detect(form?.value(id) ?? "") {
+                        Text(network.name)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Palette.secondaryText(dark: dark))
+                            .fixedSize()
+                            .padding(.leading, 6)
+                    }
+                }
+                if CardNumber.looksMistyped(form?.value(id) ?? "") {
+                    Text("This number doesn't look like a card number. Check it for typos.")
+                        .font(.caption)
+                        .foregroundStyle(Palette.secondaryText(dark: dark))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 12 + EditorMetrics.label + 6)
+                        .padding(.trailing, 12)
+                        .padding(.bottom, 6)
+                }
+            }
+        case .expiry:
+            EditorRow(label: row.field.label) {
+                EditorField(placeholder: "MM/YY", text: formBinding(id, transform: CardExpiry.typed), mono: true)
+            }
+        case .secret:
+            EditorRow(label: row.field.label) {
+                EditorField(placeholder: "", text: formBinding(id), secure: !shown, mono: shown)
+                EditorIconButton(symbol: shown ? "eye.slash" : "eye", label: shown ? "Hide \(row.field.label)" : "Show \(row.field.label)") {
+                    revealedRows.formSymmetricDifference([id])
+                }
+                if row.slot == .standard(.password) {
+                    Button("Generate") { forms[session.editingCategory]?.set(id, to: PasswordGenerator.generate(CharacterRecipe())) }
+                        .controlSize(.small)
+                        .padding(.leading, 6)
+                }
+            }
+        case .multiline:
+            EditorRow(label: row.field.label) {
+                TextEditor(text: formBinding(id))
+                    .font(.system(size: 13))
+                    .scrollContentBackground(.hidden)
+                    .frame(height: 58)
+                    .accessibilityLabel(row.field.label)
+            }
+            .padding(.vertical, 4)
+        case .date:
+            EditorRow(label: row.field.label) { EditorField(placeholder: "YYYY-MM-DD", text: formBinding(id)) }
+        case .text, .email, .phone:
+            EditorRow(label: row.field.label) { EditorField(placeholder: "", text: formBinding(id)) }
         }
     }
 
@@ -460,7 +618,10 @@ struct EditorView: View {
         entry.tags = tags.joined(separator: ",")
         entry.favorite = favorite
         EntryMerge.setKeepSeparate(keepSeparate, on: &entry)
-        EntryFields.apply(websites: websites, custom: fields + unnamed, to: &entry)
+        entry = editorSave(
+            entry, category: session.editingCategory, form: forms[session.editingCategory],
+            websites: websites, custom: fields + unnamed, isNew: session.editingIsNew
+        )
         PasswordRotation.setPeriod(chosenPeriod, on: &entry)
         PasswordRotation.setResetLink(chosenPeriod == nil ? "" : resetLink, on: &entry)
         session.saveEditing(entry)

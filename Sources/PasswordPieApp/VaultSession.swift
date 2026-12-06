@@ -235,6 +235,11 @@ final class VaultSession: ObservableObject {
     /// The item as the editor opened it. Nil for something new.
     private var editingOriginal: VaultEntry?
     @Published var editingIsNew = false
+    /// The form the editor shows: chosen at the top of a new item's editor, the item's own kind otherwise.
+    /// docs/UX.md, "A form for each kind of item".
+    @Published var editingCategory: ItemCategory = .login
+    /// True for an item made with New Item, whose editor shows the kinds to choose from.
+    @Published private(set) var editingChoosesKind = false
     /// True while the editor's Save, Move to Trash or Split is being written. The editor shows it and takes no input.
     @Published private(set) var editorSaving = false
     /// Why the editor's last save was not written. Shown in the editor, which stays open with what was typed.
@@ -1254,10 +1259,12 @@ final class VaultSession: ObservableObject {
         if let used = chromeLastUsed[id] { try? usage.record(id, at: used) }
     }
 
-    func newEntry() {
+    func newEntry(_ category: ItemCategory = .login) {
         guard !editorSaving else { return }
         onActivity?()
         editorError = ""
+        editingCategory = ItemTemplate.creatable.contains(category) ? category : .login
+        editingChoosesKind = true
         editing = VaultEntry()
         editingOriginal = nil
         editingIsNew = true
@@ -1269,6 +1276,8 @@ final class VaultSession: ObservableObject {
         editorError = ""
         if let draft = chromeDraft(id) {
             onActivity?()
+            editingCategory = .login
+            editingChoosesKind = false
             editing = draft
             editingOriginal = nil
             editingIsNew = true
@@ -1276,6 +1285,8 @@ final class VaultSession: ObservableObject {
         }
         guard let entry = storedEntry(id) else { return }
         onActivity?()
+        editingCategory = editorCategory(of: entry)
+        editingChoosesKind = false
         editing = entry
         editingOriginal = entry
         editingIsNew = false

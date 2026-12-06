@@ -33,6 +33,11 @@ public enum ItemCategory: Int, CaseIterable, Sendable, Comparable {
         }
     }
 
+    /// From its case name, such as `creditCard`. For launch arguments that open the editor on a kind.
+    public static func named(_ name: String) -> ItemCategory? {
+        allCases.first { "\($0)".caseInsensitiveCompare(name) == .orderedSame }
+    }
+
     /// Header of the group in search results.
     public var searchGroupTitle: String {
         switch self {

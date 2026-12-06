@@ -221,6 +221,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] entry in self?.editingChanged(entry) }
             .store(in: &cancellables)
+        // Choosing another kind in a new item's editor renames the window: "New Credit Card".
+        session.$editingCategory
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.retitleEditor() }
+            .store(in: &cancellables)
         // Large Type shows a secret on screen at screen-saver level; it must not outlive the unlocked vault.
         session.$locked
             .filter { $0 }
@@ -512,6 +517,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// The item editor is a detached window; the panel hides while it is open.
+    private func retitleEditor() {
+        guard let entry = session.editing else { return }
+        editorWindow?.title = editorWindowTitle(isNew: session.editingIsNew, title: entry.title, category: session.editingCategory)
+    }
+
     private func editingChanged(_ entry: VaultEntry?) {
         guard let entry else {
             editorWindow?.close()
@@ -527,8 +537,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.center()
             editorWindow = window
         }
-        // A Chrome login being saved is new to the database but already has a name.
-        editorWindow?.title = session.editingIsNew && entry.title.isEmpty ? "New Item" : "Edit \(entry.title)"
+        retitleEditor()
         panelController.hide(refocusPrevious: false)
         NSApp.activate(ignoringOtherApps: true)
         editorWindow?.makeKeyAndOrderFront(nil)
@@ -1151,9 +1160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             session.pinEntry(id)
         }
         // `new` opens a new item's editor; anything else, the editor of the item with that title.
+        // `new:creditCard` (or identity, secureNote, password) opens a new item's editor on that kind.
         if let title = env["PASSWORDPIE_EDIT"] {
-            if title == "new" {
-                session.newEntry()
+            if title == "new" || title.hasPrefix("new:") {
+                session.newEntry(ItemCategory.named(String(title.dropFirst(4))) ?? .login)
             } else if let id = session.allEntries.first(where: { $0.title == title })?.id {
                 session.edit(id)
             }

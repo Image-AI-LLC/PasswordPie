@@ -6,7 +6,8 @@ import SwiftUI
 struct DetailField: Identifiable, Equatable {
     enum Kind: Equatable {
         /// `otherWebsite` is one more site of the account, stored under a numbered name such as `URL (2)`.
-        case username, password, url, otherWebsite(String), oneTimePassword, notes, custom(String)
+        /// `shown` is a value the details put together, such as a card's expiry as MM/YY; Copy copies it as shown.
+        case username, password, url, otherWebsite(String), oneTimePassword, notes, custom(String), shown
     }
 
     let id: String
@@ -14,6 +15,8 @@ struct DetailField: Identifiable, Equatable {
     var label: String
     var value: String
     var secret: Bool
+    /// How the value is written on screen when that differs from what Copy copies: a card number in groups of four.
+    var display: String? = nil
 
     /// The address this field opens. Nil when it is not a website.
     var website: String? {
@@ -354,7 +357,56 @@ final class DetailsModel: ObservableObject {
         return order
     }
 
+    /// A card or an identity lists its form's rows first, in the form's order; a secure note shows its note first.
+    /// docs/UX.md, "A form for each kind of item".
     static func detailFields(of entry: VaultEntry) -> [DetailField] {
+        let category = editorCategory(of: entry)
+        guard category == .creditCard || category == .identity else {
+            let fields = accountFields(of: entry)
+            guard category == .secureNote else { return fields }
+            return fields.filter { $0.kind == .notes } + fields.filter { $0.kind != .notes }
+        }
+        let form = TemplateForm.read(entry, as: category)
+        var fields: [DetailField] = []
+        for row in form.visibleRows where !row.value.isEmpty {
+            let label = detailLabel(row.field.label)
+            switch (row.field.kind, row.slot) {
+            case (.cardNumber, _):
+                let digits = CardNumber.digits(row.value)
+                fields.append(DetailField(id: "form:" + row.field.id, kind: .shown, label: label, value: digits.isEmpty ? row.value : digits,
+                                          secret: false, display: CardNumber.formatted(row.value)))
+            case (.expiry, _):
+                fields.append(DetailField(id: "form:" + row.field.id, kind: .shown, label: label, value: row.value, secret: false))
+            case (_, .standard(let field)):
+                let kind: DetailField.Kind = field == .username ? .username : field == .password ? .password : .url
+                // The CVV a Proton Pass card keeps in the password is still the CVV.
+                let shownAs = row.field.id.hasPrefix("extra.") ? field == .url ? "website" : label : label
+                fields.append(DetailField(id: field == .username ? "username" : field == .password ? "password" : "url",
+                                          kind: kind, label: shownAs, value: row.value, secret: row.field.secret))
+            case (_, .custom(let key)):
+                fields.append(DetailField(id: "custom:" + key, kind: .custom(key), label: label, value: row.value, secret: row.field.secret))
+            case (_, .expirySplit):
+                fields.append(DetailField(id: "form:" + row.field.id, kind: .shown, label: label, value: row.value, secret: false))
+            }
+        }
+        if OneTimeCodes.hasCode(entry) { fields.append(DetailField(id: "otp", kind: .oneTimePassword, label: "one-time password", value: "", secret: false)) }
+        for website in EntryMerge.otherWebsites(entry) {
+            fields.append(DetailField(id: "custom:" + website.key, kind: .otherWebsite(website.key), label: "website", value: website.value, secret: false))
+        }
+        for field in EntryFields.custom(of: entry, excluding: form.boundKeys) where !EntryMerge.otherWebsites(entry).contains(where: { $0.key == field.key }) {
+            fields.append(DetailField(id: "custom:" + field.key, kind: .custom(field.key), label: field.key, value: field.value, secret: field.protected))
+        }
+        if !entry.notes.isEmpty { fields.append(DetailField(id: "notes", kind: .notes, label: "notes", value: entry.notes, secret: false)) }
+        return fields
+    }
+
+    /// "card number", but "CVV" and "PIN" as they are written.
+    private static func detailLabel(_ label: String) -> String {
+        label == label.uppercased() ? label : label.lowercased()
+    }
+
+    /// A login's or a password's fields: username, password, one-time password, websites, other fields, notes.
+    private static func accountFields(of entry: VaultEntry) -> [DetailField] {
         var fields: [DetailField] = []
         if !entry.username.isEmpty { fields.append(DetailField(id: "username", kind: .username, label: "username", value: entry.username, secret: false)) }
         if !entry.password.isEmpty { fields.append(DetailField(id: "password", kind: .password, label: "password", value: entry.password, secret: true)) }
@@ -575,6 +627,7 @@ final class DetailsModel: ObservableObject {
         case .notes: session.copy(.notes, of: entryID)
         case .oneTimePassword: session.copy(.oneTimePassword, of: entryID)
         case .custom(let key): session.copy(.custom(key), of: entryID)
+        case .shown: session.copy(field.value)
         }
     }
 }
@@ -1182,7 +1235,7 @@ private struct DetailRow: View {
             Text(field.value).font(.system(size: 13)).lineLimit(8)
         default:
             if model.isShown(field) {
-                Text(field.value).font(.system(size: 13, design: field.secret ? .monospaced : .default)).lineLimit(1).truncationMode(.middle)
+                Text(field.display ?? field.value).font(.system(size: 13, design: field.secret ? .monospaced : .default)).lineLimit(1).truncationMode(.middle)
             } else {
                 Text(String(repeating: "•", count: min(max(field.value.count, 8), 16))).font(.system(size: 13))
             }
