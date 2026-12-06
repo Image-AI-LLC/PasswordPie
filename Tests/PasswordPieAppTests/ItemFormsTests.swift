@@ -191,6 +191,26 @@ final class ItemFormsTests: XCTestCase {
         XCTAssertTrue(fields[1].secret)
     }
 
+    /// Two secrets on one line: the second is labelled "secret", never with the first secret's value.
+    func testANoteSecretIsNeverAnotherSecretsLabel() {
+        var entry = VaultEntry()
+        entry.notes = "admin {S:Secret 1} {S:Secret 2}"
+        entry.setValue("root", for: "Secret 1", protected: true)
+        entry.setValue("hunter2", for: "Secret 2", protected: true)
+        XCTAssertEqual(DetailsModel.detailFields(of: entry).map(\.label), ["note", "admin", "secret"])
+    }
+
+    /// A hidden field is never paired: its dots would sit beside a value shown in the clear.
+    func testAHiddenFieldOfACardHasALineOfItsOwn() {
+        var entry = VaultEntry()
+        entry.title = "Visa"
+        entry.setValue("4111111111111111", for: "Card number")
+        entry.setValue("Example Bank", for: "Bank")
+        entry.setValue("hunter2", for: "Online banking", protected: true)
+        let lines = DetailsModel.detailLines(DetailsModel.detailFields(of: entry)).map { $0.map(\.label) }
+        XCTAssertEqual(lines.last, ["online banking"])
+    }
+
     func testSavingANoteKeepsItsSecretsAsHiddenFields() {
         var entry = VaultEntry()
         entry.title = "Wi-Fi"

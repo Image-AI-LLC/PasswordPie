@@ -492,7 +492,8 @@ public struct TemplateForm: Sendable, Equatable {
             case .standard(.url): entry.url = value
             case .custom(let key):
                 if value.isEmpty {
-                    entry.fields.removeAll { $0.key == key }
+                    // The row shows the first field of its name; another of the same name is not the row's to remove.
+                    if let index = entry.fields.firstIndex(where: { $0.key == key }) { entry.fields.remove(at: index) }
                 } else {
                     entry.setValue(value, for: key, protected: row.field.secret ? true : nil)
                 }
