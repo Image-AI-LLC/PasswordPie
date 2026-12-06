@@ -1214,7 +1214,8 @@ of a letter: a card glyph, the person's initials ("EC"), a page, a lock. A login
 title, a card shows its last four digits, "Visa · Personal — 4242" (not when the title has them already), and an
 identity its email, even when no other item has the same title.
 
-**The details look like the item.** The header has the same tile, larger, then the title, the star and Edit.
+**The details look like the item.** The header has the same tile, larger, then the title, the star and Edit. A card,
+an identity and a note have no line of apps under the title: they are not filled into apps.
 
 - A card: the card number first, a size larger and hidden as "•••• •••• •••• 4242"; Reveal shows it in groups of four
   and Copy copies the digits. Under it the expiry date, CVV and PIN sit side by side, then the cardholder. Short fields

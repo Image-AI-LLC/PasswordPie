@@ -113,7 +113,7 @@ final class ItemFormsTests: XCTestCase {
         entry.setValue("+1 800 555 0199", for: "Support")
         entry.notes = "Travel card"
         let fields = DetailsModel.detailFields(of: entry)
-        XCTAssertEqual(fields.map(\.label), ["card number", "expires", "cvv", "pin", "cardholder", "Bank", "Support", "notes"])
+        XCTAssertEqual(fields.map(\.label), ["card number", "expires", "cvv", "pin", "cardholder", "bank", "support", "notes"])
         let number = fields[0]
         XCTAssertEqual(number.value, "4111111111111111", "Copy copies digits")
         XCTAssertEqual(number.display, "4111 1111 1111 1111")
@@ -126,7 +126,7 @@ final class ItemFormsTests: XCTestCase {
         XCTAssertTrue(fields[6].mono, "a phone number in fixed width")
         XCTAssertTrue(fields[7].quiet)
         XCTAssertEqual(DetailsModel.detailLines(fields).map { $0.map(\.label) }, [
-            ["card number"], ["expires", "cvv", "pin"], ["cardholder"], ["Bank", "Support"], ["notes"],
+            ["card number"], ["expires", "cvv", "pin"], ["cardholder"], ["bank", "support"], ["notes"],
         ])
     }
 

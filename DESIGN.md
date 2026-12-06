@@ -200,6 +200,25 @@ hash of the title. It runs from saturation 0.45 / brightness 0.95 to 0.7 / 0.78,
 a 0.5 pt black 25 % stroke and a white letter. Favorites get an 8 pt star badge:
 `favorite`, or `on-selection` on a selected row.
 
+### Type tile
+
+An item that is not a login stands for itself with a type tile in place of the letter tile: a rounded square
+(radius 24 % of its side) in its kind's tint with a 1 pt `ink` 10 % edge, and the kind's outline glyph at half the side
+in the kind's ink, medium weight. An identity shows its initials instead, two letters in bold at 39 % of the side
+("EC" for Emily Chen). 16 pt in the menu, 32 pt in the details header, 34 pt beside the editor's title field. On a
+selected menu row the tile is dropped and the glyph (or initials) is drawn bare in `on-selection`, larger: a tinted
+square on the orange bar would read as a second selection.
+
+| Kind | Fill (light and dark) | Ink light | Ink dark | Glyph |
+|------|-----------------------|-----------|----------|-------|
+| Credit card | `#D18A32` 22 % | `#7A4508` | `#F0B36A` | `creditcard` |
+| Identity | `#B8694A` 22 % | `#7E3A22` | `#E8A184` | initials (`person` in the submenu) |
+| Secure note, document | `#D9A520` 26 % | `#6A4C06` | `#EAC45A` | `doc.plaintext` |
+| Login, password | `#EE8C32` 18 % | `#A65312` | `#F6B469` | `key.horizontal`, `lock` |
+
+New Item's submenu lists the five kinds with the same glyphs at 13 pt in `text-secondary` (`on-selection` when
+selected), no tiles and no shortcuts.
+
 An icon carries at most one mark, in its bottom-right corner. An account with anything synced from Chrome (direct
 channel) shows a colour Chrome badge, 44 % of the 16 pt list icon and 38 % of the 32 pt details icon, with a 1 pt
 (list) or 1.5 pt (details) ring in the colour of the row behind it: `surface`, or `selection` on a selected row. A
@@ -224,7 +243,7 @@ app. Size is the hierarchy.
 | `display-code` | SF Mono | 54 | 500 | Large Type (starts at 54 pt, shrinks to fit) |
 | `search` | SF Pro | 18 | 400 | Header search field and placeholder |
 | `code-lg` | SF Mono | 17 | 500 | Live one-time code |
-| `title` | SF Pro | 16 | 600 | Details title |
+| `title` | SF Pro | 18 | 600 | Details title, the editor's title field |
 | `menu-item` | SF Pro | 14 | 400 | Menu rows, " — username" |
 | `menu-action-title` | SF Pro | 14 | 500 | Title of an empty database's action row |
 | `code-md` | SF Mono | 14 | 400 | Generated password |
@@ -288,7 +307,7 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   padding, 5 pt vertical, at least 38 pt tall.
 - **Generator**: a 412 × 300 pt child window; the password well is 28 pt tall, radius 5, and fills the row beside the button.
 - **Detached windows**: Preferences is 760 × 600 pt (minimum 700 × 460), About 440 pt wide,
-  Editor 450 × 640 pt, the Premium window 400 pt wide. The warm surface runs under a transparent title
+  Editor 450 pt wide and as tall as its form, the Premium window 400 pt wide. The warm surface runs under a transparent title
   bar. About and the Premium window use radius 12 cards. Preferences has none.
 - **Preferences**: a 188 pt list of panes on the left, full height, under the title bar (the window has no title
   text). The pane fills the rest: 28 pt at the sides, 24 pt at the bottom, its heading 42 pt from the top of the window, a `title` heading with one `body` `text-secondary` line, then
@@ -349,14 +368,24 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   last. "Import Passwords…" (From a browser or a password manager) opens Preferences at Import. "Sync
   Chrome Passwords…" (Search what Chrome saved on this Mac; direct channel only, the App Store app has no Chrome
   reader) opens Preferences at Browsers, and does not switch sync on: that asks macOS for the Chrome key, which the user
-  has not asked for yet. "New Item…" (A login, card, identity, note or password) opens the editor, as the gear's New Item.
+  has not asked for yet. "New Item" (A login, card, identity, note or password) opens the
+  submenu of kinds, as the gear's New Item, with the arrow at its end.
   The first action is selected on open. Action rows are selectable, run on Return or click with the usual flash, hide
-  the panel, have no arrow, and open nothing on hover. Selected, the row takes the `selection` fill with
+  the panel, have no arrow, and open nothing on hover; New Item opens its submenu like any submenu row. Selected, the row takes the `selection` fill with
   `on-selection` title, symbol and tile (14 %) and its line at 85 % (78 % falls to 4.1:1). VoiceOver reads the title, then the line. The
   group and the rows go with the first entry, and the generator returns to its usual place. Searching an empty
   database still shows "No items found", and the browser's site section stays above everything.
-- **Details popover** — header, then one field per value: username, password (+ strength and previous passwords),
-  one-time password, websites, custom fields, notes, tags. Up and down walk the same order. Pin opens that account in its own utility window and
+- **Details popover** — header (the 32 pt site icon or type tile, the title in `title`, then pin, the star and
+  "Edit" in `accent-text` 12.5 pt medium at the trailing edge), then one field per value: username, password (+ strength
+  and previous passwords), one-time password, websites, custom fields, notes, tags. A card and an identity lay their
+  fields out as their kind reads (docs/UX.md, "A form for each kind of item"):
+  - Card: card number first, 15 pt SF Mono, hidden as "•••• •••• •••• 4242" (semibold dots) until Reveal; then
+    expires, CVV and PIN in three equal columns; cardholder; short custom fields (24 characters or fewer, not hidden)
+    two to a line, a value of digits in SF Mono; notes in `text-secondary`.
+  - Identity: email first at 15 pt; phone (SF Mono) and birthday side by side; the address on up to three lines;
+    company and the rest.
+  - Fields side by side share one hairline above the line, and a 0.5 pt `Color.primary` 10 % divider runs the full
+    height between them. Hairlines are inset 14 pt from both sides. Up and down walk the same order. Pin opens that account in its own utility window and
   hides the menu.
 - **Linked apps line** — in the details header, under the title, always present so the header stays 60 pt and fields
   never shift. With no apps linked: a quiet `+ Add app` button (18 pt tall, radius 5, 1 pt ink 25 % outline, 8 pt side
@@ -427,10 +456,33 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   visible 10 pt from the right, centred in the row. Clicking the row or the button, or Return on the row, runs it.
   VoiceOver reads "Locked. Included with Premium." for the dots, not each dot. The item's code is never computed and its
   period never read.
-- **Item editor** — 450 × 640 pt, `surface`, content scrolls over a fixed footer (Move to Trash, Cancel, Save). While a save is being written the content is
+- **Item editor** — 450 pt wide and as tall as its form, up to 720 pt or the screen less 160 pt, `surface`; it grows and
+  shrinks downward from its top edge. Content scrolls over a fixed footer: a 1 pt `ink` 10 % hairline inset 20 pt, then
+  Move to Trash on the left and Cancel and Save on the right, 76 × 28 pt, radius 6, 14 pt above and below (Cancel
+  `#FFFDF8` with a 0.6 pt `ink` 16 % edge; Save `brand-accent` with `on-accent` semibold). The window title is "New
+  Item" while the kinds are on show and "Edit Credit Card" (the kind) otherwise. A new item's editor starts with the
+  kind strip: full width (410 pt), 28 pt tall, `ink` 7 % (12 % dark), radius 7; each kind as wide as its name; the
+  chosen one a `field-surface` segment 24 pt tall, radius 5.5, 0.5 pt `ink` 16 % edge, its name semibold `text`, the
+  others `text-secondary`; 18 pt below it.
+  A card, an identity, a note and a password use labelled fields: the 34 pt type tile, 12 pt, then the title field
+  (36 pt, `title` 18 pt semibold, 12 pt inside). Each field is its name, lowercase, 10.5 pt medium `text-secondary`,
+  5 pt above a `field-surface` box 30 pt tall, radius 6, 0.8 pt `ink` 16 % (20 % dark) edge, text 10 pt in; the box
+  with the keyboard has a 1.5 pt `focus` edge. Fields 12 pt apart; side by side with a 12 pt gap, widths by weight
+  (city 1.4 : state 0.6 : ZIP 1). A section starts with its name in upper case, 10 pt semibold `text-tertiary`,
+  0.7 tracking, 22 pt after the field above. The card number, expiry, CVV, PIN and phone are SF Mono 13; the card's
+  network sits inside the number's box at its end, upper case 8.5 pt heavy italic in a 0.8 pt `ink` 30 % box, radius 3,
+  15 pt tall. An eye sits inside a hidden field's box at its end, 12 pt `text-tertiary`. "+ Add Field" and "+ Add
+  One-Time Password" in `body` `text-secondary`, 16 pt under the last field, 18 pt apart.
+  A secure note: under the title, 14 pt down, a toolbar 16 pt tall: "Selected text" (10.5 pt medium
+  `text-secondary`), Mark secret ⌘⇧S (`key.horizontal` and 12 pt `text`; disabled at 55 % without a selection), and
+  at the end Conceal secrets (`eye.slash`, 12 pt, a mini switch). Then the "note" box, 268 pt tall: 14 pt text with
+  7 pt line spacing, 10 pt inside; a secret is SF Mono 13 on a chip, radius 4, 19 pt tall, 4 pt wider than its
+  letters each side: `brand-accent` 16 % when shown, `ink` 8 % with bullets in place of its letters when concealed.
+  No Add Field.
+  The login's form is the one below, unchanged. While a save is being written the content is
   at 50 % opacity and takes no input, the three buttons are disabled, a small spinner sits before Cancel, and Save reads Saving…. A
   save that failed puts one `caption` line in `error` between Move to Trash and Cancel, up to two lines. First
-  the site icon (28 pt), the title in `title` and the favorite star (`favorite` when on, `text-secondary` outline when
+  the site icon (28 pt), the title in 16 pt semibold and the favorite star (`favorite` when on, `text-secondary` outline when
   off). Then cards: `field-surface`, radius 8, 20 pt from the window edge, 12 pt apart, rows 30 pt with a `Color.primary`
   8 % line inset 12 pt. A row is a 122 pt label column (`control`, `text-secondary`) and the value in `body`; a
   secret that is shown is `body-code`. A value is a plain field: only the one with the keyboard gets a `surface` fill

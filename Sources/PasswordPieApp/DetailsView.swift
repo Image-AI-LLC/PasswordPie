@@ -420,7 +420,7 @@ final class DetailsModel: ObservableObject {
         }
         var others: [DetailField] = []
         for field in EntryFields.custom(of: entry, excluding: form.boundKeys) where !EntryMerge.otherWebsites(entry).contains(where: { $0.key == field.key }) && !field.value.isEmpty {
-            others.append(DetailField(id: "custom:" + field.key, kind: .custom(field.key), label: field.key, value: field.value, secret: field.protected,
+            others.append(DetailField(id: "custom:" + field.key, kind: .custom(field.key), label: field.key.lowercased(), value: field.value, secret: field.protected,
                                       mono: looksLikeDigits(field.value)))
         }
         fields += paired(others)
@@ -887,7 +887,8 @@ struct DetailsView: View {
                     .buttonStyle(.plain)
                     .help("Edit (⌘E)")
                 }
-                LinkedAppsLine(model: model)
+                // Apps are for accounts. A card, an identity or a note is not filled into one.
+                if model.category == .login || model.category == .password { LinkedAppsLine(model: model) }
             }
         }
         .padding(.horizontal, 14)
