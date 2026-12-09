@@ -191,12 +191,23 @@ final class PasswordFieldReturnTests: XCTestCase {
         var menuPasswordField: PasswordFieldTarget?
         var copied: [UUID] = []
         var onCopy: () -> Void = {}
+        /// True while what Return did before runs as if the menu were still over its app.
+        var holding = false
+        var copiedWhileHolding: [Bool] = []
         init(window: NSWindow) { rootWindow = window }
+        func menuKeepingTarget() -> (() -> Void) -> Void {
+            { [unowned self] body in
+                holding = true
+                body()
+                holding = false
+            }
+        }
         func menuRootNeedsLayout(contentWidth: CGFloat, contentHeight: CGFloat) {}
         func menuHide() {}
         func menuPerform(_ action: MenuAction) {}
         func menuCopyPrimary(of id: UUID) {
             copied.append(id)
+            copiedWhileHolding.append(holding)
             onCopy()
         }
     }
@@ -281,13 +292,20 @@ final class PasswordFieldReturnTests: XCTestCase {
         XCTAssertEqual(typed, [])
         XCTAssertEqual(host.copied, [id])
         XCTAssertEqual(events, ["hide", "pause \(VaultSession.focusPause)", "check", "copy"])
+        XCTAssertEqual(host.copiedWhileHolding, [true], "copied for the app the menu was over, not the one in front now")
     }
 
     func testWhenTheCheckBeforeTypingFailsAnUnlinkedAccountOpensItsWebsite() async throws {
         try makeSession(linked: false)
         stillInPasswordField = false
+        var filledWhileHolding: [Bool] = []
+        session.browserFill = { [unowned self] _, _, _ in
+            filledWhileHolding.append(host.holding)
+            return false
+        }
         makeMenu(front: harbor, field: harborField)
         await pressReturn()
+        XCTAssertEqual(filledWhileHolding, [true], "filled for the app the menu was over, not the one in front now")
         XCTAssertEqual(pages, [URL(string: "https://sso.northwind.example")!])
         XCTAssertEqual(typed, [[.text("ada@northwind.example"), .tab, .text("secret")]], "the usual Open and Fill")
     }
@@ -484,13 +502,73 @@ final class PasswordFieldReturnTests: XCTestCase {
         XCTAssertNil(panel.passwordField.target)
     }
 
+    func testWhatReturnDidBeforeGoesByTheAppThePanelWasOverAfterItClosed() throws {
+        try XCTSkipIf(NSScreen.screens.isEmpty, "the panel needs a screen to become visible")
+        try makeSession(linked: true)
+        let panel = PanelController(session: session)
+        panel.show(.hotkey)
+        let over = panel.fillTarget
+        let keepingTarget = panel.menuKeepingTarget()
+        panel.hide()
+        var inside: (app: NSRunningApplication?, inFront: Bool)?
+        keepingTarget { inside = panel.fillTarget }
+        XCTAssertEqual(inside?.app, over.app)
+        XCTAssertEqual(inside?.inFront, over.inFront)
+        XCTAssertEqual(panel.menuPasswordField, nil, "a closed panel has no password box to type into")
+    }
+
+    func testShowingAnOpenPanelAgainDoesNotReadAgain() throws {
+        try XCTSkipIf(NSScreen.screens.isEmpty, "the panel needs a screen to become visible")
+        try makeSession(linked: true)
+        let panel = PanelController(session: session)
+        let reads = Reads()
+        panel.passwordField.isTrusted = { true }
+        panel.passwordField.read = { pid in
+            reads.pids.append(pid)
+            return true
+        }
+        panel.passwordField.background = { $0() }
+        panel.show(.hotkey)
+        defer { panel.hide() }
+        let first = reads.pids.count
+        panel.show(.hotkey)
+        XCTAssertEqual(reads.pids.count, first, "the app no longer has the keyboard: what was read as it opened stands")
+    }
+
     func testInATestProcessThePanelReadsNothingOfItsOwnAccord() throws {
         XCTAssertFalse(PasswordFieldSnapshot().isTrusted(), "a real panel in a test never reads the app in front")
     }
 
+    // MARK: The check right before typing
+
+    private func check(read: Bool?, front: pid_t?, panelVisible: Bool) async -> Bool? {
+        var answer: Bool?
+        FocusedField.check(harborField, panelVisible: { panelVisible }, frontmostPID: { front }, read: { _ in read }) { answer = $0 }
+        _ = await waitUntil(timeout: 2) { answer != nil }
+        return answer
+    }
+
+    func testTheCheckPassesOnlyWithTheSameAppInFrontAndItsCaretInAPasswordBox() async {
+        let yes = await check(read: true, front: 4242, panelVisible: false)
+        XCTAssertEqual(yes, true)
+        let anotherApp = await check(read: true, front: 99, panelVisible: false)
+        XCTAssertEqual(anotherApp, false, "another app came to the front")
+        let noApp = await check(read: true, front: nil, panelVisible: false)
+        XCTAssertEqual(noApp, false)
+        let anotherField = await check(read: false, front: 4242, panelVisible: false)
+        XCTAssertEqual(anotherField, false, "the caret moved out of the password box")
+        let noAnswer = await check(read: nil, front: 4242, panelVisible: false)
+        XCTAssertEqual(noAnswer, false, "the app did not say")
+    }
+
+    func testTheCheckFailsWhileThePanelIsOpenAgain() async {
+        let reopened = await check(read: true, front: 4242, panelVisible: true)
+        XCTAssertEqual(reopened, false, "the panel's search field would get the password")
+    }
+
     // MARK: Reading Accessibility
 
-    func testTheFocusReaderReadsOnlyRoleAndSubrole() throws {
+    func testTheFocusReaderNeverReadsAValueOrAsks() throws {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/PasswordPieApp/PasswordFieldFocus.swift"), encoding: .utf8)

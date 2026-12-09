@@ -10,8 +10,8 @@ struct PasswordFieldTarget: Equatable {
     var pid: pid_t
 }
 
-/// Whether the element that has the keyboard in an app is a password box (a secure text field). Reads that element's
-/// role and subrole and nothing else: never a value, never anything on screen. It never asks for Accessibility. Every
+/// Whether the element that has the keyboard in an app is a password box (a secure text field). Reads which element
+/// that is and its subrole, nothing else: never a value, never anything on screen. It never asks for Accessibility. Every
 /// read is a blocking call into the other app, bounded by `BrowserURLReader.messagingTimeout`, so it runs off the main
 /// thread.
 enum FocusedField {
@@ -31,17 +31,23 @@ enum FocusedField {
         return (subrole as? String) == (kAXSecureTextFieldSubrole as String)
     }
 
-    /// The check right before Return types: `target`'s app is still the one in front, and its caret is still in a
-    /// password box. Answers on the main actor.
-    static func check(_ target: PasswordFieldTarget, answer: @escaping @MainActor (Bool) -> Void) {
+    /// The check right before Return types: `target`'s app is still the one in front, its caret is still in a
+    /// password box, and PasswordPie's panel is not open again (it would have the keys). Answers on the main actor.
+    @MainActor
+    static func check(
+        _ target: PasswordFieldTarget,
+        panelVisible: @escaping @MainActor () -> Bool,
+        frontmostPID: @escaping @MainActor () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+        read: @escaping @Sendable (pid_t) -> Bool? = { isPasswordField(pid: $0) },
+        answer: @escaping @MainActor (Bool) -> Void
+    ) {
         let pid = target.pid
         DispatchQueue.global(qos: .userInitiated).async {
-            let inPasswordField = isPasswordField(pid: pid) == true
+            let inPasswordField = read(pid) == true
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     // Asked last, closest to the typing.
-                    let inFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-                    answer(inPasswordField && inFront)
+                    answer(inPasswordField && frontmostPID() == pid && !panelVisible())
                 }
             }
         }
@@ -77,10 +83,10 @@ final class PasswordFieldSnapshot {
         guard let app, let pid, isTrusted() else { return }
         let opening = generation
         let read = read
-        background {
+        background { [weak self] in
             let inPasswordField = read(pid) == true
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { [weak self] in
+                MainActor.assumeIsolated {
                     guard let self, self.generation == opening, inPasswordField else { return }
                     self.target = PasswordFieldTarget(app: app, pid: pid)
                 }

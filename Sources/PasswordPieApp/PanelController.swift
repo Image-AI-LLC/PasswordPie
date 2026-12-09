@@ -168,10 +168,13 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
     /// Whether `previousApp` really was the app in front when the panel opened. False when PasswordPie's own window was
     /// (Preferences): `previousApp` is then only where the panel goes back to. False once it closed.
     private(set) var targetInFront = false
+    /// Set while what Return did before runs after the panel closed (`menuKeepingTarget`).
+    private var heldTarget: (app: NSRunningApplication?, inFront: Bool)?
     /// The app a fill is for, and whether it is in front. While the panel is open: the app it opened over. With the
     /// panel closed (a pinned account's Open and Fill; that window never takes the focus): the app in front now. When
     /// that is PasswordPie itself, the app the panel last went back to, which is then not in front.
     var fillTarget: (app: NSRunningApplication?, inFront: Bool) {
+        if let heldTarget { return heldTarget }
         if panel.isVisible { return (previousApp, targetInFront) }
         if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             return (front, true)
@@ -374,8 +377,9 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         // Before the menu is built: the site group at its top comes from what the bridge knows about the front tab.
         bridge?.panelWillShow(over: FrontApp(previousApp, inFront: targetInFront), pid: previousApp?.processIdentifier)
         // Before the panel takes the keyboard, off the main thread; Return goes by it ("Return types into an app's
-        // password box", docs/UX.md). Over a browser there is no linkable app, and nothing is read.
-        passwordField.panelOpening(over: menuLinkableApp, pid: previousApp?.processIdentifier)
+        // password box", docs/UX.md). Over a browser there is no linkable app, and nothing is read. Showing an open
+        // panel again keeps what was read as it opened: the app no longer has the keyboard to say.
+        if !panel.isVisible { passwordField.panelOpening(over: menuLinkableApp, pid: previousApp?.processIdentifier) }
         updateBanner()
         // Within 10 seconds of closing, the search and the selected account come back. Otherwise: empty search,
         // initial menu, first row selected. Locking forgets it, so a locked panel never has one.
@@ -754,7 +758,18 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
     }
 
     var menuPasswordField: PasswordFieldTarget? {
-        menuLinkableApp == nil ? nil : passwordField.target
+        panel.isVisible && targetInFront ? passwordField.target : nil
+    }
+
+    func menuKeepingTarget() -> (() -> Void) -> Void {
+        let held = (app: previousApp, inFront: targetInFront)
+        return { [weak self] body in
+            guard let self else { return body() }
+            let saved = self.heldTarget
+            self.heldTarget = held
+            defer { self.heldTarget = saved }
+            body()
+        }
     }
 
     /// The front browser's site and its accounts, for the top of the initial menu. Over any other app: the accounts
