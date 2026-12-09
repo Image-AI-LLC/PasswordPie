@@ -475,7 +475,9 @@ box, never what is typed in any field. Put the caret in the username field befor
 
 It does this only in a browser it can tell by its signature: Safari, or a browser built on Chromium signed by its
 developer. Any app can call itself a browser and say it shows your bank's sign-in page; PasswordPie does not type a
-password on Return into an app on its word alone. A browser that has to restart first ("A browser that updated
+password on Return into an app on its word alone. Over an app that is not a browser, Return can type a password, but
+only into the password box that had the caret when you opened the menu, for the account you picked yourself ("Return
+types into an app's password box"): no page is choosing the account there. A browser that has to restart first ("A browser that updated
 itself") cannot be told that way, so there Return opens the website as before. ⇧Return types into the app in front,
 whatever it is, as it always did: that is what it is for.
 
@@ -1707,7 +1709,8 @@ the app signed you out.
    goes into the app. It leaves after 6 seconds, and waits while the pointer is on it.
 3. The next time you open the menu over that app, a group with the app's icon and name (`HARBOR`) is at the top with
    its accounts, the first one selected. Return on a login copies its username and closes the menu, as ⌃⌘C does; ⇧⌘C
-   copies the password and ⌥⌘C the one-time code.
+   copies the password and ⌥⌘C the one-time code. When the app's caret was in its password box as you opened the menu,
+   Return types the password there instead ("Return types into an app's password box", below).
 
 The group is there only while that app is in front. Typing in the search box replaces it with search results, as it
 does a site's group. An account can be linked to several apps, and an app can have several accounts: they are listed
@@ -1777,8 +1780,10 @@ not count), PasswordPie stops adding that app automatically:
 - Show an app's group to another app that only claims the same name. A link records who signed the app, when macOS
   tells PasswordPie, and an app signed by someone else then does not get the group. (An app from Apple, or one that is
   not signed by a developer, has no signer to record; its link goes by the app's identifier.)
-- Type or paste anything into the app. It only puts the account first.
-- Link from a username, a one-time code or a website. Only a copied password makes a link.
+- Type or paste anything into the app on its own. It puts the account first, and Return types only into a password box
+  that had the caret when you opened the menu ("Return types into an app's password box").
+- Link from a username, a one-time code or a website. Only a copied password, or a password typed into the app's
+  password box on Return, makes a link.
 
 ### Demo script
 
@@ -1791,12 +1796,87 @@ Use an app that asks for an account whose name is not the app's name, such as Mi
    appears at the bottom of the screen: "Outlook is now shown first in Microsoft Teams".
 3. Sign out of the app. Press `⌘\`: the group `MICROSOFT TEAMS` is at the top with Outlook selected. Press Return and
    paste.
-4. Switch to another app and press `⌘\`: no group.
-5. Back over the first app, press `⌘\`, then → on the account. Under the title: "Shown first in", and Microsoft
+4. In an app that tells macOS where its caret is ("Return types into an app's password box"), put the caret in its
+   password box and press `⌘\`, then Return: the password goes into the box. Nothing is copied, and no website opens.
+5. Switch to another app and press `⌘\`: no group.
+6. Back over the first app, press `⌘\`, then → on the account. Under the title: "Shown first in", and Microsoft
    Teams with its icon. Click it: the bubble says the account is no longer shown first there. Press `⌘\` again: no group.
-6. Copy the password over the app once more: it copies silently — no link, no repeat prompt.
-7. Open the account details and click **`+ Add app`** → pick Microsoft Teams: it is shown first in Microsoft Teams again.
-8. Copy and undo 3 distinct accounts over a chat/agent app: on the 3rd undo the bubble says `"Stopped adding <App> automatically"` with **Turn Back On**, and the app appears under **Preferences › General › Don't add automatically**.
+7. Copy the password over the app once more: it copies silently — no link, no repeat prompt.
+8. Open the account details and click **`+ Add app`** → pick Microsoft Teams: it is shown first in Microsoft Teams again.
+9. Copy and undo 3 distinct accounts over a chat/agent app: on the 3rd undo the bubble says `"Stopped adding <App> automatically"` with **Turn Back On**, and the app appears under **Preferences › General › Don't add automatically**.
+
+## Return types into an app's password box
+
+**In one line:** over an app whose caret is in its password box, Return on an account types the password there.
+
+### The problem
+
+Many apps already show the username and ask only for the password: a chat app that signed you out, a VPN client, a
+mail app after a password change. Over such an app, Return on a login copied its username (when the account was linked
+to the app) or opened the account's website (when it was not). To get the password in, you pressed ⇧⌘C and pasted, or
+remembered ⇧Return.
+
+### What happens now
+
+The caret is in the app's password box, and you press `⌘\` over the app.
+
+1. Pick the account (from the app's group, by searching, or from Favorites) and press Return. Return on the username or
+   password in the account's details does the same.
+2. The menu closes and the password goes into the password box. Only the password: no username, no Tab, and no Return,
+   so the app does not sign in until you say so.
+3. The clipboard is not touched and no website opens.
+4. An account that was not linked to the app is linked now, as a copied password links it ("An account remembers its
+   app"), with the same bubble and **Undo**. An app you took off this account before, or one PasswordPie stopped adding
+   automatically, stays silent, as it does for a copy.
+
+With the caret anywhere else in the app, Return does what it did before, just as quickly: on a linked account it copies
+the username (paste it with ⌘V right away), and on any other login it opens the account's website and fills it.
+
+### What PasswordPie reads, and when
+
+- **What:** only where the app's keyboard focus is, and whether that element is a password box (macOS calls it a
+  secure text field). Never what is typed in any field, and never what is on the screen. Nothing it reads is written
+  down or logged.
+- **When:** twice. Once as the menu opens, before it takes the keyboard: that answer is what Return goes by. And again
+  right before typing, after the menu has given the keyboard back: the same app must still be in front with its caret
+  still in a password box. If either has changed, PasswordPie types nothing and does what Return did before.
+- **With what:** the Accessibility access PasswordPie already has for typing. Without it, PasswordPie reads nothing and
+  never asks for it here: Return then does what it did before.
+
+Each read runs off the main thread and gives up within half a second, so an app that does not answer never slows the
+menu down.
+
+### When it does not apply
+
+- **Apps that do not say where their caret is.** Most apps built on Electron or another web engine (Slack, Discord,
+  many company chat and VPN clients), the `sudo` prompt in a terminal, and apps that draw their own text boxes. macOS
+  does not learn from them that the caret is in a password box, so Return does what it did before. ⇧Return still types
+  the username and password there, and ⇧⌘C still copies the password.
+- **A browser.** A page's sign-in form is "Fill in the browser"'s job, with or without the extension; the caret in a
+  page's password box changes nothing ("Return without the extension").
+- **A password item** (an item with only a password): Return already typed its password into the app in front.
+- **An account with no password**: Return does what it did before.
+- **⇧Return, ⌥Return, the copy shortcuts, a pinned window**: unchanged.
+
+### Why it may type here
+
+In a browser, PasswordPie does not type a password on Return into a page because some app says the page is your bank's
+("Return without the extension"): there, the page chooses which account it gets. Here, nothing chooses for you. You
+opened the menu over the app yourself and picked the account yourself, and the password goes into a box that hides
+what is typed, the same box a paste after ⇧⌘C or ⇧Return's typing would reach. The app learns the password the moment
+you sign in either way; Return only saves the copy and the paste, and leaves the password off the clipboard.
+
+### Demo script
+
+Use an app that shows its own password box, such as Keychain Access's unlock prompt, a VPN client, or Mail's account
+settings.
+
+1. Click into the app's password box. Press `⌘\`, type the account's name, press Return. The password appears as dots
+   in the box; the app has not signed in yet. Press Return yourself.
+2. Copy something else, then do step 1 again: what you copied is still on the clipboard.
+3. Click into the username field instead and press `⌘\`, then Return on the same account: the username is copied, as
+   before (when the account is linked to the app), or its website opens (when it is not).
+4. Try an Electron app's sign-in screen: Return behaves as before. Use ⇧Return there.
 
 ## Preferences is in the app switcher
 
