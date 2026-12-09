@@ -89,7 +89,13 @@ extension VaultSession {
     /// If the user removed this app from this account before, or if automatic adding is off for the app (after 3 undos
     /// or excluded in Preferences), copying stays completely silent.
     func noteCopy(_ target: CopyTarget, of entry: VaultEntry) {
-        guard target == .password, let app = copyTargetApp?(), !AppLinks.isLinked(entry, to: app) else { return }
+        guard target == .password, let app = copyTargetApp?() else { return }
+        notePasswordUse(of: entry, in: app)
+    }
+
+    /// The same rule for a password that went into `app` another way: typed into its password box on Return.
+    func notePasswordUse(of entry: VaultEntry, in app: LinkedApp) {
+        guard !AppLinks.isLinked(entry, to: app) else { return }
         if AppLinks.refuses(entry, app) { return }
         if appLinkAutoExclusions.isExcluded(bundleID: app.bundleID) { return }
         let title = Self.linkTitle(of: entry)

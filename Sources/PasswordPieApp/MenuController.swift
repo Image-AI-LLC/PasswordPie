@@ -20,6 +20,12 @@ protocol MenuHost: AnyObject {
     var menuLinkableApp: LinkedApp? { get }
     /// Return on an account linked to the app in front: copy its username and close, as ⌃⌘C does.
     func menuCopyPrimary(of id: UUID)
+    /// The app the menu is over had its caret in a password box as the menu opened (`PasswordFieldSnapshot`).
+    var menuPasswordField: PasswordFieldTarget? { get }
+}
+
+extension MenuHost {
+    var menuPasswordField: PasswordFieldTarget? { nil }
 }
 
 /// A child window that never takes key status, so the search field in the root panel keeps the keyboard.
@@ -98,6 +104,8 @@ final class MenuController: NSObject, MenuListDelegate, NSPopoverDelegate {
     var root: MenuLevel { levels[0] }
     var deepest: MenuLevel { levels[levels.count - 1] }
     var popoverIsOpen: Bool { popover?.isShown ?? false }
+    /// The details beside the menu, while they are open.
+    var openDetails: DetailsModel? { popoverIsOpen ? details : nil }
 
     private var badgeSubscription: AnyCancellable?
 
@@ -382,17 +390,34 @@ final class MenuController: NSObject, MenuListDelegate, NSPopoverDelegate {
     }
 
     /// Login: fill the browser tab on its site, or open the site and fill. Password: fill the previous app. Everything else has no default action.
+    /// Over an app whose password box had the caret as the menu opened, a login's password is typed there instead.
     private func performAction(for id: UUID) {
         guard let entry = session.entry(id) else { return }
-        // Over an app this account is linked to, Return is for that app: there is no page to open or fill.
-        if entry.category == .login, session.isLinked(id, to: host?.menuLinkableApp) {
-            host?.menuCopyPrimary(of: id)
+        let usual = usualAction(for: entry)
+        // Only for the app the menu is over: a password box read in another app, or over a browser, does not count.
+        if entry.category == .login, let app = host?.menuLinkableApp,
+           let field = host?.menuPasswordField, field.app == app {
+            session.typePassword(id, into: field, otherwise: usual)
             return
         }
+        usual()
+    }
+
+    /// What Return did before there was a password box to type into. Decided now, while the menu is open: once it
+    /// closes there is no app it is over and no search.
+    private func usualAction(for entry: VaultEntry) -> () -> Void {
+        let id = entry.id
+        // Over an app this account is linked to, Return is for that app: there is no page to open or fill.
+        if entry.category == .login, session.isLinked(id, to: host?.menuLinkableApp) {
+            return { [weak self] in self?.host?.menuCopyPrimary(of: id) }
+        }
+        let session = session
         switch entry.category {
-        case .login: session.fill(id, .fillOrOpen, website: otherWebsite(of: entry, matching: query))
-        case .password: session.fill(id, .fill)
-        default: break
+        case .login:
+            let website = otherWebsite(of: entry, matching: query)
+            return { session.fill(id, .fillOrOpen, website: website) }
+        case .password: return { session.fill(id, .fill) }
+        default: return {}
         }
     }
 

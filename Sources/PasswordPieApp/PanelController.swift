@@ -141,6 +141,8 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
     var lockScene = LockScene()
     var playSound: (LockSound) -> Void = { LockSoundPlayer.shared.play($0) }
     private var previousApp: NSRunningApplication?
+    /// Whether the app the panel opened over had its caret in a password box, read as it opens.
+    let passwordField = PasswordFieldSnapshot()
     private var topLeft = NSPoint.zero
     private var contentWidth = MenuGeometry.rootWidth
     private var contentHeight: CGFloat = 0
@@ -371,6 +373,9 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         if !panel.isVisible { targetInFront = another }
         // Before the menu is built: the site group at its top comes from what the bridge knows about the front tab.
         bridge?.panelWillShow(over: FrontApp(previousApp, inFront: targetInFront), pid: previousApp?.processIdentifier)
+        // Before the panel takes the keyboard, off the main thread; Return goes by it ("Return types into an app's
+        // password box", docs/UX.md). Over a browser there is no linkable app, and nothing is read.
+        passwordField.panelOpening(over: menuLinkableApp, pid: previousApp?.processIdentifier)
         updateBanner()
         // Within 10 seconds of closing, the search and the selected account come back. Otherwise: empty search,
         // initial menu, first row selected. Locking forgets it, so a locked panel never has one.
@@ -395,6 +400,7 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
             session.noteChromePanelShown()
             // No panel came up, so none will close: give back what `panelWillShow` holds.
             bridge?.panelDidHide()
+            passwordField.panelClosed()
             targetInFront = false
             return
         }
@@ -468,6 +474,7 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         panel.orderOut(nil)
         // The panel no longer holds the keyboard: the browser's own word about its focus counts again.
         bridge?.panelDidHide()
+        passwordField.panelClosed()
         targetInFront = false
         endLockScene()
         header.searchField.stringValue = ""
@@ -744,6 +751,10 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
 
     func menuCopyPrimary(of id: UUID) {
         runCopy(.copyPrimary, of: id)
+    }
+
+    var menuPasswordField: PasswordFieldTarget? {
+        menuLinkableApp == nil ? nil : passwordField.target
     }
 
     /// The front browser's site and its accounts, for the top of the initial menu. Over any other app: the accounts
