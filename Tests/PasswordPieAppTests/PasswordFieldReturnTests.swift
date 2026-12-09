@@ -517,10 +517,17 @@ final class PasswordFieldReturnTests: XCTestCase {
         let over = panel.fillTarget
         let keepingTarget = panel.menuKeepingTarget()
         panel.hide()
+        // Another app comes to the front once the panel has closed.
+        let other = try XCTUnwrap(["com.apple.dock", "com.apple.finder"].lazy
+            .compactMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
+            .first { $0 != over.app })
+        panel.frontmostApp = { other }
+        XCTAssertEqual(panel.fillTarget.app, other, "with the panel closed, a fill is for the app in front")
         var inside: (app: NSRunningApplication?, inFront: Bool)?
         keepingTarget { inside = panel.fillTarget }
         XCTAssertEqual(inside?.app, over.app)
         XCTAssertEqual(inside?.inFront, over.inFront)
+        XCTAssertEqual(panel.fillTarget.app, other, "and again once what Return did before has run")
         XCTAssertEqual(panel.menuPasswordField, nil, "a closed panel has no password box to type into")
     }
 

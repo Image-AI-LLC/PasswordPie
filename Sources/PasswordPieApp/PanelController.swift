@@ -170,13 +170,15 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
     private(set) var targetInFront = false
     /// Set while what Return did before runs after the panel closed (`menuKeepingTarget`).
     private var heldTarget: (app: NSRunningApplication?, inFront: Bool)?
+    /// The app in front, for `fillTarget` with the panel closed. Replaced in tests.
+    var frontmostApp: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
     /// The app a fill is for, and whether it is in front. While the panel is open: the app it opened over. With the
     /// panel closed (a pinned account's Open and Fill; that window never takes the focus): the app in front now. When
     /// that is PasswordPie itself, the app the panel last went back to, which is then not in front.
     var fillTarget: (app: NSRunningApplication?, inFront: Bool) {
         if let heldTarget { return heldTarget }
         if panel.isVisible { return (previousApp, targetInFront) }
-        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+        if let front = frontmostApp(), front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             return (front, true)
         }
         return (previousApp, false)

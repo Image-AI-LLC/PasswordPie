@@ -75,7 +75,7 @@ final class PasswordFieldSnapshot {
     init() {
         #if DEBUG
         // A test that opens a real panel must not read the app in front of the person at this Mac.
-        if ChromeSnapshotSource.inTestProcess { isTrusted = { false } }
+        if NSClassFromString("XCTestCase") != nil { isTrusted = { false } }
         #endif
     }
 
