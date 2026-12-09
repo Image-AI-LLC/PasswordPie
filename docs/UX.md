@@ -1848,10 +1848,11 @@ menu down.
 
 ### When it does not apply
 
-- **Apps that do not say where their caret is.** Most apps built on Electron or another web engine (Slack, Discord,
-  many company chat and VPN clients), the `sudo` prompt in a terminal, and apps that draw their own text boxes. macOS
-  does not learn from them that the caret is in a password box, so Return does what it did before. ⇧Return still types
-  the username and password there, and ⇧⌘C still copies the password.
+- **Apps that do not say where their caret is.** The `sudo` prompt in a terminal (macOS sees the terminal's text, not
+  a password box), apps that draw their own text boxes (many games, some cross-platform toolkits), and an app that does
+  not answer in time. Return does what it did before there. ⇧Return still types the username and password, and ⇧⌘C
+  still copies the password. Apps built on Electron or another Chromium engine usually do say so: the password box of
+  their sign-in page counts like any other.
 - **A browser.** A page's sign-in form is "Fill in the browser"'s job, with or without the extension; the caret in a
   page's password box changes nothing ("Return without the extension").
 - **A password item** (an item with only a password): Return already typed its password into the app in front.
@@ -1868,15 +1869,16 @@ you sign in either way; Return only saves the copy and the paste, and leaves the
 
 ### Demo script
 
-Use an app that shows its own password box, such as Keychain Access's unlock prompt, a VPN client, or Mail's account
-settings.
+Use an app with its own sign-in screen that asks for a password, such as a VPN client or a chat app that signed you
+out.
 
 1. Click into the app's password box. Press `⌘\`, type the account's name, press Return. The password appears as dots
    in the box; the app has not signed in yet. Press Return yourself.
 2. Copy something else, then do step 1 again: what you copied is still on the clipboard.
 3. Click into the username field instead and press `⌘\`, then Return on the same account: the username is copied, as
    before (when the account is linked to the app), or its website opens (when it is not).
-4. Try an Electron app's sign-in screen: Return behaves as before. Use ⇧Return there.
+4. In Terminal, run `sudo -v`. At its `Password:` prompt, press `⌘\` and Return on an account linked to Terminal: the
+   username is copied, as before, and nothing is typed. Terminal does not tell macOS that this is a password box.
 
 ## Preferences is in the app switcher
 
