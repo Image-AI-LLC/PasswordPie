@@ -1786,9 +1786,10 @@ final class VaultSession: ObservableObject {
                     usual()
                     return
                 }
+                // Typed first: nothing (such as writing the usage file) may come between the check and the keys.
+                self.typeKeystrokes([.text(entry.password)])
                 self.onActivity?()
                 self.recordUse(id)
-                self.typeKeystrokes([.text(entry.password)])
                 // The app the panel was over, not whatever is in front once it closed.
                 self.notePasswordUse(of: entry, in: field.app)
             }

@@ -110,8 +110,15 @@ final class PasswordFieldReturnTests: XCTestCase {
 
     func testTheOrderIsCloseThenPauseThenCheckThenType() throws {
         let id = try makeSession(linked: true)
+        var usedWhenTyped: [Bool] = []
+        session.typeKeystrokes = { [unowned self] _ in
+            usedWhenTyped.append(used(id))
+            events.append("type")
+        }
         session.typePassword(id, into: harborField) {}
         XCTAssertEqual(events, ["hide", "pause \(VaultSession.focusPause)", "check", "type"])
+        XCTAssertEqual(usedWhenTyped, [false], "nothing, not even writing the usage file, between the check and the keys")
+        XCTAssertTrue(used(id))
         XCTAssertEqual(checked, [harborField], "the check is for the app the panel opened over")
     }
 
@@ -541,9 +548,10 @@ final class PasswordFieldReturnTests: XCTestCase {
 
     // MARK: The check right before typing
 
-    private func check(read: Bool?, front: pid_t?, panelVisible: Bool) async -> Bool? {
+    private func check(read: Bool?, front: pid_t?, bundleID: String? = "example.harbor", panelVisible: Bool) async -> Bool? {
         var answer: Bool?
-        FocusedField.check(harborField, panelVisible: { panelVisible }, frontmostPID: { front }, read: { _ in read }) { answer = $0 }
+        FocusedField.check(harborField, panelVisible: { panelVisible }, frontmost: { front.map { ($0, bundleID) } },
+                           read: { _ in read }) { answer = $0 }
         _ = await waitUntil(timeout: 2) { answer != nil }
         return answer
     }
@@ -555,6 +563,8 @@ final class PasswordFieldReturnTests: XCTestCase {
         XCTAssertEqual(anotherApp, false, "another app came to the front")
         let noApp = await check(read: true, front: nil, panelVisible: false)
         XCTAssertEqual(noApp, false)
+        let reusedPID = await check(read: true, front: 4242, bundleID: "example.other", panelVisible: false)
+        XCTAssertEqual(reusedPID, false, "the same process id, now another app's")
         let anotherField = await check(read: false, front: 4242, panelVisible: false)
         XCTAssertEqual(anotherField, false, "the caret moved out of the password box")
         let noAnswer = await check(read: nil, front: 4242, panelVisible: false)

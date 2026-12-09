@@ -37,7 +37,9 @@ enum FocusedField {
     static func check(
         _ target: PasswordFieldTarget,
         panelVisible: @escaping @MainActor () -> Bool,
-        frontmostPID: @escaping @MainActor () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+        frontmost: @escaping @MainActor () -> (pid: pid_t, bundleID: String?)? = {
+            NSWorkspace.shared.frontmostApplication.map { ($0.processIdentifier, $0.bundleIdentifier) }
+        },
         read: @escaping @Sendable (pid_t) -> Bool? = { isPasswordField(pid: $0) },
         answer: @escaping @MainActor (Bool) -> Void
     ) {
@@ -46,8 +48,10 @@ enum FocusedField {
             let inPasswordField = read(pid) == true
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    // Asked last, closest to the typing.
-                    answer(inPasswordField && frontmostPID() == pid && !panelVisible())
+                    // Asked last, closest to the typing. The identifier too: a process id can be reused.
+                    let front = frontmost()
+                    let sameApp = front?.pid == pid && front?.bundleID == target.app.bundleID
+                    answer(inPasswordField && sameApp && !panelVisible())
                 }
             }
         }
