@@ -2861,7 +2861,7 @@ any window opens, nothing is kept, and the agent hears `too-many-requests` with 
 | Limit | The agent hears |
 |---|---|
 | 5 saves from this agent waiting | "5 saves from this agent already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
-| 5 saves from this agent kept waiting in the last hour (one you saved in its window does not count) | "5 saves from this agent were kept waiting in the last hour and this one was not kept. Try again later, or tell the owner to answer the save window when it opens." |
+| 5 saves from this agent kept waiting in the last hour (one you saved in its window does not count) | "5 saves from this agent were kept waiting in the last hour and this one was not kept. Try again later." |
 | 20 saves waiting, from every agent and every Mac | "20 saves already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
 
 `passwordpie status` shows the agent its own proposals made on this Mac, waiting, saved or rejected, by id.
@@ -2888,15 +2888,20 @@ approve the command before it runs:
         [ Reject ]                              [ Run and Save ]
 
 - **Folder** is where the command runs: the folder the agent named, which may be one inside the project.
-- Hovering the command shows it in full and the program it runs (`/usr/bin/openssl`). A character that does not print,
-  or one that turns text around, is shown as `\u{…}`, so you read the command that will run.
+- The command is shown in full, wrapped over as many lines as it needs; hovering it shows the program it runs
+  (`/usr/bin/openssl`). A character that does not print, a space other than the plain one, a character that shows as
+  blank, or one that turns text around, is shown as `\u{…}`, so you read the command that will run.
+- A command longer than 400 characters, as shown, is refused before any window opens, and does not run: the agent is
+  told to put it in a script file and run that.
 - **Run and Save** asks for Touch ID. The command runs, and what it prints is saved where the window says, with no
   second window. **Reject**, or no answer in 2 minutes: the command does not run. There is no Decide Later: nothing
   exists to keep until the command has run.
 - The command runs as you, outside whatever limits the agent's app puts on the agent: read it before you approve. What
   it writes to its error output goes back to the agent, with the value concealed.
 - If PasswordPie locks between your approval and the command's end, the key is not written into the item: it waits in
-  the list for you.
+  the list for you. So it does when, by the time the command ends, the place is no longer what you approved: a shared
+  item now at the place of a new one, or a value now in what was a new field. The list then shows the place as it is.
+  Since you approved the command, its key waits even when the limits on waiting saves are reached.
 - No standing permission covers it, and on a Mac that keeps the agents database unlocked the window still asks you. An
   agent working there alone pipes its command into `passwordpie save` instead.
 

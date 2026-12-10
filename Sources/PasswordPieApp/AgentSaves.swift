@@ -28,7 +28,7 @@ final class AgentSaves: AgentSaveStore {
         let written = await change { vault in
             var all = AgentProposals(customData: vault.customData)
             all.forgetEnded(now: now)
-            refusal = all.refusal(keepingFor: proposal.agent, now: now)
+            refusal = all.refusal(keeping: proposal, now: now)
             guard refusal == nil else { return false }
             all.add(proposal)
             all.write(into: &vault.customData)

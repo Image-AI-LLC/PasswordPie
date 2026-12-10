@@ -44,6 +44,9 @@ public struct AgentProposal: Codable, Equatable, Sendable, Identifiable {
     /// True when the owner saved it in its window: it never waited, and the hourly limit does not count it. Nil otherwise,
     /// and in a record an older build wrote.
     public var savedInWindow: Bool?
+    /// True when it is the output of a command the owner approved in its window: kept whatever the limits say, and the
+    /// hourly limit does not count it. It still counts as waiting. Nil otherwise, and in a record an older build wrote.
+    public var approvedCommand: Bool?
 
     public init(
         id: String, created: Date, mac: String, agent: String, agentName: String, signature: String, project: String,
@@ -169,10 +172,15 @@ public struct AgentProposals: Equatable, Sendable {
         let kept = current(now: now)
         let waiting = kept.filter { $0.state == .pending }
         if waiting.filter({ $0.agent == agent }).count >= Self.maxPendingPerAgent { return .agentFull }
-        let lastHour = kept.filter { $0.agent == agent && $0.savedInWindow != true && now.timeIntervalSince($0.created) < Self.rateWindow }
+        let lastHour = kept.filter { $0.agent == agent && $0.savedInWindow != true && $0.approvedCommand != true && now.timeIntervalSince($0.created) < Self.rateWindow }
         if lastHour.count >= Self.maxKeptPerHour { return .tooFast }
         if waiting.count >= Self.maxPending { return .full }
         return nil
+    }
+
+    /// As `refusal(keepingFor:now:)`, for this proposal: none for the output of a command the owner approved.
+    public func refusal(keeping proposal: AgentProposal, now: Date) -> AgentProposeResult? {
+        proposal.approvedCommand == true ? nil : refusal(keepingFor: proposal.agent, now: now)
     }
 
     /// Drops what is past its lifetime, with its value.
@@ -221,8 +229,8 @@ public enum AgentProposeResult: Equatable, Sendable {
 public protocol AgentSaveStore: AnyObject {
     /// The proposals in the agents database, without those past their lifetime, oldest first; nil while it is not open.
     var proposals: [AgentProposal]? { get }
-    /// Keeps a new proposal waiting in the agents database and writes the file, unless `AgentProposals.refusal` says no
-    /// when it is written.
+    /// Keeps a new proposal waiting in the agents database and writes the file, unless `AgentProposals.refusal(keeping:now:)`
+    /// says no when it is written (never for the output of an approved command).
     func propose(_ proposal: AgentProposal) async -> AgentProposeResult
     /// The owner saved a waiting one from the list: writes the value into the item and marks the proposal saved, in one write.
     func save(_ id: String) async -> AgentSaveResult

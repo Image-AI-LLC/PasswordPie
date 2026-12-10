@@ -261,6 +261,20 @@ final class MCPServerTests: XCTestCase {
         XCTAssertTrue(approver.prompts.isEmpty)
     }
 
+    func testALongCommandIsRefusedBeforeAnyWindowAndRunsNothing() async throws {
+        let marker = folder.appendingPathComponent("ran")
+        try await connect()
+        let script = "touch '\(marker.path)'; echo " + String(repeating: "x", count: AgentConstants.maxSaveCommandCharacters)
+        let result = try await call("passwordpie_save", ["ref": "pp://Agents/Shop/API key", "cwd": inside.path, "command": ["sh", "-c", script]])
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.text.hasPrefix("usage: "), result.text)
+        XCTAssertTrue(result.text.contains("The command is longer than 400 characters, so the owner could not read all of it in the window. Put it in a script file and run that."), result.text)
+        XCTAssertTrue(result.text.contains("Nothing was run."), result.text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the command did not run")
+        XCTAssertEqual(sent.map(\.type), [.save])
+        XCTAssertTrue(approver.prompts.isEmpty)
+    }
+
     func testSaveRunsNothingForASessionWithTooManyDenialsAndSaysToWait() async throws {
         approver.onPresent = { [unowned self] _ in DispatchQueue.main.async { self.approver.answer(.deny) } }
         try await connect()

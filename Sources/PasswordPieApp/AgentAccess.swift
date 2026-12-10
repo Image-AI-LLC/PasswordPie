@@ -219,7 +219,11 @@ final class AgentAccess: ObservableObject {
         if let last = readSaves, last.path == read.0, last.text == read.1, !session.agentVaultLocked { return }
         readSaves = session.agentVaultLocked ? nil : read
         let waiting = (saves.proposals ?? []).filter { $0.state == .pending }
-        if waiting != waitingSaves { waitingSaves = waiting }
+        if waiting != waitingSaves {
+            waitingSaves = waiting
+            // What Reject All could not do was about the saves that waited then.
+            rejectAllProblem = nil
+        }
         let ids = Set(waiting.map(\.id))
         if saveProblems.keys.contains(where: { !ids.contains($0) }) { saveProblems = saveProblems.filter { ids.contains($0.key) } }
     }
@@ -227,12 +231,14 @@ final class AgentAccess: ObservableObject {
     /// Save in the list: Touch ID (or the login password), then the item is written. Returns when it is done.
     func saveProposal(_ proposal: AgentProposal) async {
         guard await confirmation.confirm(reason: "save a secret from \(proposal.agentName)") else { return }
+        rejectAllProblem = nil
         if case .failed(let why) = await broker.saveProposal(proposal.id) { saveProblems[proposal.id] = why }
         refreshSaves()
     }
 
     /// Reject in the list. No Touch ID: nothing is written but the answer.
     func rejectProposal(_ proposal: AgentProposal) async {
+        rejectAllProblem = nil
         if !(await broker.rejectProposal(proposal.id)) { saveProblems[proposal.id] = "PasswordPie could not write the agents database." }
         refreshSaves()
     }
@@ -240,8 +246,9 @@ final class AgentAccess: ObservableObject {
     /// Reject All in the list, once the owner said yes to `rejectAllQuestion`. No Touch ID, as for one Reject: every
     /// waiting save, of every agent and Mac, in one write.
     func rejectAllProposals() async {
-        rejectAllProblem = await broker.rejectAllProposals() == nil ? "PasswordPie could not write the agents database." : nil
+        let rejected = await broker.rejectAllProposals()
         refreshSaves()
+        rejectAllProblem = rejected == nil ? "PasswordPie could not write the agents database." : nil
     }
 
     static func rejectAllQuestion(_ count: Int) -> String { "Reject all \(count) waiting saves?" }

@@ -1,5 +1,6 @@
 #if PP_DIRECT
 import AppKit
+import SwiftUI
 @testable import PasswordPieAgent
 @testable import PasswordPieCore
 import XCTest
@@ -373,6 +374,29 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertNil(AgentProposals(customData: try onDisk().customData).all.first { $0.id == "a0000099" || $0.id == "a0000098" })
     }
 
+    /// The output of a command the owner approved is kept whatever the limits say, decided in the write itself, and the
+    /// mark goes into the file.
+    func testTheStoreKeepsAnApprovedCommandsOutputBeyondTheLimits() async throws {
+        let session = populated()
+        let (_, saves) = broker(session, answer: .later)
+        for index in 0..<AgentProposals.maxPendingPerAgent {
+            _ = await saves.propose(proposal(String(format: "a%07x", index), agent: "claude", title: "C\(index)"))
+        }
+        for index in 0..<(AgentProposals.maxPending - AgentProposals.maxPendingPerAgent) {
+            _ = await saves.propose(proposal(String(format: "b%07x", index), agent: "agent\(index)", title: "O\(index)"))
+        }
+        let plain = await saves.propose(proposal("c0000001", agent: "claude", title: "Plain"))
+        XCTAssertEqual(plain, .agentFull)
+        var output = proposal("c0000002", agent: "claude", title: "Output")
+        output.approvedCommand = true
+        let kept = await saves.propose(output)
+        XCTAssertEqual(kept, .kept)
+        let file = AgentProposals(customData: try onDisk().customData)
+        XCTAssertEqual(file.pending(now: Date()).count, AgentProposals.maxPending + 1)
+        XCTAssertEqual(file.all.first { $0.id == "c0000002" }?.approvedCommand, true)
+        XCTAssertNil(file.all.first { $0.id == "c0000001" })
+    }
+
     // MARK: Reject All
 
     func testRejectAllIsOneWriteAndDropsEveryValue() async throws {
@@ -421,6 +445,48 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertNil(access.rejectAllProblem)
         XCTAssertEqual(access.activity.prefix(2).map(\.outcome), [.rejected, .rejected])
         XCTAssertEqual(AgentProposals(customData: try onDisk().customData).all.map(\.state), [.rejected, .rejected])
+    }
+
+    /// "Could not write" under Reject All is about the Reject All just pressed: a single Save or Reject, or a change in the
+    /// waiting saves, takes it away.
+    func testTheRejectAllProblemGoesWithTheNextAnswerOrChange() async throws {
+        let session = populated()
+        let (broker, _) = broker(session, answer: .later)
+        for name in ["One", "Two", "Three"] { _ = await save("pp://Agents/\(name)/token", Data(value.utf8), with: broker) }
+        let suite = "agent-saves-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let access = AgentAccess(
+            session: session, defaults: defaults, socketPath: socketFolder.appendingPathComponent("c.sock").path,
+            logURL: directory.appendingPathComponent("activity.jsonl"), approver: AgentApprovalController(show: { _ in {} }),
+            confirmation: Confirmation(true), mac: "this-mac", linkFolder: directory.appendingPathComponent("bin")
+        )
+        access.setEnabled(true)
+        defer { access.stop() }
+        access.refreshSaves()
+        XCTAssertEqual(access.waitingSaves.count, 3)
+        let real = try XCTUnwrap(access.broker.saves)
+        // Nothing can be written, so the waiting saves stay as they are: only the answer itself clears the problem.
+        access.broker.saves = NoWrites(real)
+        defer { access.broker.saves = real }
+        func failRejectAll() async {
+            await access.rejectAllProposals()
+            XCTAssertEqual(access.rejectAllProblem, "PasswordPie could not write the agents database.")
+        }
+        await failRejectAll()
+        await access.rejectProposal(access.waitingSaves[0])
+        XCTAssertEqual(access.waitingSaves.count, 3)
+        XCTAssertNotNil(access.saveProblems[access.waitingSaves[0].id])
+        XCTAssertNil(access.rejectAllProblem, "a single Reject")
+        await failRejectAll()
+        await access.saveProposal(access.waitingSaves[1])
+        XCTAssertEqual(access.waitingSaves.count, 3)
+        XCTAssertNil(access.rejectAllProblem, "a single Save")
+        await failRejectAll()
+        _ = await save("pp://Agents/Four/token", Data(value.utf8), with: broker)
+        access.refreshSaves()
+        XCTAssertEqual(access.waitingSaves.count, 4)
+        XCTAssertNil(access.rejectAllProblem, "the waiting saves changed")
     }
 
     // MARK: A Mac nobody sits at
@@ -505,6 +571,34 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertEqual(decided, [.allow([0])])
     }
 
+    /// A command save shows its command whole, wrapped; the longest one the broker lets through still leaves the buttons
+    /// on a small screen. Other windows keep their one-line command, cut in the middle.
+    func testTheCommandOfACommandSaveIsShownWholeAndTheWindowStaysOnScreen() {
+        let limit = AgentConstants.maxSaveCommandCharacters
+        let longest = "sh -c " + String(repeating: "x", count: limit - 6)
+        let saving = AgentApprovalModel(prompt: savePrompt(command: longest, program: "/bin/sh"), confirmation: Confirmation(true)) { _ in }
+        XCTAssertNil(saving.commandLineLimit, "no line limit, not cut")
+        var run = savePrompt(command: longest, program: "/bin/sh")
+        run.kind = .use
+        XCTAssertEqual(AgentApprovalModel(prompt: run, confirmation: Confirmation(true)) { _ in }.commandLineLimit, 1)
+        func height(_ command: String) -> CGFloat {
+            var prompt = savePrompt(command: command, program: "/bin/sh")
+            prompt.folder = "/tmp/shop"
+            prompt.via = "through MCP; the client says it is “test-client 9.9”"
+            prompt.reason = String(repeating: "A long reason. ", count: 30)
+            let model = AgentApprovalModel(prompt: prompt, confirmation: Confirmation(true)) { _ in }
+            return NSHostingView(rootView: AgentApprovalView(model: model)).fittingSize.height
+        }
+        let short = height("openssl rand -hex 32")
+        let whole = height(longest)
+        // At 12 points, monospaced, the 394 x of the longest wrap to several lines.
+        XCTAssertGreaterThan(whole, short + 60, "the command wraps instead of being cut")
+        // A 1280×800 screen leaves about 716 points under the menu bar and above the Dock.
+        XCTAssertLessThan(whole, 700, "Reject and Run and Save stay on a 1280×800 screen")
+        let wide = height("sh -c " + String(repeating: "鍵", count: limit - 6))
+        XCTAssertLessThan(wide, 700, "wide characters too")
+    }
+
     // MARK: A file KeePassXC made
 
     /// A save into a database KeePassXC wrote keeps everything else in it: other items, their attachments and history.
@@ -547,6 +641,19 @@ final class AgentSavesTests: XCTestCase {
         others["Deploy"] = nil
         XCTAssertEqual(after, others, "every other item as KeePassXC wrote it")
     }
+}
+
+/// A store that cannot write an answer: Save, Reject and Reject All fail. Everything else goes to `base`.
+@MainActor
+private final class NoWrites: AgentSaveStore {
+    let base: AgentSaveStore
+    init(_ base: AgentSaveStore) { self.base = base }
+    var proposals: [AgentProposal]? { base.proposals }
+    func propose(_ proposal: AgentProposal) async -> AgentProposeResult { await base.propose(proposal) }
+    func save(_ id: String) async -> AgentSaveResult { .failed("PasswordPie could not write the agents database. Nothing was saved.") }
+    func saveNow(_ proposal: AgentProposal) async -> AgentSaveResult { await base.saveNow(proposal) }
+    func reject(_ id: String) async -> Bool { false }
+    func rejectAll() async -> [AgentProposal]? { nil }
 }
 
 @MainActor

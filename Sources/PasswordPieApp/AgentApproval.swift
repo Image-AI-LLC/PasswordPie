@@ -188,6 +188,11 @@ final class AgentApprovalModel: ObservableObject {
     /// Decide Later is offered: a save that holds its value.
     var offersLater: Bool { isSave && !isCommandSave }
 
+    /// How many lines the Command row shows, nil for no limit. A command save shows its command whole, wrapped: the owner
+    /// approves running all of it, and the broker refuses one longer than `AgentConstants.maxSaveCommandCharacters`.
+    /// Other windows show one line, cut in the middle, with the whole command on hover.
+    var commandLineLimit: Int? { isCommandSave ? nil : 1 }
+
     var answered: Bool { finish == nil }
 
     /// "Claude Code wants to use 2 secrets" / "… wants to see 1 secret".
@@ -706,8 +711,9 @@ struct AgentApprovalView: View {
             Text(label).font(.system(size: 11)).foregroundStyle(.secondary)
             Text(value)
                 .font(.system(size: 12, design: label == "Command" ? .monospaced : .default))
-                // Only the command is cut (in the middle, full text on hover): who signed the agent is never hidden.
-                .lineLimit(label == "Command" ? 1 : 3)
+                // Only a command is cut (in the middle, full text on hover), and not a command save's, which is shown
+                // whole: who signed the agent is never hidden.
+                .lineLimit(label == "Command" ? model.commandLineLimit : 3)
                 .truncationMode(.middle)
                 .fixedSize(horizontal: false, vertical: true)
                 .help(full)

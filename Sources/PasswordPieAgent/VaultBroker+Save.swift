@@ -46,6 +46,11 @@ extension VaultBroker {
                 return refuse(.usage, .usage, detail: "Nothing to save: the value was empty.", ref: ref, items: [ref])
             }
             if let problem = Self.unsavableValue(bytes) { return refuse(.usage, .usage, detail: problem, ref: ref, items: [ref]) }
+        } else if let shownCommand, shownCommand.unicodeScalars.count > AgentConstants.maxSaveCommandCharacters {
+            // The window shows the command whole; one longer than this the owner could not read there.
+            let limit = AgentConstants.maxSaveCommandCharacters
+            let detail = "The command is longer than \(limit) characters, so the owner could not read all of it in the window. Put it in a script file and run that."
+            return refuse(.usage, .usage, detail: detail, ref: ref, items: [ref])
         }
         if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: [ref]) }
         guard await waitForUnlock(request, caller: caller, count: 1) else {
@@ -53,41 +58,23 @@ extension VaultBroker {
             return Task.isCancelled ? refuse(.timeout, .timedOut, items: [ref]) : refuse(.locked, .locked, items: [ref])
         }
 
-        let target: SaveTarget
-        switch Self.saveTarget(reference, in: vault.agentSharedItems()) {
-        case .success(let found): target = found
+        let place: SavePlace
+        switch savePlace(reference) {
+        case .success(let found): place = found
         case .failure(let failure):
             return refuse(failure.code, failure.code == .ambiguous ? .ambiguous : .notAvailable, ref: ref, refs: failure.refs, items: [ref])
         }
-        let field: AgentField
-        let existing: AgentItem?
-        let folder: [String], title: String
-        switch target {
-        case .existing(let item, let named):
-            (existing, field, folder, title) = (item, named, item.folder, item.title)
-        case .new(let place, let named, let fieldNamed):
-            (existing, field, folder, title) = (nil, fieldNamed, place, named)
-        }
+        let (field, folder, title, change) = (place.field, place.folder, place.title, place.change)
         if let problem = Self.unsavable(field) { return refuse(.usage, .usage, detail: problem, ref: ref, items: [ref]) }
         // The owner decides on these names alone, so an agent-made name cannot hold a line break or a direction override
         // that makes the window say something else.
-        let named = (existing == nil ? folder + [title] : []) + field.referenceSuffix
+        let named = (place.item == nil ? folder + [title] : []) + field.referenceSuffix
         if named.contains(where: Self.hasMisleadingCharacter) {
             return refuse(.usage, .usage, detail: "A name in the reference holds a control or direction-changing character.", ref: ref, items: [ref])
         }
         if !command, !field.isAttachment, String(data: bytes, encoding: .utf8) == nil {
             return refuse(.usage, .usage, detail: "The value is not text. Save a file as an attachment: …/attachment/<name>.", ref: ref, items: [ref])
         }
-        // Whether the field holds something now decides the words "a change", never the answer's: the agent hears the
-        // same whatever the item held, and nothing is compared with the value.
-        let change: AgentSaveChange
-        if let existing {
-            let held = existing.has(field) ? vault.agentSecret(existing, field: field) : nil
-            change = (held?.isEmpty ?? true) ? .newField : .changed
-        } else {
-            change = .newItem
-        }
-        let place = SavePlace(item: existing?.id, folder: folder, title: title, field: field, change: change)
         let labels = [place.label]
         let delivery = [Self.saveDelivery(change)]
         // Over a limit nobody is asked: the owner would see a window whose Decide Later cannot be kept.
@@ -101,7 +88,7 @@ extension VaultBroker {
             id: AgentProposal.newID(avoiding: Set((saves.proposals ?? []).map(\.id))), created: clock(), mac: mac, agent: caller.grantIdentity,
             agentName: caller.agentName, signature: caller.signatureText, project: caller.project,
             reason: request.reason.flatMap { $0.isEmpty ? nil : $0 }, via: request.client == "mcp" ? "MCP" : nil,
-            item: existing?.id, folder: folder, title: title, field: field, change: change, value: bytes
+            item: place.item, folder: folder, title: title, field: field, change: change, value: bytes
         )
         func keep(_ proposal: AgentProposal) async -> AgentResponse {
             await keepWaiting(proposal, request: request, caller: caller, command: nil, saves: saves)
@@ -122,7 +109,7 @@ extension VaultBroker {
             project: caller.project, reason: request.reason.flatMap { $0.isEmpty ? nil : $0 },
             rows: [AgentApprovalRow(
                 title: title, folder: folder.joined(separator: "/"), field: field.label, delivery: .save, name: nil, tooShortToMask: false,
-                note: Self.changeText(change), item: existing?.id
+                note: Self.changeText(change), item: place.item
             )],
             // A save is never a standing permission's start, and none covers one.
             lasting: .notOffered, via: Self.viaText(request)
@@ -203,7 +190,7 @@ extension VaultBroker {
         case .full: return "\(AgentProposals.maxPending) saves already wait for the owner and this one was not kept. " + tell
         case .agentFull: return "\(AgentProposals.maxPendingPerAgent) saves from this agent already wait for the owner and this one was not kept. " + tell
         case .tooFast:
-            return "\(AgentProposals.maxKeptPerHour) saves from this agent were kept waiting in the last hour and this one was not kept. Try again later, or tell the owner to answer the save window when it opens."
+            return "\(AgentProposals.maxKeptPerHour) saves from this agent were kept waiting in the last hour and this one was not kept. Try again later."
         case .kept, .notWritten: return nil
         }
     }
@@ -218,6 +205,21 @@ extension VaultBroker {
             time: clock(), kind: AgentRequestKind.save.rawValue, outcome: outcome, caller: caller, command: command, items: items,
             delivery: delivery, reason: reason ?? request.reason, via: via ?? (request.client == "mcp" ? "MCP" : nil)
         ))
+    }
+
+    /// Where `reference` saves now: the item, or a new one, and whether that is a new item, a new field or a change.
+    /// Whether the field holds something decides the words "a change", never the answer's: the agent hears the same
+    /// whatever the item held, and nothing is compared with the value.
+    func savePlace(_ reference: AgentReference) -> Result<SavePlace, SaveFailure> {
+        Self.saveTarget(reference, in: vault.agentSharedItems()).map { target in
+            switch target {
+            case .existing(let item, let field):
+                let held = item.has(field) ? vault.agentSecret(item, field: field) : nil
+                return SavePlace(item: item.id, folder: item.folder, title: item.title, field: field, change: (held?.isEmpty ?? true) ? .newField : .changed)
+            case .new(let folder, let title, let field):
+                return SavePlace(item: nil, folder: folder, title: title, field: field, change: .newItem)
+            }
+        }
     }
 
     // MARK: A command's output (passwordpie_save)
@@ -285,17 +287,24 @@ extension VaultBroker {
         guard await waitForUnlock(request, caller: caller, count: 1) else {
             return Task.isCancelled ? refuse(.timeout, .timedOut) : refuse(.locked, .locked)
         }
-        let proposal = AgentProposal(
+        // The place again, as it is now. Another item or another kind of change than the owner approved is not written:
+        // it waits, described as it is now. A place that cannot be worked out any more waits as approved.
+        let now = (try? AgentReference(ref)).flatMap { try? savePlace($0).get() }
+        let moved = now.map { $0.item != ticket.place.item || $0.field != ticket.place.field || $0.change != ticket.place.change } ?? true
+        let place = now ?? ticket.place
+        var proposal = AgentProposal(
             id: AgentProposal.newID(avoiding: Set((saves.proposals ?? []).map(\.id))), created: clock(), mac: mac, agent: ticket.agent,
             agentName: ticket.agentName, signature: ticket.signature, project: ticket.project, reason: ticket.reason, via: ticket.via,
-            item: ticket.place.item, folder: ticket.place.folder, title: ticket.place.title, field: ticket.place.field, change: ticket.place.change,
-            value: bytes
+            item: place.item, folder: place.folder, title: place.title, field: place.field, change: place.change, value: bytes
         )
+        // The owner approved the command: what it printed is not lost to a limit reached since.
+        proposal.approvedCommand = true
         func keep() async -> AgentResponse {
             await keepWaiting(proposal, request: request, caller: caller, command: ticket.command, saves: saves)
         }
-        // The database locked since the approval: written into an item only by the owner's Save from the list.
-        if ticket.voided { return await keep() }
+        // The database locked since the approval, or the place is not the one approved: written into an item only by the
+        // owner's Save from the list.
+        if ticket.voided || moved { return await keep() }
         switch await saves.saveNow(proposal) {
         case .saved(let item, let done):
             line(.saved, delivery: [Self.saveDelivery(done)])
@@ -315,17 +324,22 @@ extension VaultBroker {
         return bytes.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The command as `commandText` quotes it, with every control, format, line or paragraph separator character (a line
-    /// break, a direction override) spelled out as `\u{…}`, so the owner reads the command that will run.
+    /// The command as `commandText` quotes it, with every character that does not show as itself spelled out as `\u{…}`
+    /// (a line break, a direction override, a space other than the plain one, a blank-looking letter), so the owner reads
+    /// the command that will run.
     public static func saveCommandText(_ argv: [String]?) -> String? {
         commandText(argv?.map(spelledOut))
     }
 
     nonisolated static func spelledOut(_ text: String) -> String {
-        let hidden: Set<Unicode.GeneralCategory> = [.control, .format, .lineSeparator, .paragraphSeparator]
+        let hidden: Set<Unicode.GeneralCategory> = [
+            .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator, .privateUse, .unassigned,
+        ]
+        // Letters and a symbol that show as blank: the Hangul fillers and the empty Braille pattern.
+        let blank: Set<UInt32> = [0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800]
         var out = ""
         for scalar in text.unicodeScalars {
-            if hidden.contains(scalar.properties.generalCategory) {
+            if scalar != " ", hidden.contains(scalar.properties.generalCategory) || blank.contains(scalar.value) {
                 out += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
             } else {
                 out.unicodeScalars.append(scalar)

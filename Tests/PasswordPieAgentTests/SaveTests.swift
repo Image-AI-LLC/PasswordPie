@@ -333,7 +333,7 @@ final class SaveTests: XCTestCase {
         let prompts = approver.prompts.count
         let tooFast = await broker.handle(.save("pp://Agents/Over", value: value), from: Callers.make())
         XCTAssertEqual(tooFast.errorCode, .tooManyRequests)
-        XCTAssertEqual(tooFast.detail, "5 saves from this agent were kept waiting in the last hour and this one was not kept. Try again later, or tell the owner to answer the save window when it opens.")
+        XCTAssertEqual(tooFast.detail, "5 saves from this agent were kept waiting in the last hour and this one was not kept. Try again later.")
         XCTAssertEqual(approver.prompts.count, prompts, "refused before any window")
         let other = await broker.handle(.save("pp://Agents/Theirs", value: value), from: Callers.make(session: "agent:300:1", agent: "codex"))
         XCTAssertEqual(other.save?.outcome, .pending, "another agent still gets through")
@@ -369,6 +369,18 @@ final class SaveTests: XCTestCase {
         // The agent hears about its own limit first.
         XCTAssertEqual(AgentProposals(twenty + fourWaiting + [proposal("w4", agent: "a")]).refusal(keepingFor: "a", now: now), .agentFull)
         XCTAssertEqual(AgentProposals(twenty + answered).refusal(keepingFor: "a", now: now), .tooFast)
+        // An approved command's output: kept whatever the limits say, not counted for the hour, counted as waiting.
+        var output = proposal("c0", agent: "a")
+        output.approvedCommand = true
+        XCTAssertNil(AgentProposals(twenty + fourWaiting + [proposal("w4", agent: "a")] + answered).refusal(keeping: output, now: now))
+        XCTAssertEqual(AgentProposals(twenty + answered).refusal(keeping: proposal("n0", agent: "a"), now: now), .tooFast)
+        let outputs = (0..<5).map { index -> AgentProposal in
+            var made = proposal("c\(index)", agent: "a")
+            made.approvedCommand = true
+            return made
+        }
+        XCTAssertEqual(AgentProposals(outputs).refusal(keepingFor: "a", now: now), .agentFull, "they wait")
+        XCTAssertNil(AgentProposals(outputs.map { $0.answered(.rejected, at: now) }).refusal(keepingFor: "a", now: now), "not counted for the hour")
     }
 
     func testSavesAskedForTogetherLeaveAtMostTwentyWaiting() async throws {
@@ -712,6 +724,92 @@ final class SaveTests: XCTestCase {
         XCTAssertEqual(saves.writes, ["saveNow", "propose"])
     }
 
+    /// The owner approved the command, so its output is not lost to a limit reached after the approval: it waits beyond
+    /// them, does not count for the agent's hour, and counts as waiting for the saves after it.
+    func testTheOutputOfAnApprovedCommandWaitsWhateverTheLimitsSay() async throws {
+        let broker = broker()
+        let locked = try await approve(broker, "pp://Agents/Stripe/API key")
+        let unwritable = try await approve(broker, "pp://Agents/Shop/API key")
+        // After the approvals: five of this agent wait (five kept this hour), and twenty in all.
+        answerWith(.later)
+        for index in 0..<AgentProposals.maxPendingPerAgent {
+            let answer = await broker.handle(.save("pp://Agents/K\(index)", value: value), from: Callers.make())
+            XCTAssertEqual(answer.save?.outcome, .pending)
+        }
+        for index in 0..<(AgentProposals.maxPending - AgentProposals.maxPendingPerAgent) {
+            var other = Self.pending(index)
+            other.agent = "other\(index)"
+            saves.kept.append(other)
+        }
+        let agent = Callers.make().grantIdentity
+        XCTAssertEqual(AgentProposals(saves.kept).refusal(keepingFor: agent, now: Date()), .agentFull)
+        vault.locked = true
+        broker.vaultStateChanged()
+        vault.locked = false
+        broker.vaultStateChanged()
+        let afterLock = await broker.handle(.saveOutput("pp://Agents/Stripe/API key", ticket: locked, value: value), from: Callers.make())
+        XCTAssertEqual(afterLock.save?.outcome, .pending, afterLock.detail ?? "")
+        saves.failSaveNow = true
+        let notWritten = await broker.handle(.saveOutput("pp://Agents/Shop/API key", ticket: unwritable, value: value), from: Callers.make())
+        XCTAssertEqual(notWritten.save?.outcome, .pending, notWritten.detail ?? "")
+        let waiting = saves.kept.filter { $0.state == .pending }
+        XCTAssertEqual(waiting.count, AgentProposals.maxPending + 2)
+        XCTAssertEqual(waiting.filter { $0.approvedCommand == true }.map(\.title), ["Stripe", "Shop"])
+        XCTAssertEqual(vault.values[stripe.id]?[.custom("API key")], Data("PLANTED-old-key".utf8))
+        // They count as waiting, not for the hour.
+        let kept = AgentProposals(saves.kept)
+        XCTAssertEqual(kept.refusal(keepingFor: "nobody-yet", now: Date()), .full)
+        saves.kept.removeAll { $0.approvedCommand != true }
+        XCTAssertNil(AgentProposals(saves.kept).refusal(keepingFor: agent, now: Date()), "two waiting, none counted for the hour")
+    }
+
+    /// Approved as a new item, the place is a shared item's by the time the output comes: it is not written into that
+    /// item, but waits, described as the place is now.
+    func testOutputForANewItemWhosePlaceAnItemTookWaitsInstead() async throws {
+        let broker = broker()
+        let ticket = try await approve(broker, "pp://Agents/Shop/API key")
+        let shop = vault.add("Shop", password: "", fields: ["API key": "PLANTED-shop-key"])
+        let answer = await broker.handle(.saveOutput("pp://Agents/Shop/API key", ticket: ticket, value: value), from: Callers.make())
+        XCTAssertEqual(answer.save?.outcome, .pending, answer.detail ?? "")
+        XCTAssertEqual(saves.writes, ["propose"], "not written into the item")
+        XCTAssertEqual(vault.values[shop.id]?[.custom("API key")], Data("PLANTED-shop-key".utf8))
+        let kept = try XCTUnwrap(saves.kept.first)
+        XCTAssertEqual(kept.state, .pending)
+        XCTAssertEqual(kept.item, shop.id, "the place as it is now")
+        XCTAssertEqual(kept.change, .changed)
+        XCTAssertEqual(kept.approvedCommand, true)
+        XCTAssertEqual(activity.records.last?.outcome, .waiting)
+    }
+
+    /// Approved as a new field, the field has a value by the time the output comes: the change is another kind now.
+    func testOutputForANewFieldThatGotAValueWaitsInstead() async throws {
+        let broker = broker()
+        let ticket = try await approve(broker, "pp://Agents/Stripe/webhook")
+        XCTAssertEqual(approver.prompts.first?.rows.map(\.note), ["a new field of this item"])
+        vault.values[stripe.id]?[.custom("webhook")] = Data("PLANTED-between".utf8)
+        if let index = vault.items.firstIndex(where: { $0.id == stripe.id }) { vault.items[index].fields.append("webhook") }
+        let answer = await broker.handle(.saveOutput("pp://Agents/Stripe/webhook", ticket: ticket, value: value), from: Callers.make())
+        XCTAssertEqual(answer.save?.outcome, .pending, answer.detail ?? "")
+        XCTAssertEqual(saves.writes, ["propose"])
+        XCTAssertEqual(vault.values[stripe.id]?[.custom("webhook")], Data("PLANTED-between".utf8))
+        XCTAssertEqual(saves.kept.first?.item, stripe.id)
+        XCTAssertEqual(saves.kept.first?.change, .changed, "the place as it is now")
+    }
+
+    /// The reference names no single place any more: it waits with the place the owner approved.
+    func testOutputWhosePlaceCannotBeWorkedOutWaitsWithTheApprovedPlace() async throws {
+        let broker = broker()
+        let ticket = try await approve(broker, "pp://Agents/Stripe/API key")
+        let twin = vault.add("Stripe", password: "", fields: ["API key": "PLANTED-twin-key"])
+        let answer = await broker.handle(.saveOutput("pp://Agents/Stripe/API key", ticket: ticket, value: value), from: Callers.make())
+        XCTAssertEqual(answer.save?.outcome, .pending, answer.detail ?? "")
+        XCTAssertEqual(saves.writes, ["propose"])
+        XCTAssertEqual(saves.kept.first?.item, stripe.id)
+        XCTAssertEqual(saves.kept.first?.change, .changed)
+        XCTAssertEqual(vault.values[stripe.id]?[.custom("API key")], Data("PLANTED-old-key".utf8))
+        XCTAssertEqual(vault.values[twin.id]?[.custom("API key")], Data("PLANTED-twin-key".utf8))
+    }
+
     func testTheOutputIsNotStoppedByTheDenialLimit() async throws {
         let broker = broker()
         let ticket = try await approve(broker)
@@ -733,6 +831,37 @@ final class SaveTests: XCTestCase {
         XCTAssertEqual(grants.calls, [], "no grant consulted, offered or made")
     }
 
+    /// The owner reads the whole command in the window: one whose shown text is longer than that is refused before any
+    /// window, and gets no ticket.
+    func testACommandLongerThanTheWindowShowsWholeIsRefusedBeforeAnyWindow() async throws {
+        let limit = AgentConstants.maxSaveCommandCharacters
+        XCTAssertEqual(limit, 400)
+        let broker = broker()
+        answerWith(.allow([0]))
+        // "sh -c " and the script: the shown text, as `saveCommandText` gives it.
+        let fits = ["sh", "-c", String(repeating: "x", count: limit - 6)]
+        XCTAssertEqual(VaultBroker.saveCommandText(fits)?.count, limit)
+        let approved = await broker.handle(.saveCommand("pp://Agents/A", argv: fits, program: "/bin/sh"), from: Callers.make())
+        XCTAssertNotNil(approved.ticket, approved.detail ?? "")
+        XCTAssertEqual(approver.prompts.count, 1)
+        let long = ["sh", "-c", String(repeating: "x", count: limit - 5)]
+        XCTAssertEqual(VaultBroker.saveCommandText(long)?.count, limit + 1)
+        let refused = await broker.handle(.saveCommand("pp://Agents/B", argv: long, program: "/bin/sh"), from: Callers.make())
+        XCTAssertEqual(refused.errorCode, .usage)
+        XCTAssertEqual(refused.detail, "The command is longer than 400 characters, so the owner could not read all of it in the window. Put it in a script file and run that.")
+        XCTAssertNil(refused.ticket)
+        XCTAssertEqual(approver.prompts.count, 1, "no window")
+        XCTAssertEqual(activity.records.last?.outcome, .usage)
+        // A hidden character counts as the code the window shows for it.
+        let spelled = ["sh", "-c", String(repeating: "x", count: limit - 16) + "\u{2028}x"]
+        XCTAssertEqual(VaultBroker.saveCommandText(spelled)?.count, limit + 1)
+        let hidden = await broker.handle(.saveCommand("pp://Agents/C", argv: spelled, program: "/bin/sh"), from: Callers.make())
+        XCTAssertEqual(hidden.errorCode, .usage)
+        XCTAssertNil(hidden.ticket)
+        XCTAssertEqual(approver.prompts.count, 1, "no window")
+        XCTAssertTrue(saves.kept.isEmpty)
+    }
+
     /// The window shows the command that will run: a line break or a direction override in it is shown as a code.
     func testTheCommandIsShownWithItsHiddenCharactersSpelledOut() async throws {
         let text = try XCTUnwrap(VaultBroker.saveCommandText(["sh", "-c", "echo safe\nrm -rf ~ #\u{202E}gnp.txt", "tab\there"]))
@@ -741,6 +870,14 @@ final class SaveTests: XCTestCase {
         XCTAssertTrue(text.contains("\\u{202E}"), text)
         XCTAssertTrue(text.contains("\\u{9}"), text)
         XCTAssertEqual(VaultBroker.saveCommandText(["openssl", "rand", "-hex", "32"]), "openssl rand -hex 32")
+        // Spaces other than the plain one, private-use and unassigned characters, and characters that show as blank.
+        let blank: [UInt32] = [0xA0, 0x2003, 0x202F, 0x3000, 0xE000, 0xF8FF, 0x10FFFD, 0x0378, 0xE0080, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800]
+        for value in blank {
+            let scalar = try XCTUnwrap(Unicode.Scalar(value))
+            let shown = VaultBroker.spelledOut("a\(Character(scalar))b")
+            XCTAssertEqual(shown, "a\\u{\(String(value, radix: 16, uppercase: true))}b", "U+\(String(value, radix: 16, uppercase: true))")
+        }
+        XCTAssertEqual(VaultBroker.spelledOut("rm -rf ./build é 鍵"), "rm -rf ./build é 鍵", "the plain space and letters stay")
         answerWith(.deny)
         _ = await broker().handle(.saveCommand("pp://Agents/A", argv: ["sh", "-c", "a\u{2028}b"], program: "/bin/sh\u{202E}"), from: Callers.make())
         let prompt = try XCTUnwrap(approver.prompts.first)

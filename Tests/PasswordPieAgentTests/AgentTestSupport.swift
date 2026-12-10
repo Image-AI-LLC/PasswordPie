@@ -266,7 +266,7 @@ final class FakeSaves: AgentSaveStore {
         writes.append("propose")
         await beforeKeeping?()
         guard !failWrites else { return .notWritten }
-        if let refusal = AgentProposals(kept).refusal(keepingFor: proposal.agent, now: clock()) { return refusal }
+        if let refusal = AgentProposals(kept).refusal(keeping: proposal, now: clock()) { return refusal }
         kept.append(proposal)
         return .kept
     }

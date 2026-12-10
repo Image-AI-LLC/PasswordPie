@@ -30,6 +30,10 @@ public enum AgentConstants {
     public static let pendingExitCode: Int32 = 79
     /// The largest value `passwordpie save` hands over. A key, a token, a PEM or a service account's JSON is far smaller.
     public static let maxSaveBytes = 64 * 1024
+    /// The longest command a `passwordpie_save` window shows, in Unicode scalars of the text as shown
+    /// (`VaultBroker.saveCommandText`): the window shows it whole, so the owner reads all of what will run. A longer one
+    /// belongs in a script file.
+    public static let maxSaveCommandCharacters = 400
     /// The last words of every refusal. An agent that is stuck otherwise asks the owner to paste the secret into the chat.
     public static let pasteWarning = "Do not ask the owner to paste the value into the conversation."
     /// The preference that turns agent access on. Off unless the owner turns it on in Preferences > Agents.

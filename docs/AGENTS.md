@@ -529,7 +529,7 @@ first. Over one, the agent hears `too-many-requests` with its sentence, no windo
 | Limit | What counts | The sentence |
 |---|---|---|
 | 5 waiting per agent | Waiting proposals of this agent (its grant identity), made on any Mac | "5 saves from this agent already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
-| 5 kept waiting per agent per hour | This agent's proposals kept to wait in the last hour, whatever their state now. One the owner saved in its window does not count; a record from an older build, without `savedInWindow`, does | "5 saves from this agent were kept waiting in the last hour and this one was not kept. Try again later, or tell the owner to answer the save window when it opens." |
+| 5 kept waiting per agent per hour | This agent's proposals kept to wait in the last hour, whatever their state now. One the owner saved in its window, or the output of an approved command (`approvedCommand`), does not count; a record from an older build, without `savedInWindow`, does | "5 saves from this agent were kept waiting in the last hour and this one was not kept. Try again later." |
 | 20 waiting | Every waiting proposal in the database: every agent, every Mac | "20 saves already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
 
 **Reject All.** Preferences > Agents > Saves waiting for you shows **Reject All** when two or more wait. It asks once
@@ -569,14 +569,18 @@ neither carries anything about who is asking, which the app works out from the s
    (`program`), the reason and the command's time limit (`commandSeconds`), and no value. It waits for an unlock like
    any request. The broker checks it as a save (the reference, the field, the names, the denial block, the limits),
    takes the session's turn and shows the window for a command save: "Claude Code wants to run a command and save what
-   it prints", the command (hovering shows it in full and the program's path), the folder it runs in (the tool's
+   it prints", the command in full, wrapped (hovering shows the program's path), the folder it runs in (the tool's
    working folder, which the app reads from the kernel, not from the request), where the output will be saved (folder,
    title, field, new item or a change), **Reject** and **Run and Save**, and no Decide Later: there is no value yet.
-   Control characters and bidirectional overrides in the command are shown escaped (`\u{…}`), so the owner reads the
-   command that will run. **Run and Save** (Touch ID) answers with a `ticket`, and Activity says **command approved**,
-   with the command, the item and `save: …`. Reject is `denied` and counts toward the rate limit; no answer in 2
-   minutes is `timeout`; a hang-up or a lock is answered as for `use`. Each writes its Activity line, and the command
-   does not run. On a Mac that keeps the database unlocked the window is shown all the same. No standing permission is
+   Control and format characters (bidirectional overrides among them), line and paragraph separators, spaces other
+   than U+0020, private-use and unassigned characters, and the blank-looking U+115F, U+1160, U+3164, U+FFA0 and U+2800
+   in the command are shown escaped (`\u{…}`), so the owner reads the command that will run. A command whose shown text
+   is longer than 400 characters (`AgentConstants.maxSaveCommandCharacters`, counted in Unicode scalars) is refused
+   before any window as `usage`: "The command is longer than 400 characters, so the owner could not read all of it in
+   the window. Put it in a script file and run that." **Run and Save** (Touch ID) answers with a `ticket`, and
+   Activity says **command approved**, with the command, the item and `save: …`. Reject is `denied` and counts toward
+   the rate limit; no answer in 2 minutes is `timeout`; a hang-up or a lock is answered as for `use`. Each writes its
+   Activity line, and the command does not run. On a Mac that keeps the database unlocked the window is shown all the same. No standing permission is
    consulted, and none is made.
 2. **The command** runs as `passwordpie_run` runs one (no shell, in `cwd`, its own process group, empty standard input,
    the same environment and limits), keeping its standard output whole, up to 64 KiB, as the value.
@@ -596,9 +600,15 @@ ticket works once: the second request removes it, whatever the answer. It ends w
 another agent session or with another reference is refused (`usage`, "The approval for this command is no longer
 valid. Nothing was saved.", Activity **not understood**) and nothing is written; a wrong caller does not use up another
 caller's ticket. When the agents database locks between the two steps every ticket is voided: the value that then
-arrives is not written into the item but kept as a waiting proposal (inside the limits), and the agent hears `pending`.
-When the item cannot be written (no longer there, no longer shared, its place held by two), the value is kept waiting
-too.
+arrives is not written into the item but kept as a waiting proposal, and the agent hears `pending`. After waiting for
+an unlock, the broker works out the place of the reference again (`savePlace`, the same as the first step): when it
+is another item, another field or another kind of change than the ticket holds (a shared item now at a new item's
+place, a value now in a new field), nothing is written and the value waits, the proposal describing the place as it is
+now; when the reference names no single place any more, it waits with the place approved. When the item cannot be
+written (no longer there, no longer shared, its place held by two), the value is kept waiting too. A value kept waiting
+in any of these ways carries `approvedCommand`: it is kept whatever the three limits say, in the same write
+(`AgentProposals.refusal(keeping:now:)`), does not count toward the agent's hour, and counts as waiting for the saves
+after it.
 
 The result: `outcome` (`saved` or `pending`), `proposal`, `ref` and `change` when saved, `exitCode`, and `stderr` with
 every occurrence of the value replaced by `[concealed by PasswordPie]` (cut to 64 KiB after that). Never the standard
@@ -1055,21 +1065,26 @@ store write with one activity line each; the command save: the window showing th
 nothing stored, a ticket only after Run and Save, Reject and no answer writing activity and giving none, the second step
 saving with no second window, a ticket working once and refused from another tool process, another session, with
 another reference or after its end, `commandFailed` writing only its activity line, a lock between the steps keeping
-the save waiting, no grant consulted or made; no value in any answer, window or activity line),
+the save waiting, the output waiting beyond the limits, a place that changed between the steps (a new item's place
+taken, a new field given a value) or can no longer be worked out keeping it waiting, a command of 400 characters shown
+and one of 401 refused with no window and no ticket, every hidden kind of character spelled out, no grant consulted or
+made; no value in any answer, window or activity line),
 `CommandLineToolTests/testSave…` (the real tool: standard input only, never on a command line while it waits
 (`ps -axww`), `saved` and `pending` with exit 79, `status`, `--json`, an attached file's bytes), `MCPServerTests` for
 `passwordpie_save` (the command not run before the owner approved it, nor when rejected, unanswered, locked or over a
-limit, each saying "Nothing was run."; approved, it runs once and is saved with one window, the first request carrying
-the command and no value and the second the ticket and the value; the output stored and not returned, its standard
-error concealed, a failing command reaching the app as `commandFailed` with both activity lines, pending in
+limit or longer than 400 characters, each saying "Nothing was run."; approved, it runs once and is saved with one
+window, the first request carrying the command and no value and the second the ticket and the value; the output stored
+and not returned, its standard error concealed, a failing command reaching the app as `commandFailed` with both activity lines, pending in
 `passwordpie_status`, `validateOnly` gone, and `passwordpie_run` with no reference refused), `AgentSavesTests` in
 PasswordPieAppTests (the real session and a file on disk: a new item made and shared, a change with the old value in
 the history and in the previous passwords, an attached file, a waiting proposal that outlives a restart and is saved
 from the list with Touch ID, an item unshared meanwhile not written, two proposals for one new place, a save into
 KeePassXC's own file keeping every other item, saving in the window as one write that writes nothing when it fails, the
-limits inside the write, Reject All in one write with the values gone from the file, and the windows' words: the
-command save's title and buttons with no Decide Later, the plain save's Decide Later), and `AgentRecordsMergeTests`
-(proposals of two Macs merged, an answered one not pending again).
+limits inside the write and an approved command's output kept beyond them, Reject All in one write with the values
+gone from the file and its problem gone with the next Save, Reject or change in the list, and the windows' words: the
+command save's title and buttons with no Decide Later, its command shown whole with the window still on a 1280×800
+screen, the plain save's Decide Later), and `AgentRecordsMergeTests` (proposals of two Macs merged, an answered one
+not pending again).
 
 The agents database and the Mac nobody sits at: `AgentsDatabaseTests` in PasswordPieAppTests, with two real database
 files: a second database unlocked beside the first (a wrong password opens nothing, nothing is locked to do it, the list
