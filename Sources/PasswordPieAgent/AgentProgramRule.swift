@@ -14,6 +14,80 @@ import Foundation
 //   change time): replacing or editing it asks again.
 // - Inline code, launchers that run other code in ways read nowhere here, and commands started with variables that
 //   make programs load other code never get a standing permission: they ask every time.
+// - The values of the variables that decide which programs and settings a command finds (PATH, the proxy and
+//   certificate variables, git's, every plain line of an `.env.pp`…) are bound too, as SHA-256: the same command started
+//   with another PATH asks again. HOME must be the owner's home folder.
+
+/// What the app read of the tool's environment, from the kernel: every name, and a SHA-256 of the value of each variable
+/// a standing permission is bound to (`AgentProgramRule.bindsValue`). No value is kept.
+public struct AgentEnvironment: Equatable, Sendable {
+    /// Every name in the block, as often as it appears.
+    public var names: [String]
+    /// SHA-256 (hex) of the value of each bound variable, by name.
+    public var digests: [String: String]
+    /// The bound variables that are in the block more than once: which value a program takes is its own choice, so a
+    /// command started that way asks every time.
+    public var repeated: [String]
+
+    public init(names: [String] = [], digests: [String: String] = [:], repeated: [String] = []) {
+        self.names = names
+        self.digests = digests
+        self.repeated = repeated
+    }
+
+    /// From the entries of an environment block, in its order.
+    public init(entries: [(name: String, value: String)]) {
+        self.init()
+        for entry in entries { add(name: entry.name, value: Array(entry.value.utf8)) }
+    }
+
+    public init(_ variables: [String: String]) {
+        self.init(entries: variables.keys.sorted().map { ($0, variables[$0] ?? "") })
+    }
+
+    /// One entry of the block. The value's bytes are hashed as they are and not kept.
+    public mutating func add(name: String, value: some Sequence<UInt8>) {
+        names.append(name)
+        guard AgentProgramRule.bindsValue(name) else { return }
+        if digests[name] != nil {
+            if !repeated.contains(name) { repeated.append(name) }
+            return
+        }
+        digests[name] = Self.digest(bytes: value)
+    }
+
+    /// SHA-256 of a value, in hex: what a binding keeps of it.
+    public static func digest(_ value: String) -> String { digest(bytes: value.utf8) }
+
+    static func digest(bytes: some Sequence<UInt8>) -> String {
+        SHA256.hash(data: Data(bytes)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// An environment with nothing of note: the owner's home folder and the system's PATH. What a caller made without
+    /// one has (tests); the app always passes what it read from the kernel.
+    public static var ordinary: AgentEnvironment {
+        AgentEnvironment(["HOME": AgentProgramRule.home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"])
+    }
+}
+
+/// What a binding covers and what it does not, in words for the approval window.
+public struct AgentProgramScope: Codable, Equatable, Sendable {
+    /// What must stay the same, one after the other: "npm", "the content of package.json", "the value of PATH".
+    public var bound: [String]
+    public var notBound: String
+
+    public init(bound: [String], notBound: String) {
+        self.bound = bound
+        self.notBound = notBound
+    }
+
+    /// "A standing permission is bound to npm, the content of package.json, npm's settings files, the arguments and the
+    /// value of PATH. Not bound: the scripts package.json runs, and their files."
+    public var text: String {
+        let list = bound.count > 1 ? bound.dropLast().joined(separator: ", ") + " and " + (bound.last ?? "") : bound.first ?? ""
+        return "A standing permission is bound to \(list). Not bound: \(notBound)."
+    }
+}
 
 /// What a standing permission binds a command to. Two commands are the same program when `key` is equal.
 public struct AgentProgramBinding: Codable, Equatable, Sendable {
@@ -26,17 +100,37 @@ public struct AgentProgramBinding: Codable, Equatable, Sendable {
     public var contents: [String: String]
     /// How the owner sees it: "Scripts/release-direct.sh", "xcrun notarytool", "npm run deploy".
     public var display: String
+    /// SHA-256 of the value of each bound variable the command inherits (`AgentEnvironment.digests`), by name. Nil in a
+    /// grant made before values were bound, which then covers nothing.
+    public var environment: [String: String]?
+    /// The same for each plain line of the command's `.env.pp` files.
+    public var added: [String: String]?
+    /// What is bound and what is not, for the approval window.
+    public var scope: AgentProgramScope?
 
-    public init(program: String, targets: [String] = [], contents: [String: String] = [:], display: String) {
+    public init(
+        program: String, targets: [String] = [], contents: [String: String] = [:], display: String, environment: [String: String]? = nil,
+        added: [String: String]? = nil, scope: AgentProgramScope? = nil
+    ) {
         self.program = program
         self.targets = targets
         self.contents = contents
         self.display = display
+        self.environment = environment
+        self.added = added
+        self.scope = scope
     }
 
-    /// What has to be equal for a grant to cover a command. The display text is not part of it.
+    /// What has to be equal for a grant to cover a command: the program, what it runs, the files' contents and the
+    /// variables' values. The display text and the scope's words are not part of it. Each part is written with its
+    /// length, so no argument or name can be read as another part.
     public var key: String {
-        ([program] + targets + contents.keys.sorted().map { "\($0)#\(contents[$0] ?? "")" }).joined(separator: "\u{1F}")
+        func list(_ items: [String]) -> String { "\(items.count)[" + items.map { "\($0.utf8.count):\($0)" }.joined() + "]" }
+        func pairs(_ map: [String: String]?) -> String {
+            guard let map else { return "-" }
+            return list(map.keys.sorted().flatMap { [$0, map[$0] ?? ""] })
+        }
+        return list([program]) + list(targets) + pairs(contents) + pairs(environment) + pairs(added)
     }
 }
 
@@ -72,7 +166,27 @@ public enum AgentProgramRule {
         "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
         "DEVELOPER_DIR", "TOOLCHAINS", "SDKROOT", "MAKEFLAGS", "MFLAGS", "MAKEFILES", "GNUMAKEFLAGS",
         "PHPRC", "PHP_INI_SCAN_DIR",
+        // They name a program git, ssh or zsh runs, or settings git reads before the repository's own.
+        "PROMPT4", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS",
+        "GIT_EXEC_PATH", "GIT_ASKPASS", "SSH_ASKPASS",
     ]
+    /// Set to nothing, these turn the program they name off, and agent hosts start their commands that way
+    /// (`GIT_ASKPASS=`): only then are they not refused. The empty value is bound like any other.
+    static let harmlessWhenEmpty: Set<String> = ["GIT_ASKPASS", "SSH_ASKPASS"]
+    /// Variables whose value is bound (as SHA-256) when they are set: they decide which programs a command finds, where
+    /// it reads its settings, and which servers and certificates it trusts. With every `GIT_` variable and every name
+    /// ending in `_BASE_URL` or containing `_ENDPOINT` (`bindsValue`).
+    static let valueBoundVariables: Set<String> = [
+        "PATH", "HOME", "SHELL", "XDG_CONFIG_HOME", "TMPDIR", "VIRTUAL_ENV",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_TLS_REJECT_UNAUTHORIZED",
+        "SSH_ASKPASS",
+    ]
+    /// Shell options that change nothing about which code runs, by the name `-o` takes and by letter.
+    static let harmlessShellOptions: Set<String> = ["errexit", "nounset", "pipefail", "xtrace", "noglob", "noclobber", "verbose"]
+    static let harmlessShellLetters: Set<Character> = ["e", "u", "x", "f", "v"]
+    /// The shells whose `-o` takes an option's name. fish's takes a file and csh has none.
+    static let shellsWithNamedOptions: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "mksh", "yash"]
     /// Folders macOS protects (System Integrity Protection): a program there is not bound by its identity on disk.
     static let systemFolders = ["/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/System/"]
     /// Folders of a project that hold other people's code: a script there is bound with its arguments.
@@ -87,24 +201,54 @@ public enum AgentProgramRule {
         if codeLoadingVariables.contains(name) { return true }
         let lower = name.lowercased()
         return name.hasPrefix("DYLD_") || name.hasPrefix("LD_") || name.hasPrefix("BASH_FUNC_") || lower.hasPrefix("npm_config_")
-            || name.hasPrefix("YARN_") || name.hasPrefix("LUA_INIT")
+            || name.hasPrefix("YARN_") || name.hasPrefix("LUA_INIT") || name.hasPrefix("GIT_CONFIG_KEY_") || name.hasPrefix("GIT_CONFIG_VALUE_")
+    }
+
+    /// True for a variable whose value a standing permission is bound to. Only a name of letters, digits and `_`: no
+    /// program reads another under these names.
+    public static func bindsValue(_ name: String) -> Bool {
+        guard AgentEnvFile.isVariableName(name) else { return false }
+        if valueBoundVariables.contains(name) || name.hasPrefix("GIT_") { return true }
+        let upper = name.uppercased()
+        return upper.hasSuffix("_BASE_URL") || upper.contains("_ENDPOINT")
+    }
+
+    /// The owner's home folder as the system's user database has it, whatever HOME says.
+    public static let home: String = {
+        guard let entry = getpwuid(getuid()), let folder = entry.pointee.pw_dir else { return NSHomeDirectory() }
+        return String(cString: folder)
+    }()
+
+    /// A variable that makes programs load other code, as it is set: `GIT_ASKPASS=` names no program.
+    static func refuses(_ name: String, digest: String?) -> Bool {
+        isCodeLoading(name) && !(harmlessWhenEmpty.contains(name) && digest == AgentEnvironment.digest(""))
     }
 
     /// The binding for a `use` request, or why it asks every time.
     /// - `program`: the tool's resolved first word; `argv`: the command as typed.
     /// - `cwd`: the tool's working folder read from the kernel; `project`: its project.
-    /// - `environment`: the names of the variables in the tool's own environment, read from the kernel; nil when they
-    ///   could not be read.
-    /// - `added`: the names the tool sets in the command's environment besides the secrets (an `.env.pp`'s plain lines);
-    ///   nil when the request did not say.
+    /// - `environment`: the tool's own environment, read from the kernel; nil when it could not be read.
+    /// - `added`: what the tool sets in the command's environment besides the secrets (an `.env.pp`'s plain lines), each
+    ///   name with the SHA-256 of its value; nil when the request did not say.
+    /// - `home`: the owner's home folder.
     public static func bind(
-        program: String?, argv: [String], cwd: String, project: String, environment: [String]? = [], added: [String]? = []
+        program: String?, argv: [String], cwd: String, project: String, environment: AgentEnvironment?, added: [String: String]?,
+        home: String = AgentProgramRule.home
     ) -> AgentProgramVerdict {
-        guard let environment, let added else { return .asksEveryTime("The command's environment could not be read.") }
-        if let variable = (environment + added).first(where: isCodeLoading) {
-            return .asksEveryTime("Started with \(variable) set, which makes programs load other code.")
+        guard let environment, let added, added.keys.allSatisfy(AgentEnvFile.isVariableName) else {
+            return .asksEveryTime("The command's environment could not be read.")
         }
-        if added.contains("PATH") { return .asksEveryTime("The command's PATH is set by its .env.pp.") }
+        if let variable = environment.repeated.first {
+            return .asksEveryTime("\(variable) is set twice in the command's environment.")
+        }
+        let refused = environment.names.first { refuses($0, digest: environment.digests[$0]) } ?? added.keys.sorted().first { refuses($0, digest: added[$0]) }
+        if let refused { return .asksEveryTime("Started with \(refused) set, which makes programs load other code.") }
+        if added["PATH"] != nil { return .asksEveryTime("The command's PATH is set by its .env.pp.") }
+        // Shells, git, npm and the rest read their settings from HOME: elsewhere, a granted command runs another's.
+        if added["HOME"] != nil { return .asksEveryTime("The command's HOME is set by its .env.pp.") }
+        guard environment.digests["HOME"] == AgentEnvironment.digest(home) else {
+            return .asksEveryTime("The command's HOME is not your home folder, where programs read their settings.")
+        }
         guard let program, program.hasPrefix("/"), let first = argv.first, !first.isEmpty else {
             return .asksEveryTime("There is no command to bind it to.")
         }
@@ -116,8 +260,21 @@ public enum AgentProgramRule {
             guard (program as NSString).lastPathComponent == first else { return .asksEveryTime("The command's program could not be checked.") }
         }
         guard let resolved = realPath(program), isRegularFile(resolved) else { return .asksEveryTime("The command's program could not be read.") }
-        let context = Context(cwd: realPath(cwd) ?? cwd, project: realPath(project) ?? project)
-        return context.bind(path: resolved, typed: absolute(program, cwd: cwd), typedName: typedName, arguments: Array(argv.dropFirst()), depth: 0)
+        let context = Context(cwd: realPath(cwd) ?? cwd, project: realPath(project) ?? project, home: home)
+        let verdict = context.bind(path: resolved, typed: absolute(program, cwd: cwd), typedName: typedName, arguments: Array(argv.dropFirst()), depth: 0)
+        guard case .bound(var binding) = verdict else { return verdict }
+        binding.environment = environment.digests
+        binding.added = added
+        if let variables = variablesText(inherited: environment.digests, added: added) { binding.scope?.bound.append(variables) }
+        return .bound(binding)
+    }
+
+    /// "the value of PATH", "the values of PATH and 3 more variables": HOME is not counted, it is always the same.
+    static func variablesText(inherited: [String: String], added: [String: String]) -> String? {
+        let others = Set(inherited.keys).union(added.keys).subtracting(["PATH", "HOME"]).count
+        let more = others == 1 ? "1 more variable" : "\(others) more variables"
+        if inherited["PATH"] != nil { return others == 0 ? "the value of PATH" : "the values of PATH and \(more)" }
+        return others == 0 ? nil : "the values of \(others == 1 ? "1 variable" : "\(others) variables")"
     }
 
     /// "python3.12" → "python", "python3-intel64" → "python", "tsx" → "node", "-zsh" → "zsh".
@@ -175,6 +332,7 @@ public enum AgentProgramRule {
     private struct Context {
         var cwd: String
         var project: String
+        var home: String
 
         func inProject(_ path: String) -> Bool { path.hasPrefix(project == "/" ? "/" : project + "/") }
 
@@ -232,8 +390,17 @@ public enum AgentProgramRule {
             }
             // The project's own script may be given other arguments: its content is bound. Anything else is bound with
             // its arguments, so it covers that command and nothing else.
-            if isProjectScript(path) { return .bound(binding) }
-            return .bound(withArguments(binding, arguments))
+            if isProjectScript(path) {
+                return .bound(scoped(binding, bound: ["the content of \(shown(path))"], notBound: "its arguments and the files it runs"))
+            }
+            return .bound(scoped(withArguments(binding, arguments), bound: ["this exact command", "the program's file"], notBound: "the files it reads or runs"))
+        }
+
+        /// Says what `binding` covers and what it leaves out. The variables are added to `bound` at the end.
+        private func scoped(_ binding: AgentProgramBinding, bound: [String], notBound: String) -> AgentProgramBinding {
+            var next = binding
+            next.scope = AgentProgramScope(bound: bound, notBound: notBound)
+            return next
         }
 
         private static let inline = "Inline code asks every time."
@@ -256,6 +423,9 @@ public enum AgentProgramRule {
 
         private func shell(_ name: String, _ binding: AgentProgramBinding, _ arguments: [String]) -> AgentProgramVerdict {
             let harmlessLong: Set<String> = ["--norc", "--noprofile", "--posix", "--no-config", "--private", "--noediting"]
+            // fish's letters are its own: -N is --no-config and -P is --private; its -f and -o take a value.
+            let harmlessLetters: Set<Character> = name == "fish" ? ["N", "P"] : harmlessShellLetters
+            var options: Set<String> = []
             var index = 0
             while index < arguments.count {
                 let argument = arguments[index]
@@ -265,21 +435,44 @@ public enum AgentProgramRule {
                 if argument.hasPrefix("--") {
                     if argument == "--command" || argument.hasPrefix("--command=") || argument.hasPrefix("--init-command") { return .asksEveryTime(Self.inline) }
                     guard harmlessLong.contains(argument) else { return .asksEveryTime("\(name) \(argument) is not read by PasswordPie.") }
+                    options.insert(argument)
                     index += 1
                     continue
                 }
-                let letters = argument.dropFirst()
+                let sign = argument.prefix(1)
+                let letters = Array(argument.dropFirst())
                 if letters.contains("c") || letters.contains("C") || letters.contains("s") { return .asksEveryTime(Self.inline) }
                 if letters.contains("i") { return .asksEveryTime("An interactive shell asks every time.") }
                 // A login shell runs the owner's profile files first, which are not bound.
                 if letters.contains("l") { return .asksEveryTime("A login shell asks every time.") }
-                // `-o pipefail`: the option's name is the next word.
-                if letters.contains("o") || letters.contains("O") { index += 1 }
+                for (offset, letter) in letters.enumerated() {
+                    if letter == "o", shellsWithNamedOptions.contains(name) {
+                        // `-o pipefail`, `-eo pipefail`: the option's name is the next word, and it is read. By name a
+                        // shell can be made a login or interactive one, or one that reads its code from standard input.
+                        guard offset == letters.count - 1, index + 1 < arguments.count else {
+                            return .asksEveryTime("\(name) \(argument) is not read by PasswordPie.")
+                        }
+                        let option = arguments[index + 1]
+                        guard harmlessShellOptions.contains(option) else {
+                            return .asksEveryTime("\(name) \(sign)o \(option) is not a shell option PasswordPie reads.")
+                        }
+                        options.insert("\(sign)o \(option)")
+                        index += 1
+                        continue
+                    }
+                    // Any other letter may take the next word for itself in one shell or another, and the script would
+                    // then be a different word than the one read here.
+                    guard harmlessLetters.contains(letter) else { return .asksEveryTime("\(name) \(sign)\(letter) is not read by PasswordPie.") }
+                    options.insert("\(sign)\(letter)")
+                }
                 index += 1
             }
             guard index < arguments.count else { return .asksEveryTime(Self.inline) }
             guard let file = script(arguments[index]) else { return .asksEveryTime("The script \(arguments[index]) could not be read.") }
-            return .bound(adding(binding, target: file.path, display: "\(name) \(shown(file.path))", file: file))
+            var bound = adding(binding, target: file.path, display: "\(name) \(shown(file.path))", file: file)
+            // The options are part of the command: `sh -e a.sh` is not `sh a.sh`.
+            bound.targets.append("options:" + options.sorted().joined(separator: "\u{0}"))
+            return .bound(scoped(bound, bound: [name, "its options", "the content of \(shown(file.path))"], notBound: "the script's arguments and the files it runs"))
         }
 
         private func interpreter(_ name: String, _ binding: AgentProgramBinding, _ arguments: [String]) -> AgentProgramVerdict {
@@ -307,7 +500,8 @@ public enum AgentProgramRule {
                     guard !module.contains("."), let file = script(module + ".py") else {
                         return .asksEveryTime("python -m \(module) runs a module PasswordPie cannot bind by its content.")
                     }
-                    return .bound(adding(binding, target: "-m \(module)", display: "\(shownName) -m \(module)", file: file))
+                    let bound = adding(binding, target: "-m \(module)", display: "\(shownName) -m \(module)", file: file)
+                    return .bound(scoped(bound, bound: [shownName, "the content of \(shown(file.path))"], notBound: "its arguments and the files it imports or runs"))
                 }
                 guard (harmless[name] ?? []).contains(argument) else { return .asksEveryTime("\(name) \(argument) is not read by PasswordPie.") }
                 index += 1
@@ -316,8 +510,11 @@ public enum AgentProgramRule {
             guard let file = script(arguments[index]) else { return .asksEveryTime("The script \(arguments[index]) could not be read.") }
             var bound = adding(binding, target: file.path, display: "\(shownName) \(shown(file.path))", file: file)
             // A script from other people's code (node_modules…) is bound with its arguments, as an unknown program is.
-            if inProject(file.path), !isProjectScript(file.path) { bound = withArguments(bound, Array(arguments.dropFirst(index + 1))) }
-            return .bound(bound)
+            if inProject(file.path), !isProjectScript(file.path) {
+                bound = withArguments(bound, Array(arguments.dropFirst(index + 1)))
+                return .bound(scoped(bound, bound: [shownName, "the content of \(shown(file.path))", "its arguments"], notBound: "the files it imports or runs"))
+            }
+            return .bound(scoped(bound, bound: [shownName, "the content of \(shown(file.path))"], notBound: "its arguments and the files it imports or runs"))
         }
 
         /// The rest of the command after `env` or `uv run`, from its first word. A bare name would be looked up later on a
@@ -334,6 +531,7 @@ public enum AgentProgramRule {
             combined.targets += found.targets
             combined.contents.merge(found.contents) { $1 }
             combined.display = "\(launcher) \(found.display)"
+            combined.scope = found.scope
             return .bound(combined)
         }
 
@@ -348,6 +546,9 @@ public enum AgentProgramRule {
                 if let equals = argument.firstIndex(of: "="), equals != argument.startIndex {
                     let name = String(argument[..<equals])
                     if name == "PATH" || isCodeLoading(name) { return .asksEveryTime("env sets \(name), which changes what runs.") }
+                    if name == "HOME", argument[argument.index(after: equals)...] != home {
+                        return .asksEveryTime("env sets HOME to a folder that is not your home folder, where programs read their settings.")
+                    }
                     index += 1
                     continue
                 }
@@ -382,10 +583,12 @@ public enum AgentProgramRule {
             if shells.contains(family) || interpreters.contains(family) || unknownLaunchers.contains(family) {
                 return .asksEveryTime("xcrun \(tool) runs other code in ways PasswordPie does not read.")
             }
-            var bound = adding(binding, target: "tool:\(tool) sdk:\(sdk ?? "")", display: "xcrun \(tool)")
+            let bound = adding(binding, target: "tool:\(tool) sdk:\(sdk ?? "")", display: "xcrun \(tool)")
             // Apple's release tools take a different file each time; any other tool is bound with its arguments.
-            if !xcrunTools.contains(tool) { bound = withArguments(bound, Array(arguments.dropFirst(index + 1))) }
-            return .bound(bound)
+            if xcrunTools.contains(tool) {
+                return .bound(scoped(bound, bound: ["xcrun", "the tool's name (\(tool))"], notBound: "its arguments and the files they name"))
+            }
+            return .bound(scoped(withArguments(bound, Array(arguments.dropFirst(index + 1))), bound: ["xcrun", "the tool's name (\(tool))", "its arguments"], notBound: "the files it reads or runs"))
         }
 
         private func make(_ binding: AgentProgramBinding, _ arguments: [String]) -> AgentProgramVerdict {
@@ -441,7 +644,8 @@ public enum AgentProgramRule {
             }
             bound.targets.append("targets:" + targets.joined(separator: " "))
             bound.display = "make" + (targets.isEmpty ? "" : " " + targets.joined(separator: " "))
-            return .bound(bound)
+            let names = files.map { shown($0.path) }.joined(separator: ", ")
+            return .bound(scoped(bound, bound: ["make", "the content of \(names)", "the targets"], notBound: "the files its recipes run"))
         }
 
         /// The package manager's settings files in the working folder, the project and the home folder, bound present or
@@ -461,8 +665,14 @@ public enum AgentProgramRule {
         /// and the package manager's settings, with the arguments after the script's name. `bun run file.ts` and
         /// `bun file.ts` are a script. Other forms ask.
         private func packageScript(_ manager: String, _ binding: AgentProgramBinding, _ arguments: [String]) -> AgentProgramVerdict {
+            func bunScript(_ file: (path: String, hash: String), display: String) -> AgentProgramVerdict {
+                .bound(scoped(
+                    adding(binding, target: file.path, display: display, file: file),
+                    bound: ["bun", "the content of \(shown(file.path))"], notBound: "its arguments and the files it imports or runs"
+                ))
+            }
             if manager == "bun", let first = arguments.first, !first.hasPrefix("-"), first != "run", let file = script(first) {
-                return .bound(adding(binding, target: file.path, display: "bun \(shown(file.path))", file: file))
+                return bunScript(file, display: "bun \(shown(file.path))")
             }
             guard arguments.count >= 2, arguments[0] == "run" || (manager == "npm" && arguments[0] == "run-script") else {
                 return .asksEveryTime("Only \(manager) run <script> can be bound to a program.")
@@ -470,11 +680,14 @@ public enum AgentProgramRule {
             let name = arguments[1]
             guard !name.hasPrefix("-") else { return .asksEveryTime("\(manager) run \(name) is not read by PasswordPie.") }
             if manager == "bun", name.contains("."), let file = script(name) {
-                return .bound(adding(binding, target: file.path, display: "bun run \(shown(file.path))", file: file))
+                return bunScript(file, display: "bun run \(shown(file.path))")
             }
             guard let package = script("package.json") else { return .asksEveryTime("There is no package.json in the working folder.") }
             let bound = settings(adding(binding, target: "run \(name)", display: "\(manager) run \(name)", file: package))
-            return .bound(withArguments(bound, Array(arguments.dropFirst(2))))
+            return .bound(scoped(
+                withArguments(bound, Array(arguments.dropFirst(2))),
+                bound: [manager, "the content of package.json", "\(manager)'s settings files", "the arguments"], notBound: "the scripts package.json runs, and their files"
+            ))
         }
 
         /// `npx wrangler deploy`: bound to the package's name and the arguments, as typed.
@@ -488,7 +701,10 @@ public enum AgentProgramRule {
                 return ["-c", "--call"].contains(package) ? .asksEveryTime(Self.inline) : .asksEveryTime("\(launcher) \(package) is not read by PasswordPie.")
             }
             let bound = settings(adding(binding, target: package, display: "\(launcher) \(package)"))
-            return .bound(withArguments(bound, Array(arguments.dropFirst(index + 1))))
+            return .bound(scoped(
+                withArguments(bound, Array(arguments.dropFirst(index + 1))),
+                bound: [launcher, "the package's name", "its settings files", "the arguments"], notBound: "the package's code"
+            ))
         }
 
         private func uv(_ binding: AgentProgramBinding, _ arguments: [String], depth: Int) -> AgentProgramVerdict {
@@ -497,7 +713,10 @@ public enum AgentProgramRule {
             }
             let rest = Array(arguments.dropFirst())
             if rest[0].hasSuffix(".py"), let file = script(rest[0]) {
-                return .bound(adding(binding, target: file.path, display: "uv run \(shown(file.path))", file: file))
+                return .bound(scoped(
+                    adding(binding, target: file.path, display: "uv run \(shown(file.path))", file: file),
+                    bound: ["uv", "the content of \(shown(file.path))"], notBound: "its arguments and the files it imports or runs"
+                ))
             }
             return next(binding, launcher: "uv run", rest: rest, depth: depth)
         }

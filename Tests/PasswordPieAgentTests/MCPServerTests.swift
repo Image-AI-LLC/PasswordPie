@@ -68,12 +68,18 @@ final class MCPServerTests: XCTestCase {
     }
 
     /// Starts `passwordpie mcp` in `folder` and initializes it, saying it is `clientName`.
+    /// Variables the server itself was started with, as an agent host may have them.
+    private var inherited: [String: String] = [:]
+
     @discardableResult
     private func connect(clientName: String = "test-client") async throws -> MCPTestClient {
         // The test runner's own loader variables (DYLD_…) would keep every run from a standing permission, as they should.
         var environment = ProcessInfo.processInfo.environment.filter { !AgentProgramRule.isCodeLoading($0.key) }
         environment["PASSWORDPIE_AGENT_SOCKET"] = socketPath
         environment["TMPDIR"] = folder.appendingPathComponent("tmp").path + "/"
+        // Whatever the test runner's own HOME says: a standing permission needs the owner's home folder.
+        environment["HOME"] = AgentProgramRule.home
+        for (name, value) in inherited { environment[name] = value }
         let client = try MCPTestClient(tool: tool, environment: environment, cwd: folder)
         self.client = client
         let id = client.request("initialize", [
@@ -460,6 +466,52 @@ final class MCPServerTests: XCTestCase {
         XCTAssertTrue(wrong.isError, "envFiles is an array")
     }
 
+    /// An agent names the env files: only a file inside the project is read, with links followed. A subfolder may name
+    /// the project's own `../.env.pp`.
+    func testEnvFilesAreReadInsideTheProjectOnly() async throws {
+        try startServer(grants: NoAgentGrants())
+        allowEverything()
+        try await connect()
+        try "TOKEN=pp://Agents/Token\nWHERE=project\n".write(to: project.appendingPathComponent(".env.pp"), atomically: true, encoding: .utf8)
+        let outside = folder.resolvingSymlinksInPath().appendingPathComponent("outside.pp")
+        try "TOKEN=pp://Agents/Token\nWHERE=outside\n".write(to: outside, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: inside.appendingPathComponent("link.pp"), withDestinationURL: outside)
+        try FileManager.default.createSymbolicLink(at: inside.appendingPathComponent("up"), withDestinationURL: folder.resolvingSymlinksInPath())
+        let marker = folder.appendingPathComponent("ran")
+        func real(_ url: URL) -> String { Darwin.realpath(url.path, nil).map { String(cString: $0) } ?? url.path }
+        func run(_ file: String, in cwd: URL? = nil, files: Bool = false) async throws -> ToolResult {
+            var arguments: [String: Any] = ["command": ["sh", "-c", "echo \"$WHERE\"; touch '\(marker.path)'"], "cwd": (cwd ?? inside).path]
+            arguments[files ? "envFiles" : "envFile"] = files ? [file] : file
+            return try await call("passwordpie_run", arguments)
+        }
+        for file in ["../.env.pp", project.appendingPathComponent(".env.pp").path, "../sub/../.env.pp"] {
+            let ran = try await run(file)
+            XCTAssertFalse(ran.isError, "\(file): \(ran.text)")
+            XCTAssertEqual(ran.structured["stdout"] as? String, "project\n", file)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        try FileManager.default.removeItem(at: marker)
+        let asked = sent.count
+        for file in [outside.path, "../../outside.pp", "link.pp", "up/outside.pp", "/etc/hosts"] {
+            for asList in [false, true] {
+                let refused = try await run(file, files: asList)
+                XCTAssertTrue(refused.isError, file)
+                XCTAssertTrue(refused.text.contains("\(file) is outside the project (\(real(project))). passwordpie_run reads env files inside the project only."), refused.text)
+            }
+        }
+        XCTAssertEqual(sent.count, asked, "nothing was asked of the app")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "and nothing ran")
+        // Without a repository the project is the working folder itself.
+        let plain = folder.resolvingSymlinksInPath().appendingPathComponent("plain", isDirectory: true)
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        try "TOKEN=pp://Agents/Token\nWHERE=plain\n".write(to: plain.appendingPathComponent("x.pp"), atomically: true, encoding: .utf8)
+        let here = try await run("x.pp", in: plain)
+        XCTAssertEqual(here.structured["stdout"] as? String, "plain\n", here.text)
+        let above = try await run("../outside.pp", in: plain)
+        XCTAssertTrue(above.isError)
+        XCTAssertTrue(above.text.contains("../outside.pp is outside the project (\(real(plain)))"), above.text)
+    }
+
     /// Phase 2: read asks every time, even with a standing permission in place, and says the agent will see it.
     /// A standing permission covers a repeated `passwordpie_run`; an `envFile` that sets a variable that makes programs load
     /// other code asks again, as it does through the command-line tool.
@@ -489,6 +541,18 @@ final class MCPServerTests: XCTestCase {
         _ = try await call("passwordpie_run", withEnvFile)
         XCTAssertEqual(approver.prompts.count, 2, "BASH_ENV from the envFile asks")
         XCTAssertEqual(approver.prompts.last?.lasting, .unavailable("Started with BASH_ENV set, which makes programs load other code."))
+        // A plain line's value is part of what is granted: the server sends its hash, and a changed line asks again.
+        try "REGION=eu-planted-line\n".write(to: inside.appendingPathComponent("x.env.pp"), atomically: true, encoding: .utf8)
+        _ = try await call("passwordpie_run", withEnvFile)
+        XCTAssertEqual(approver.prompts.count, 3)
+        XCTAssertEqual(approver.prompts.last?.lasting, .offered)
+        _ = try await call("passwordpie_run", withEnvFile)
+        XCTAssertEqual(approver.prompts.count, 3, "the same line: no window")
+        XCTAssertEqual(sent.last?.added, ["REGION": AgentEnvironment.digest("eu-planted-line")])
+        XCTAssertFalse(sent.contains { String(decoding: AgentCoding.encode($0), as: UTF8.self).contains("eu-planted-line") })
+        try "REGION=us\n".write(to: inside.appendingPathComponent("x.env.pp"), atomically: true, encoding: .utf8)
+        _ = try await call("passwordpie_run", withEnvFile)
+        XCTAssertEqual(approver.prompts.count, 4, "a changed line asks")
     }
 
     func testReadAsksEveryTimeEvenWithAStandingPermission() async throws {

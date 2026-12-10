@@ -324,8 +324,8 @@ final class MCPServer: @unchecked Sendable {
             if let ref = try input.string("stdin") { try inputs.add(AgentSecretRequest(name: nil, ref: ref, delivery: .stdin)) }
             // `envFile`, then each of `envFiles`: a later file's line replaces an earlier one's of the same name.
             for path in (try input.string("envFile").map { [$0] } ?? []) + (try input.strings("envFiles")) {
-                let full = path.hasPrefix("/") ? path : (cwd as NSString).appendingPathComponent(path)
-                guard let text = try? String(contentsOfFile: full, encoding: .utf8) else { throw Refusal(.usage, detail: "Could not read \(path).") }
+                let file = try Self.envFile(path, cwd: cwd)
+                guard let text = try? String(contentsOfFile: file, encoding: .utf8) else { throw Refusal(.usage, detail: "Could not read \(path).") }
                 try inputs.add(envFile: text, path: path)
             }
         } catch let problem as RunInputs.Problem {
@@ -350,8 +350,9 @@ final class MCPServer: @unchecked Sendable {
         request.argv = command
         request.reason = reason
         request.masking = true
-        // The names the run adds from its .env.pp: a standing permission is not used when one makes programs load code.
-        request.environment = literals.map { $0.0 }
+        // What the run adds from its .env.pp, each name with a hash of its value: a standing permission is bound to them,
+        // and is not used when one makes programs load code.
+        request.setAdded(inputs.literals)
         let answer = try ask(request, in: cwd, cancellation: cancellation)
 
         for (name, value) in literals { environment[name] = value }
@@ -390,6 +391,27 @@ final class MCPServer: @unchecked Sendable {
         let all = warnings.all
         if !all.isEmpty { result["warnings"] = all }
         return result
+    }
+
+    /// The file an `envFile` names, with every link followed: a file inside the project of `cwd` (the nearest folder at
+    /// or above it holding `.git`, else `cwd` itself, as the app works the project out), so a subfolder may name
+    /// `../.env.pp`. Anything else is refused: an agent names these paths, and what a file sets reaches the command.
+    static func envFile(_ path: String, cwd: String) throws -> String {
+        /// Every link followed; nil when there is no such file.
+        func real(_ path: String) -> String? {
+            guard let resolved = Darwin.realpath(path, nil) else { return nil }
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        let full = path.hasPrefix("/") ? path : (cwd as NSString).appendingPathComponent(path)
+        guard let file = real(full) else { throw Refusal(.usage, detail: "Could not read \(path).") }
+        // Both sides with their links followed: `/tmp` is a link, and so may a folder of the project be.
+        let found = CallerInspector.project(for: real(cwd) ?? cwd)
+        let project = real(found) ?? found
+        guard file.hasPrefix(project == "/" ? "/" : project + "/") else {
+            throw Refusal(.usage, detail: "\(path) is outside the project (\(project)). passwordpie_run reads env files inside the project only.")
+        }
+        return file
     }
 
     /// `passwordpie save` as a tool: runs `command` and saves what it prints, so the value never passes through the
@@ -518,7 +540,7 @@ final class MCPServer: @unchecked Sendable {
                         "env": ["type": "object", "additionalProperties": ["type": "string"], "description": "Environment variables to set to secrets: {\"NAME\": \"pp://…\"}. " + reference],
                         "files": ["type": "object", "additionalProperties": ["type": "string"], "description": "Secrets to write to short-lived files: {\"NAME\": \"pp://…\"}; NAME holds the file's path."],
                         "stdin": ["type": "string", "description": "A reference whose value is written to the command's standard input."],
-                        "envFile": ["type": "string", "description": "A .env.pp file of NAME=pp://… lines (NAME=file:pp://… for a file), relative to cwd."],
+                        "envFile": ["type": "string", "description": "A .env.pp file of NAME=pp://… lines (NAME=file:pp://… for a file), relative to cwd. It must be inside the project (the folder holding .git, else cwd): ../.env.pp from a subfolder is fine, a path outside the project is refused."],
                         "envFiles": ["type": "array", "items": ["type": "string"], "description": "More .env.pp files, read after envFile in this order. A later file's line replaces an earlier file's line of the same name, so a file kept on this Mac only can add or change what the committed one says; env and files win over both."],
                         "reason": ["type": "string", "description": "Why, in a few words, for the owner's approval window."],
                         "timeoutSeconds": ["type": "integer", "minimum": 1, "maximum": MCPLimits.maxTimeoutSeconds, "description": "How long the command may run once approved, in seconds. Default \(MCPLimits.defaultTimeoutSeconds), at most \(MCPLimits.maxTimeoutSeconds)."],

@@ -93,14 +93,14 @@ public struct AgentCaller: Equatable, Sendable {
 
     /// The terminal app the chain passes through, if any.
     public var terminal: AgentProcess?
-    /// The variables set in the tool's environment (read from the kernel) that make programs load other code
-    /// (`BASH_ENV`, `NODE_OPTIONS`, `DYLD_INSERT_LIBRARIES`…). Names only. A command started with one gets no standing
-    /// permission: the command inherits them. Nil when the environment could not be read, which counts the same.
-    public var codeLoadingVariables: [String]?
+    /// The tool's environment, read from the kernel: every name, and a SHA-256 of the value of each variable a standing
+    /// permission is bound to (`PATH`, the proxy variables…). The command inherits it. No value is kept. Nil when it
+    /// could not be read: no standing permission is used then.
+    public var environment: AgentEnvironment?
 
     public init(
         cli: AgentProcess, chain: [AgentProcess], agent: AgentProcess?, terminal: AgentProcess? = nil, sessionKey: String, cwd: String,
-        project: String, codeLoadingVariables: [String]? = []
+        project: String, environment: AgentEnvironment? = .ordinary
     ) {
         self.cli = cli
         self.chain = chain
@@ -109,7 +109,7 @@ public struct AgentCaller: Equatable, Sendable {
         self.sessionKey = sessionKey
         self.cwd = cwd
         self.project = project
-        self.codeLoadingVariables = codeLoadingVariables
+        self.environment = environment
     }
 
     /// The agent's name; with no agent in the chain, "A command in Terminal" (or "A program").
@@ -291,6 +291,9 @@ public protocol ProcessFacts: Sendable {
     func arguments(_ pid: Int32) -> [String]
     func sessionID(_ pid: Int32) -> Int32?
     func signature(_ pid: Int32) -> (team: String?, identifier: String?, signer: String?)
+    /// The process's environment as it started: every name, and a SHA-256 of each value a standing permission is bound
+    /// to. Never a value. Nil when it could not be read.
+    func environment(_ pid: Int32) -> AgentEnvironment?
     /// The names of the variables in the process's environment as it started. Names only, never values. Nil when they
     /// could not be read; empty for a program of Apple's, whose environment the kernel keeps to itself.
     func environmentNames(_ pid: Int32) -> [String]?
@@ -300,7 +303,8 @@ public protocol ProcessFacts: Sendable {
 
 public extension ProcessFacts {
     /// Not read: no standing permission is used, and no interpreter is told by its script (fail closed).
-    func environmentNames(_ pid: Int32) -> [String]? { nil }
+    func environment(_ pid: Int32) -> AgentEnvironment? { nil }
+    func environmentNames(_ pid: Int32) -> [String]? { environment(pid)?.names }
 
     func canonicalPath(_ path: String) -> String? {
         guard let resolved = realpath(path, nil) else { return nil }
@@ -364,7 +368,7 @@ public enum CallerInspector {
         let terminal = chain.first { $0.identifier.map(AgentHosts.terminals.contains) ?? false }
         return AgentCaller(
             cli: cli, chain: chain, agent: agent ?? firstOther, terminal: terminal, sessionKey: sessionKey, cwd: cwd, project: project(for: cwd),
-            codeLoadingVariables: facts.environmentNames(pid)?.filter(AgentProgramRule.isCodeLoading)
+            environment: facts.environment(pid)
         )
     }
 
@@ -472,22 +476,22 @@ public final class LiveProcessFacts: ProcessFacts, @unchecked Sendable {
         return arguments
     }
 
-    /// The names in the process's environment (`KERN_PROCARGS2`, after the arguments), to the end of the buffer: an
-    /// empty entry does not end it, so nothing can be hidden behind one. Each value is dropped as read. Nil when the
-    /// kernel does not answer.
-    public func environmentNames(_ pid: Int32) -> [String]? {
+    /// The process's environment (`KERN_PROCARGS2`, after the arguments), to the end of the buffer: an empty entry does
+    /// not end it, so nothing can be hidden behind one. A bound variable's value is hashed as read and every value is
+    /// dropped; the buffer is wiped. Nil when the kernel does not answer.
+    public func environment(_ pid: Int32) -> AgentEnvironment? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
         var buffer = [UInt8](repeating: 0, count: size)
         guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
         defer { buffer.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) } }
-        return Self.environmentNames(procargs: buffer, size: size)
+        return Self.environment(procargs: buffer, size: size)
     }
 
-    /// The names after the executable path and the arguments in a `KERN_PROCARGS2` buffer. What follows the
-    /// environment (the loader's own `key=value` strings) is read too: the names are only compared with a list.
-    static func environmentNames(procargs buffer: [UInt8], size: Int) -> [String] {
+    /// The entries after the executable path and the arguments in a `KERN_PROCARGS2` buffer. What follows the
+    /// environment (the loader's own `key=value` strings) is read too: the names are only compared with lists.
+    static func environment(procargs buffer: [UInt8], size: Int) -> AgentEnvironment {
         let count = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
         var index = MemoryLayout<Int32>.size
         while index < size, buffer[index] != 0 { index += 1 }
@@ -498,7 +502,7 @@ public final class LiveProcessFacts: ProcessFacts, @unchecked Sendable {
             index += 1
             skipped += 1
         }
-        var names: [String] = []
+        var environment = AgentEnvironment()
         while index < size {
             if buffer[index] == 0 {
                 index += 1
@@ -506,10 +510,13 @@ public final class LiveProcessFacts: ProcessFacts, @unchecked Sendable {
             }
             let start = index
             while index < size, buffer[index] != 0, buffer[index] != UInt8(ascii: "=") { index += 1 }
-            names.append(String(decoding: buffer[start..<index], as: UTF8.self))
+            let name = String(decoding: buffer[start..<index], as: UTF8.self)
+            // The value is what follows the first `=`; an entry without one has none.
+            let valueStart = index < size && buffer[index] == UInt8(ascii: "=") ? index + 1 : index
             while index < size, buffer[index] != 0 { index += 1 }
+            environment.add(name: name, value: buffer[valueStart..<index])
         }
-        return names
+        return environment
     }
 
     public func sessionID(_ pid: Int32) -> Int32? {
