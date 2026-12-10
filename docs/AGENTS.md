@@ -813,7 +813,9 @@ open: its switch is turned on when it has no record and agents were in use (`age
 shared, a standing permission or a pending proposal). Every other open database with no record that holds sharing or a
 standing permission of its own gets an explicit off record. The flag is set once those writes have landed, or at once
 when nothing needed writing; a write that fails leaves it unset until the next unlock. After it, no preference turns a
-switch.
+switch, and any open database with no record that holds agent data of its own (something shared, a standing permission
+or a pending proposal) gets an explicit off record, in its own write after the open has been published, one attempt per
+unlock; a database with no record and nothing of agents in it is not written.
 
 **A Mac nobody sits at** keeps only the agents database in its list. Its sharing and standing permissions come with
 the file ("On more than one Mac" under "Sharing" and "Standing permissions"); a grant counts only on the Mac it was given on.
@@ -1063,7 +1065,8 @@ with it off. `AgentSwitchTests` in PasswordPieAppTests covers the switch with re
 served, `not-available`, nothing shareable, not locked) and with an unreadable record (left in the file); the hint, the
 migration flag and the agents database preference written by hand turning nothing on; the migration turning on
 today's agents database for agent access, sharing, a standing permission or a waiting save, not on a fresh install,
-once, and writing off into another database with old sharing, which then stays off; turning off removing every Mac's
+once, and writing off into another database with old sharing, which then stays off, also when that database opens
+only after the migration, while one with nothing of agents in it is not written; turning off removing every Mac's
 grants (read back from the file) and withdrawing an open window; the hint written on open and on a turn and removed
 with the database; keep-unlocked not in force; and a save refused with nothing written. `KDBXMergeTests` covers the
 record's merge, also through `VaultMerge.merge` in both orders, and `AgentDatabaseAccessTests` the record itself.

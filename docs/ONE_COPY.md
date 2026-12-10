@@ -76,7 +76,9 @@ serve agents today keep doing so:
 - Until the migration has run, the path of today's agents database counts as hinted, so a request waits for it as it
   does today.
 
-After the migration no preference can turn a switch. Before it, the preference that names the agents database decides
+After the migration no preference can turn a switch, and any open database with no record that holds agent data of its
+own (something shared, a standing permission or a waiting save) gets an explicit off record when it is open; one with
+no record and nothing of agents in it is not written. Before it, the preference that names the agents database decides
 which file gets its switch, exactly as it decides today which file serves agents.
 
 ## 2. Sharing
