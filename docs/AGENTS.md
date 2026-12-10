@@ -85,7 +85,7 @@ Rules it keeps:
 |---|---|
 | One prompt per agent session | A second request from the same session waits behind the first |
 | Three windows at most | Approval windows are open for at most three requests at once (`VaultBroker.maxWindows`), whatever their sessions and agents. A request past that waits its turn, in the order they came, as it would behind its own session's window; a login keeps its turn until the page has answered |
-| Rate limit | 3 denials in 10 minutes from one session: `too-many-requests` for 10 minutes, without a prompt, for everything that session asks. The denials are also counted for the agent program across its sessions (the grant identity below): at 3 in 10 minutes no session of that program gets a window for 10 minutes, so starting the agent again does not start the count again. Every caller the app cannot tell from other programs (no agent, one that is not signed, an interpreter running anything but a known agent's script: those offered the session length only) is counted as one program, since a new path is as easily had as a new session. What a standing permission covers still goes through in a session that is not itself blocked. The counts are kept in memory: quitting PasswordPie forgets them |
+| Rate limit | 3 denials in 10 minutes from one session: `too-many-requests` for 10 minutes, without a prompt, for everything that session asks. The denials are also counted for the agent program across its sessions: at 3 in 10 minutes no session of that program gets a window for 10 minutes, so starting the agent again does not start the count again. The count is kept under what a new copy cannot change: the signature of a program that has one of its own, and the name of a known agent that has none or runs on an interpreter, wherever it runs from. Every other caller (no agent, a program that is not signed, an interpreter running anything but a known agent's script: those offered the session length only) is counted as one program, since a new path is as easily had as a new session. What a standing permission covers still goes through in a session that is not itself blocked. The counts are kept in memory: quitting PasswordPie forgets them |
 | Timeout | The window waits 2 minutes, then answers `timeout` and closes |
 | Hang-up | When the tool's connection closes (the agent killed it), its prompt is withdrawn and its wait for an unlock ends. A request queued behind another prompt notices when its turn comes |
 | Partial approval | The owner can untick secrets in the window; unticked ones come back `declined` and the tool runs without them, saying so on standard error. The window draws the rows of one item together (`AgentApprovalRow.item`): with more than six secrets an item with several is one row that opens, with a checkbox of its own and one per secret. The answer is row by row all the same |
@@ -161,9 +161,11 @@ and name each.
   `PATH`, gets no grant: the command inherits them. An environment that could not be read, or a request that does not
   say what it adds, counts the same.
 - **Longer than the session only for an agent the app can tell from other programs** (`AgentCaller.holdsLongGrants`):
-  a known agent host, or a program with a valid signature of its own (Developer ID, App Store or Apple's). Everything
+  a known agent host (told by its signature, or by its file name when it has none: the window then says "not signed"
+  and the grant is bound to that path), or a program with a valid signature of its own (Developer ID, App Store or
+  Apple's). Everything
   else is offered "this agent session" only: no agent in the chain (a command in Terminal, or one an agent started
-  outside its own process tree; bound to the tool's POSIX session), a program that is not signed or signed ad hoc (a
+  outside its own process tree; bound to the tool's POSIX session), a program that is not a known agent and is not signed or is signed ad hoc (a
   tool of your own, anything Homebrew built), and an interpreter that does not run a known agent's script, whoever
   signed the interpreter. A longer grant bound to "no agent" would cover whatever else ends up with no agent, and one
   bound to a path or to `node` would cover whatever else runs from there. The same test is made when a grant is used: a

@@ -146,6 +146,12 @@ final class VaultBrokerTests: XCTestCase {
         }
         let fresh = await broker.handle(.use([env("pp://Agents/Token")]), from: Callers.make(session: "agent:400:1"))
         XCTAssertEqual(fresh.errorCode, .tooManyRequests, "a new session of the same program")
+        // A known agent with no signature of its own is counted by its name: another path is not another count.
+        var moved = Callers.make(session: "agent:450:1")
+        moved.agent = AgentProcess(pid: 100, startTime: 1, path: "/tmp/elsewhere/claude", name: "Claude Code")
+        XCTAssertNotEqual(moved.grantIdentity, Callers.make().grantIdentity)
+        let elsewhere = await broker.handle(.use([env("pp://Agents/Token")]), from: moved)
+        XCTAssertEqual(elsewhere.errorCode, .tooManyRequests, "the same agent name from another path")
         XCTAssertEqual(approver.prompts.count, 3)
         XCTAssertEqual(activity.records.last?.outcome, .tooManyRequests)
 

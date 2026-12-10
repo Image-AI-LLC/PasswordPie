@@ -198,10 +198,11 @@ public struct AgentWaiting: Equatable, Sendable {
 }
 
 /// After 3 denials in 10 minutes, one agent session gets `too-many-requests` without a prompt for 10 minutes. The same
-/// count is kept for the agent program across its sessions (`AgentCaller.grantIdentity`): a new session of a blocked
-/// program gets no window either. A session is a process the agent can start again; what it is cannot be changed that
-/// way. Every caller the app cannot tell from other programs (no agent, one that is not signed, an interpreter running
-/// anything but a known agent's script) is counted as one program: a path or a script is as easily had as a session.
+/// count is kept for the agent program across its sessions: a new session of a blocked program gets no window either.
+/// A session is a process the agent can start again, and so is a path: the count is kept under what a new copy cannot
+/// change. That is the signature of a program that has one of its own, and the name of a known agent that has none
+/// or runs on an interpreter, wherever it runs from. Every other caller (no agent, a program that is not signed, an
+/// interpreter running anything but a known agent's script) is counted as one program.
 public struct DenialLimiter: Sendable {
     public static let denials = 3
     public static let window: TimeInterval = 600
@@ -219,7 +220,9 @@ public struct DenialLimiter: Sendable {
 
     /// The key the agent program's denials are counted under. A session key starts with "agent:" or "session:".
     static func programKey(_ caller: AgentCaller) -> String {
-        caller.holdsLongGrants ? "program:\(caller.grantIdentity)" : "program, not told apart"
+        guard let agent = caller.agent, agent.holdsLongGrants else { return "program, not told apart" }
+        if agent.isSigned, agent.interpreter == nil { return "program:\(agent.identity)" }
+        return "program named:\(agent.name)"
     }
 
     /// No window for this caller: its session is blocked, or its agent program is.
