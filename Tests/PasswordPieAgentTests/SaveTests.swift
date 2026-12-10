@@ -892,6 +892,10 @@ final class SaveTests: XCTestCase {
             XCTAssertEqual(shown, "a\\u{\(String(value, radix: 16, uppercase: true))}b", "U+\(String(value, radix: 16, uppercase: true))")
         }
         XCTAssertEqual(VaultBroker.spelledOut("rm -rf ./build é 鍵"), "rm -rf ./build é 鍵", "the plain space and letters stay")
+        // A typed "\u{…}" cannot pass for a spelled-out character: its backslash is spelled out. Other backslashes stay.
+        XCTAssertEqual(VaultBroker.spelledOut("echo \\u{202E}"), "echo \\u{5C}u{202E}")
+        XCTAssertNotEqual(VaultBroker.spelledOut("\\u{202E}"), VaultBroker.spelledOut("\u{202E}"))
+        XCTAssertEqual(VaultBroker.spelledOut("printf 'a\\tb\\n' C:\\dir \\u \\"), "printf 'a\\tb\\n' C:\\dir \\u \\")
         answerWith(.deny)
         _ = await broker().handle(.saveCommand("pp://Agents/A", argv: ["sh", "-c", "a\u{2028}b"], program: "/bin/sh\u{202E}"), from: Callers.make())
         let prompt = try XCTUnwrap(approver.prompts.first)
@@ -941,6 +945,31 @@ final class SaveTests: XCTestCase {
         XCTAssertEqual(byPath.save?.outcome, nowhere.save?.outcome)
         XCTAssertEqual(saves.kept.map(\.change), [.newItem, .newItem])
         XCTAssertNil(saves.kept.first?.item, "never the unshared item")
+    }
+
+    /// The owner decides on the names a save shows: one holding a character that does not show as itself is refused, the
+    /// same characters a command is shown with spelled out.
+    func testANameWithACharacterThatDoesNotShowAsItselfIsRefused() async throws {
+        let broker = broker()
+        // A window that opened would not be answered: it closes at once.
+        broker.approvalSeconds = 0.1
+        for hidden in ["\u{200B}", "\u{200E}", "\u{2060}", "\u{A0}", "\u{3164}", "\u{E000}", "\u{202E}"] {
+            for ref in ["pp://Agents/Pay\(hidden)pal/token", "pp://Age\(hidden)nts/Paypal/token", "pp://Agents/Paypal/to\(hidden)ken"] {
+                let answer = await broker.handle(.save(ref, value: value), from: Callers.make())
+                XCTAssertEqual(answer.errorCode, .usage, ref.debugDescription)
+                XCTAssertEqual(answer.detail, "A name in the reference holds a character that does not show as itself.", ref.debugDescription)
+            }
+        }
+        XCTAssertTrue(approver.prompts.isEmpty)
+        XCTAssertTrue(saves.kept.isEmpty)
+        for hidden in ["\u{200B}", "\u{A0}", "\u{E000}", "\u{2800}"] {
+            XCTAssertFalse(VaultBroker.showsAsItself(hidden.unicodeScalars.first!), hidden.debugDescription)
+            XCTAssertEqual(VaultBroker.spelledOut("a\(hidden)b"), "a\\u{\(String(hidden.unicodeScalars.first!.value, radix: 16, uppercase: true))}b")
+        }
+        XCTAssertTrue(VaultBroker.showsAsItself(" "))
+        answerWith(.later)
+        let plain = await broker.handle(.save("pp://Agents/Café 鍵 paypal/API key", value: value), from: Callers.make())
+        XCTAssertEqual(plain.save?.outcome, .pending, plain.detail ?? "")
     }
 
     func testFieldsASaveCannotWrite() async throws {

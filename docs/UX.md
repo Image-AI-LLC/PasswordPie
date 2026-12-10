@@ -2878,6 +2878,7 @@ approve the command before it runs:
         PasswordPie runs this command as you, in the folder named below, and saves what it prints. The command is not
         held to the limits your agent runs under. The value is not shown.
         Command   openssl rand -hex 16
+        Program   /usr/bin/openssl
         Folder    ~/projects/shop/api
         Project   ~/projects/shop
         Agent     Claude Code, signed by Anthropic PBC, started in Terminal   (pid 4182)
@@ -2887,10 +2888,13 @@ approve the command before it runs:
 
         [ Reject ]                              [ Run and Save ]
 
+- **Program** is the file that runs, as PasswordPie found it: `gh` on the agent's PATH can be another file than the
+  one you know. Hovering the command shows it too.
 - **Folder** is where the command runs: the folder the agent named, which may be one inside the project.
-- The command is shown in full, wrapped over as many lines as it needs; hovering it shows the program it runs
-  (`/usr/bin/openssl`). A character that does not print, a space other than the plain one, a character that shows as
-  blank, or one that turns text around, is shown as `\u{…}`, so you read the command that will run.
+- The command is shown in full, wrapped over as many lines as it needs. A character that does not print, a space
+  other than the plain one, a character that shows as blank, or one that turns text around, is shown as `\u{…}`, so
+  you read the command that will run; a `\u{` typed in the command shows its backslash as `\u{5C}`, so it never
+  reads the same as a real hidden character.
 - A command longer than 400 characters, as shown, is refused before any window opens, and does not run: the agent is
   told to put it in a script file and run that.
 - **Run and Save** asks for Touch ID. The command runs, and what it prints is saved where the window says, with no

@@ -66,11 +66,12 @@ extension VaultBroker {
         }
         let (field, folder, title, change) = (place.field, place.folder, place.title, place.change)
         if let problem = Self.unsavable(field) { return refuse(.usage, .usage, detail: problem, ref: ref, items: [ref]) }
-        // The owner decides on these names alone, so an agent-made name cannot hold a line break or a direction override
-        // that makes the window say something else.
+        // The owner decides on these names alone, so an agent-made name cannot hold a character that does not show as
+        // itself (a line break, a direction override, a zero-width or no-break space) to make the window say something
+        // else.
         let named = (place.item == nil ? folder + [title] : []) + field.referenceSuffix
         if named.contains(where: Self.hasMisleadingCharacter) {
-            return refuse(.usage, .usage, detail: "A name in the reference holds a control or direction-changing character.", ref: ref, items: [ref])
+            return refuse(.usage, .usage, detail: "A name in the reference holds a character that does not show as itself.", ref: ref, items: [ref])
         }
         if !command, !field.isAttachment, String(data: bytes, encoding: .utf8) == nil {
             return refuse(.usage, .usage, detail: "The value is not text. Save a file as an attachment: …/attachment/<name>.", ref: ref, items: [ref])
@@ -332,20 +333,32 @@ extension VaultBroker {
     }
 
     nonisolated static func spelledOut(_ text: String) -> String {
-        let hidden: Set<Unicode.GeneralCategory> = [
-            .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator, .privateUse, .unassigned,
-        ]
-        // Letters and a symbol that show as blank: the Hangul fillers and the empty Braille pattern.
-        let blank: Set<UInt32> = [0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800]
         var out = ""
-        for scalar in text.unicodeScalars {
-            if scalar != " ", hidden.contains(scalar.properties.generalCategory) || blank.contains(scalar.value) {
+        let scalars = Array(text.unicodeScalars)
+        for (index, scalar) in scalars.enumerated() {
+            // A backslash that begins a typed "\u{" is spelled out too, so it never reads as a character spelled out.
+            let typedCode = scalar == "\\" && scalars.dropFirst(index + 1).prefix(2).elementsEqual(["u", "{"])
+            if typedCode || !showsAsItself(scalar) {
                 out += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
             } else {
                 out.unicodeScalars.append(scalar)
             }
         }
         return out
+    }
+
+    /// Whether `scalar` shows as itself, so that what the owner reads is what it is. Not: control and format characters
+    /// (a line break, a direction override or mark, a zero-width space or joiner), line and paragraph separators, spaces
+    /// other than the plain one, private-use and unassigned characters, and the letters and symbol that show as blank
+    /// (the Hangul fillers, the empty Braille pattern). A command is shown with these spelled out; a name the owner
+    /// reads in a save's window may not hold them.
+    nonisolated static func showsAsItself(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar == " " { return true }
+        let hidden: Set<Unicode.GeneralCategory> = [
+            .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator, .privateUse, .unassigned,
+        ]
+        let blank: Set<UInt32> = [0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800]
+        return !hidden.contains(scalar.properties.generalCategory) && !blank.contains(scalar.value)
     }
 
     // MARK: Reject All
@@ -448,14 +461,9 @@ extension VaultBroker {
         }
     }
 
-    /// A control character, a line or paragraph separator, or a bidirectional override: none belongs in a name the owner reads.
+    /// A character that does not show as itself (`showsAsItself`): none belongs in a name the owner reads.
     nonisolated static func hasMisleadingCharacter(_ name: String) -> Bool {
-        name.unicodeScalars.contains { scalar in
-            switch scalar.properties.generalCategory {
-            case .control, .lineSeparator, .paragraphSeparator: return true
-            default: return (0x202A...0x202E).contains(scalar.value) || (0x2066...0x2069).contains(scalar.value)
-            }
-        }
+        name.unicodeScalars.contains { !showsAsItself($0) }
     }
 
     /// Why a save cannot write `field`, or nil. Never the title (a save does not rename), a two-step secret, or

@@ -500,7 +500,10 @@ new item is made at the reading where the last part is the field when the refere
 and the last is `password`, `username`, `url` or `notes`; else the last part is the title and the value its password.
 `otp`, `title` and any custom name that is a standard field's (`Password`, `UserName`…), a two-step secret's
 (`TOTP Seed`, `TimeOtp-…`) or PasswordPie's own (`PasswordPie.…`) are `usage`: a save never renames an item or sets
-its code.
+its code. The names the owner decides on (a new item's folders and title, the field's name) may not hold a character
+that does not show as itself (`VaultBroker.showsAsItself`, the characters a command save's command is shown with
+spelled out: a zero-width space, a direction mark, a word joiner, a no-break space…): `usage`, "A name in the
+reference holds a character that does not show as itself."
 
 **Applying it** (the app's `AgentSaveApply`, when the owner saves: in the window, `AgentSaveStore.saveNow`, which writes
 nothing at all when it fails; from the list, `save`):
@@ -569,12 +572,16 @@ neither carries anything about who is asking, which the app works out from the s
    (`program`), the reason and the command's time limit (`commandSeconds`), and no value. It waits for an unlock like
    any request. The broker checks it as a save (the reference, the field, the names, the denial block, the limits),
    takes the session's turn and shows the window for a command save: "Claude Code wants to run a command and save what
-   it prints", the command in full, wrapped (hovering shows the program's path), the folder it runs in (the tool's
-   working folder, which the app reads from the kernel, not from the request), where the output will be saved (folder,
-   title, field, new item or a change), **Reject** and **Run and Save**, and no Decide Later: there is no value yet.
-   Control and format characters (bidirectional overrides among them), line and paragraph separators, spaces other
-   than U+0020, private-use and unassigned characters, and the blank-looking U+115F, U+1160, U+3164, U+FFA0 and U+2800
-   in the command are shown escaped (`\u{…}`), so the owner reads the command that will run. A command whose shown text
+   it prints", the command in full, wrapped, the program's resolved path in a **Program** row of its own (the file
+   that runs: `gh` on the agent's PATH may be another file; hovering the command shows it too), the folder it runs in
+   (the tool's working folder, which the app reads from the kernel, not from the request), where the output will be
+   saved (folder, title, field, new item or a change), **Reject** and **Run and Save**, and no Decide Later: there is
+   no value yet. Every character that does not show as itself (`VaultBroker.showsAsItself`: control and format
+   characters, bidirectional overrides and marks and zero-width characters among them, line and paragraph separators,
+   spaces other than U+0020, private-use and unassigned characters, and the blank-looking U+115F, U+1160, U+3164,
+   U+FFA0 and U+2800) is shown in the command, the program and the folder escaped (`\u{…}`), and so is a backslash
+   that begins a typed `\u{` (`\u{5C}`), so a typed code never reads as a hidden character: the owner reads the
+   command that will run. A command whose shown text
    is longer than 400 characters (`AgentConstants.maxSaveCommandCharacters`, counted in Unicode scalars) is refused
    before any window as `usage`: "The command is longer than 400 characters, so the owner could not read all of it in
    the window. Put it in a script file and run that." **Run and Save** (Touch ID) answers with a `ticket`, and
@@ -914,7 +921,7 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | An agent learns a value through `save` | A save's answer never says whether the value was the same; only shared items are found, and an unshared one answers as one that does not exist | none known |
 | An agent uses `save` to delete, move or rename | It writes one field or attached file; the title, the two-step fields and PasswordPie's own fields cannot be named; no message deletes or moves | Overwriting a field's value, which the history keeps |
 | A save's value leaks | It travels only from the tool to the app; it is in no answer, log, activity line or window; until the owner answers it is only in the app's memory, and while waiting it is inside the encrypted database; saving or rejecting drops it from the proposal | The command that printed it (its own logs, a shell history if typed) |
-| An agent makes `passwordpie_save` run any command | Nothing runs until the owner approved it with Touch ID (Run and Save) in a window that shows the command, the program's path and where the output will be saved; rejected or unanswered, it does not run; no standing permission covers it and the window offers none; every step writes an Activity line | The approved command runs as the user, outside whatever sandbox the agent host applies to the agent, so the owner's reading of the command is the control; its standard error, with the value concealed, goes back to the agent |
+| An agent makes `passwordpie_save` run any command | Nothing runs until the owner approved it with Touch ID (Run and Save) in a window that shows the whole command (at most 400 characters), the program's path, the folder it runs in and where the output will be saved; rejected or unanswered, it does not run; no standing permission covers it and the window offers none; every step writes an Activity line | The approved command runs as the user, outside whatever sandbox the agent host applies to the agent, so the owner's reading of the command is the control; the window shows the command, not what a script or program it names does, and a script's content is not bound between the approval and the run; its standard error, with the value concealed, goes back to the agent |
 | Saves fill the owner's screen or the list | Nothing is kept until the owner answers, except Decide Later, a window nobody answers in 2 minutes, or a Mac that keeps the database unlocked; at most 5 waiting per agent, 5 kept waiting per agent per hour and 20 in all, refused before any window; one window per agent session; Reject All in one write | An agent can still make the owner see windows up to these limits. A save rejected, or whose tool hung up, is gone with its value: the agent must make the key again |
 
 What cannot be prevented: a command that receives a secret can do anything with it; code running as the same user can,
@@ -1067,8 +1074,8 @@ saving with no second window, a ticket working once and refused from another too
 another reference or after its end, `commandFailed` writing only its activity line, a lock between the steps keeping
 the save waiting, the output waiting beyond the limits, a place that changed between the steps (a new item's place
 taken, a new field given a value) or can no longer be worked out keeping it waiting, a command of 400 characters shown
-and one of 401 refused with no window and no ticket, every hidden kind of character spelled out, no grant consulted or
-made; no value in any answer, window or activity line),
+and one of 401 refused with no window and no ticket, every hidden kind of character spelled out and a typed `\u{`
+with it, a name holding one refused, no grant consulted or made; no value in any answer, window or activity line),
 `CommandLineToolTests/testSave…` (the real tool: standard input only, never on a command line while it waits
 (`ps -axww`), `saved` and `pending` with exit 79, `status`, `--json`, an attached file's bytes), `MCPServerTests` for
 `passwordpie_save` (the command not run before the owner approved it, nor when rejected, unanswered, locked or over a
@@ -1082,9 +1089,9 @@ from the list with Touch ID, an item unshared meanwhile not written, two proposa
 KeePassXC's own file keeping every other item, saving in the window as one write that writes nothing when it fails, the
 limits inside the write and an approved command's output kept beyond them, Reject All in one write with the values
 gone from the file and its problem gone with the next Save, Reject or change in the list, and the windows' words: the
-command save's title and buttons with no Decide Later, its command shown whole with the window still on a 1280×800
-screen, the plain save's Decide Later), and `AgentRecordsMergeTests` (proposals of two Macs merged, an answered one
-not pending again).
+command save's title and buttons with no Decide Later, its Program row, its command shown whole with the window still
+on a 1280×800 screen, the plain save's Decide Later), and `AgentRecordsMergeTests` (proposals of two Macs merged, an
+answered one not pending again).
 
 The agents database and the Mac nobody sits at: `AgentsDatabaseTests` in PasswordPieAppTests, with two real database
 files: a second database unlocked beside the first (a wrong password opens nothing, nothing is locked to do it, the list

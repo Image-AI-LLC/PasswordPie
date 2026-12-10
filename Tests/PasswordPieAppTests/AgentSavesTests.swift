@@ -561,6 +561,13 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertEqual(model.allowTitle, "Run and Save")
         XCTAssertEqual(model.denyTitle, "Reject")
         XCTAssertFalse(model.offersLater, "no Decide Later: there is no value yet")
+        // The file that runs is a row of its own: `gh` on the agent's PATH may be another file.
+        XCTAssertEqual(model.programRow, "/usr/bin/openssl")
+        XCTAssertNil(AgentApprovalModel(prompt: savePrompt(command: "openssl rand -hex 32"), confirmation: reasons) { _ in }.programRow)
+        XCTAssertNil(AgentApprovalModel(prompt: savePrompt(), confirmation: reasons) { _ in }.programRow)
+        var run = savePrompt(command: "make deploy", program: "/usr/bin/make")
+        run.kind = .use
+        XCTAssertNil(AgentApprovalModel(prompt: run, confirmation: reasons) { _ in }.programRow, "only a command save")
         XCTAssertFalse(model.offersLasting)
         XCTAssertEqual(model.note, "PasswordPie runs this command as you, in the folder named below, and saves what it prints. The command is not held to the limits your agent runs under. The value is not shown.")
         model.later()
@@ -581,8 +588,10 @@ final class AgentSavesTests: XCTestCase {
         var run = savePrompt(command: longest, program: "/bin/sh")
         run.kind = .use
         XCTAssertEqual(AgentApprovalModel(prompt: run, confirmation: Confirmation(true)) { _ in }.commandLineLimit, 1)
-        func height(_ command: String) -> CGFloat {
-            var prompt = savePrompt(command: command, program: "/bin/sh")
+        // The Program row at its longest: a path that takes all of its lines.
+        let program = "/opt/" + String(repeating: "a-rather-long-folder-name/", count: 12) + "sh"
+        func height(_ command: String, program: String = program) -> CGFloat {
+            var prompt = savePrompt(command: command, program: program)
             prompt.folder = "/tmp/shop"
             prompt.via = "through MCP; the client says it is “test-client 9.9”"
             prompt.reason = String(repeating: "A long reason. ", count: 30)
@@ -590,6 +599,7 @@ final class AgentSavesTests: XCTestCase {
             return NSHostingView(rootView: AgentApprovalView(model: model)).fittingSize.height
         }
         let short = height("openssl rand -hex 32")
+        XCTAssertGreaterThan(short, height("openssl rand -hex 32", program: "/bin/sh") + 20, "the Program row is drawn, its path wrapped")
         let whole = height(longest)
         // At 12 points, monospaced, the 394 x of the longest wrap to several lines.
         XCTAssertGreaterThan(whole, short + 60, "the command wraps instead of being cut")

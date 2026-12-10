@@ -193,6 +193,10 @@ final class AgentApprovalModel: ObservableObject {
     /// Other windows show one line, cut in the middle, with the whole command on hover.
     var commandLineLimit: Int? { isCommandSave ? nil : 1 }
 
+    /// The program a command save runs, as the app resolved it, for a row of its own under the command: the owner
+    /// approves running that file. Nil for every other window, which shows it on hovering the command only.
+    var programRow: String? { isCommandSave ? prompt.program : nil }
+
     var answered: Bool { finish == nil }
 
     /// "Claude Code wants to use 2 secrets" / "… wants to see 1 secret".
@@ -536,6 +540,7 @@ struct AgentApprovalView: View {
                 if let command = model.prompt.command {
                     detail("Command", command, full: [command, model.prompt.program].compactMap { $0 }.joined(separator: "\n"))
                 }
+                if let program = model.programRow { detail("Program", abbreviated(program), full: program) }
                 if let folder = model.prompt.folder { detail("Folder", abbreviated(folder), full: folder) }
                 if !model.isLogin { detail("Project", abbreviated(model.prompt.project), full: model.prompt.project) }
                 detail("Agent", model.agentLine, full: model.agentLine)
