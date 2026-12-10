@@ -118,7 +118,7 @@ public struct AgentLoginAnswer: Codable, Equatable, Sendable {
     static let noExtensionStart = "PasswordPie's extension is not connected"
 
     /// The `detail` of a `filled` whose form was not sent because no button on it says sign in.
-    public static let noSignInButton = "None of its buttons says Sign in, Log in, Next or Continue, so PasswordPie pressed none."
+    public static let noSignInButton = "It has no Sign in, Log in, Next or Continue button that PasswordPie could press, so PasswordPie pressed none."
 
     /// The tool's one line. Success goes to standard output; anything else to standard error, saying what to do, and
     /// ending, as every refusal does, with `AgentConstants.pasteWarning`.

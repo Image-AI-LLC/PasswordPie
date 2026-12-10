@@ -682,6 +682,19 @@ describe('agent login: the page', () => {
     }
   });
 
+  it('a form that goes away during the wait reports filled with no reason, and the new form is not pressed', async () => {
+    document.body.innerHTML = `<form id="old"><input id="user" autocomplete="username"><input id="pass" type="password">
+      <button id="go" disabled>Sign in</button></form>`;
+    const sent = submits();
+    expect(makeFiller().handle(agentFill)).toEqual({ username: true, password: true, sending: true });
+    await vi.advanceTimersByTimeAsync(150);
+    document.body.innerHTML = `<form><input autocomplete="username"><input type="password"><button id="new">Sign in</button></form>`;
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(late).toEqual([false]);
+    expect(lateUnsent).toEqual([undefined]);
+    expect(sent).toEqual([]);
+  });
+
   it('a password field that appears later waits for its disabled sign-in button too, and tells the background once', async () => {
     document.body.innerHTML = `<form><input id="user" autocomplete="username"><button id="go" disabled>Sign in</button></form>`;
     const sent = submits();

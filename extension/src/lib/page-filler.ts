@@ -190,7 +190,7 @@ class Session {
           return;
         }
       }
-      if (!this.submitted) this.unsent = 'no-sign-in-button';
+      if (!this.submitted && password.isConnected) this.unsent = 'no-sign-in-button';
       this.buttonWaitUntil = undefined;
       this.env.notifyPasswordFilled(this.submitted, this.unsent);
     };

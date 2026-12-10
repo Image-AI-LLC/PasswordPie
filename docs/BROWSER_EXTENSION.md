@@ -487,7 +487,7 @@ of them. Nothing else is pressed: no Submit, Go or any other button, no `request
 Return. Many sites enable their button only once their script has seen the input: when the sign-in button shows but is
 disabled, the page looks again every 100 ms for up to a second (within the fill's time) and presses it once it is
 enabled. Its answer to the fill then says `sending`, and the background waits for the `filled` message that follows
-(a fill that ends meanwhile says `filled`, not `no-fields`). When there is no such button, or it stays disabled, the
+(a fill that ends meanwhile says `filled`, not `no-fields`; a form that goes away during the wait reports `filled` with no detail). When there is no such button, or it stays disabled, the
 password stays in, nothing is sent, and the result is `filled` with `no-sign-in-button`, so the agent hears why. A page sends at most once per login (`loginId`), however many times its
 fill reaches it; a retry is another login. On a page that shows only the username (a two-step sign-in),
 it presses that step's own Next, Continue, Sign in or Log in button (in its form, naming it with `form=`, or next to the

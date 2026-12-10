@@ -876,7 +876,7 @@ The browser side (`BrowserBridge+AgentLogin.swift`) ends the wait:
 | What happens | Answer |
 |---|---|
 | The extension reports `submitted` or `filled` | that outcome |
-| It reports `filled` with `no-sign-in-button` (asked to send, and no button on the form says Sign in, Log in, Next or Continue) | `filled`, with the detail "None of its buttons says Sign in, Log in, Next or Continue, so PasswordPie pressed none." |
+| It reports `filled` with `no-sign-in-button` (asked to send, and no button on the form says Sign in, Log in, Next or Continue, or that button stayed disabled) | `filled`, with the detail "It has no Sign in, Log in, Next or Continue button that PasswordPie could press, so PasswordPie pressed none." |
 | A standing fill: the extension reports `declined` (`password-only` or `other-username`, with the path), or the connection's tab report lacks `checksForms` | the password was not filled (on a two-step sign-in the username may have gone into the step before); the owner is asked (step 7). A `declined` about a fill the owner allowed counts as `no-fields` |
 | It reports `no-fields` (no password field within the fill's 30 seconds) | `no-fields` |
 | The fill's connection reports a tab of another site, or not a website | `no-matching-tab`, and the fill is dropped at once: it is never left for a tab switch |
