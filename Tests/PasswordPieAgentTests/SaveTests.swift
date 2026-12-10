@@ -208,7 +208,7 @@ final class SaveTests: XCTestCase {
         ask.secrets = [AgentSecretRequest(name: nil, ref: "pp://Agents/Shop/otp", delivery: .save)]
         let refused = await broker().handle(ask, from: Callers.make())
         XCTAssertEqual(refused.errorCode, .usage, "a field a save cannot set is refused before a command runs")
-        for index in 0..<AgentProposals.maxPending { _ = saves.kept.append(Self.pending(index)) }
+        for index in 0..<AgentProposals.maxPending { saves.kept.append(Self.pending(index)) }
         ask.secrets = [AgentSecretRequest(name: nil, ref: "pp://Agents/Over", delivery: .save)]
         let full = await broker().handle(ask, from: Callers.make())
         XCTAssertEqual(full.errorCode, .tooManyRequests)

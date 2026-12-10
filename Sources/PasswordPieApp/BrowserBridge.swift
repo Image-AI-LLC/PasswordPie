@@ -274,7 +274,7 @@ final class BrowserBridge: ObservableObject {
     nonisolated static let chromeBundleID = "com.google.Chrome"
     nonisolated static let safariBundleID = "com.apple.Safari"
     /// Where "Add Chrome Extension…" leads: the extension's Chrome Web Store listing.
-    static let chromeInstallURL = URL(string: "https://chromewebstore.google.com/detail/\(BridgeConstants.chromeExtensionID)")!
+    nonisolated static let chromeInstallURL = URL(string: "https://chromewebstore.google.com/detail/\(BridgeConstants.chromeExtensionID)")!
 
     #if PP_DIRECT
     nonisolated static let chromeSupported = true
