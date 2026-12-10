@@ -644,21 +644,23 @@ final class VaultMoveTests: XCTestCase {
     // MARK: The moved item's attachments leave the source
 
     private let shared = Data("shared".utf8), historyOnly = Data("history only".utf8), binned = Data("binned".utf8)
-    private let stray = Data("stray, named by nothing".utf8), current = Data("current".utf8)
+    private let stray = Data("stray, named by nothing".utf8), current = Data("current".utf8), olderBytes = Data("older".utf8)
 
-    /// Binaries: 0 the item's own, 1 shared by the item and two others, 2 the item's earlier version's, 3 another item's
-    /// earlier version's, 4 an item in the Recycle Bin's, 5 named by nothing before the move, 6 another item's current.
+    /// Binaries: 0 the item's own, 1 shared by the item and two others, 2 shared by the item's earlier version and an
+    /// item in the Recycle Bin, 3 another item's earlier version's, 4 the binned item's own, 5 named by nothing before
+    /// the move, 6 another item's current, 7 the item's earlier version's own.
     private func attachmentsCopy() -> MergeCopy {
         var copy = MergeCopy(
             items: [
-                MergeItem(0xA1, "Deploy", modified: 20, binaries: [("deploy.pem", 0), ("shared.txt", 1)], history: [original]),
+                MergeItem(0xA1, "Deploy", modified: 20, binaries: [("deploy.pem", 0), ("shared.txt", 1)],
+                          history: [MergeItem(0xA1, "Deploy", password: "v1", modified: 10, binaries: [("old.pem", 2), ("older.pem", 7)])]),
                 MergeItem(0xA2, "Shares", binaries: [("shared.txt", 1)]),
                 MergeItem(0xA3, "Shares too", binaries: [("same.txt", 1)]),
                 MergeItem(0xA4, "Has history", modified: 9, binaries: [("current.bin", 6)], history: [MergeItem(0xA4, "Has history", binaries: [("old.bin", 3)])])
             ],
-            groups: [mergeBin([MergeItem(0xA7, "Binned", located: 3, binaries: [("binned.bin", 4)])])]
+            groups: [mergeBin([MergeItem(0xA7, "Binned", located: 3, binaries: [("binned.bin", 4), ("old.pem", 2)])])]
         )
-        copy.binaries = [deployBytes, shared, oldBytes, historyOnly, binned, stray, current]
+        copy.binaries = [deployBytes, shared, oldBytes, historyOnly, binned, stray, current, olderBytes]
         return copy
     }
 
@@ -683,15 +685,16 @@ final class VaultMoveTests: XCTestCase {
         let before = try [0xA2, 0xA3, 0xA4, 0xA7].map { try attachmentBytes($0, in: source) }
         let vault = try reopen(try VaultMove.remove(mergeID(0xA1), from: source, now: mergeDate(moveTime)))
 
-        // The item's own bytes and its earlier version's are gone; what anything else names stays, and so does what
-        // nothing named before the move: only this removal's leftovers are taken out.
-        XCTAssertEqual(vault.preserve?.binaryPayloads, [shared, historyOnly, binned, stray, current])
+        // The item's own bytes and its earlier version's own are gone; what anything else names stays (in the Recycle
+        // Bin too), and so does what nothing named before the move: only this removal's leftovers are taken out.
+        XCTAssertEqual(vault.preserve?.binaryPayloads, [shared, oldBytes, historyOnly, binned, stray, current])
         XCTAssertEqual(try [0xA2, 0xA3, 0xA4, 0xA7].map { try attachmentBytes($0, in: vault) }, before)
         XCTAssertEqual(vault.attachment(named: "shared.txt", of: mergeID(0xA2)), shared)
         XCTAssertEqual(vault.attachment(named: "same.txt", of: mergeID(0xA3)), shared)
         XCTAssertEqual(vault.attachment(named: "current.bin", of: mergeID(0xA4)), current)
         XCTAssertEqual(try attachmentBytes(0xA4, in: vault)["1 old.bin"], historyOnly)
         XCTAssertEqual(try attachmentBytes(0xA7, in: vault)["0 binned.bin"], binned)
+        XCTAssertEqual(try attachmentBytes(0xA7, in: vault)["0 old.pem"], oldBytes)
     }
 
     /// The source merged with an older copy of itself that still has the item, unchanged: the deletion removes it either
@@ -704,7 +707,7 @@ final class VaultMoveTests: XCTestCase {
         XCTAssertEqual(elements(mergeID(0xA1), in: intoSource.vault), [])
         XCTAssertFalse(intoSource.report.changed)
         XCTAssertEqual(intoSource.vault.preserve?.binaryPayloads.contains(deployBytes), false)
-        XCTAssertEqual(intoSource.vault.preserve?.binaryPayloads.contains(oldBytes), false)
+        XCTAssertEqual(intoSource.vault.preserve?.binaryPayloads.contains(olderBytes), false)
 
         let intoOlder = try merged(removed, into: older)
         XCTAssertEqual(elements(mergeID(0xA1), in: intoOlder.vault), [])
