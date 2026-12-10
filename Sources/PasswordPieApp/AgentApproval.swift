@@ -182,18 +182,25 @@ final class AgentApprovalModel: ObservableObject {
     /// `passwordpie save`: the agent hands a value in. Save writes it, Reject drops it, Decide Later leaves it in the list.
     var isSave: Bool { prompt.kind == .save }
 
+    /// `passwordpie_save`: a command whose output is saved. Run and Save, or Reject; no Decide Later, as there is no value yet.
+    var isCommandSave: Bool { isSave && prompt.command != nil }
+
+    /// Decide Later is offered: a save that holds its value.
+    var offersLater: Bool { isSave && !isCommandSave }
+
     var answered: Bool { finish == nil }
 
     /// "Claude Code wants to use 2 secrets" / "… wants to see 1 secret".
     var title: String {
         if isLogin { return "\(prompt.agent) wants to log in to \(prompt.site ?? "a website")" }
+        if isCommandSave { return "\(prompt.agent) wants to run a command and save what it prints" }
         if isSave { return "\(prompt.agent) wants to save a secret" }
         let count = prompt.rows.count == 1 ? "1 secret" : "\(prompt.rows.count) secrets"
         if isCheck { return "\(prompt.agent) wants to compare \(count) with files" }
         return "\(prompt.agent) wants to \(prompt.raw ? "see" : "use") \(count)"
     }
 
-    var allowTitle: String { isSave ? "Save" : prompt.raw ? "Show to Agent" : "Allow Once" }
+    var allowTitle: String { isCommandSave ? "Run and Save" : isSave ? "Save" : prompt.raw ? "Show to Agent" : "Allow Once" }
 
     var denyTitle: String { isSave ? "Reject" : "Deny" }
 
@@ -252,6 +259,14 @@ final class AgentApprovalModel: ObservableObject {
     /// What a check tells the agent, said in the window: an answer about each value, never the value.
     static let saveNote = "The value is not shown. It came from the agent: save it only if you expect this secret."
 
+    static let commandSaveNote = "PasswordPie runs this command as you, in the project folder, and saves what it prints. The command is not held to the limits your agent runs under. The value is not shown."
+
+    /// The line under a save's rows.
+    var note: String? {
+        if isCommandSave { return Self.commandSaveNote }
+        return isSave ? Self.saveNote : nil
+    }
+
     static let checkNote = "PasswordPie compares each one with the file and tells the agent only “same”, “differs” or “missing”. No value leaves PasswordPie, but the agent learns whether the file holds the same value."
 
     /// "password · environment variable T"; for a login "octocat · username and password, filled in, then the form is sent".
@@ -285,6 +300,7 @@ final class AgentApprovalModel: ObservableObject {
         let counted = rows.count == 1 ? "1 secret" : "\(rows.count) secrets"
         let reason = isLogin ? "let \(prompt.agent) log in to \(prompt.site ?? "a website")"
             : isCheck ? "let \(prompt.agent) compare \(counted) with files"
+            : isCommandSave ? "let \(prompt.agent) run a command and save what it prints"
             : isSave ? "save a secret from \(prompt.agent)"
             : prompt.raw ? "show a secret to \(prompt.agent)" : "let \(prompt.agent) use \(counted)"
         confirm(reason) { .allow(rows) }
@@ -325,10 +341,11 @@ final class AgentApprovalModel: ObservableObject {
         }
     }
 
-    /// Decide Later, in a save's window: nothing is written, and the proposal waits in Preferences > Agents.
+    /// Decide Later, in a save's window: the save waits in Preferences > Agents.
     func later() {
-        guard isSave else { return }
-        dismiss()
+        guard offersLater else { return }
+        if confirming { confirmation.cancel() }
+        resolve(.later)
     }
 
     /// The broker withdrew it, or the vault locked.
@@ -351,7 +368,7 @@ final class AgentApprovalModel: ObservableObject {
             "rows": prompt.rows.map { "\($0.title) (\($0.folder)): \(rowLine($0))" },
             "allow": allowTitle,
             "deny": denyTitle,
-            "note": isSave ? AgentApprovalModel.saveNote : NSNull(),
+            "note": note ?? NSNull(),
             "lasting": offersLasting ? lastingTitle : NSNull(),
             "lastingMenu": offersLasting ? lengths.map(lengthTitle) : [],
             "lastingUnavailable": lastingUnavailable ?? NSNull(),
@@ -488,8 +505,8 @@ struct AgentApprovalView: View {
             .scrollIndicators(.visible)
             .frame(maxHeight: 320)
             .fixedSize(horizontal: false, vertical: true)
-            if model.isSave {
-                Text(AgentApprovalModel.saveNote)
+            if let note = model.note {
+                Text(note)
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.secondaryText(dark: dark))
                     .fixedSize(horizontal: false, vertical: true)
@@ -543,7 +560,7 @@ struct AgentApprovalView: View {
                 Button(model.denyTitle) { model.deny() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                if model.isSave {
+                if model.offersLater {
                     Button("Decide Later") { model.later() }
                         .help("Keep it in Preferences > Agents > Saves waiting for you, and answer it there")
                 }

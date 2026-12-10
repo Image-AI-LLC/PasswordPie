@@ -23,6 +23,8 @@ final class AgentAccess: ObservableObject {
     @Published private(set) var waitingSaves: [AgentProposal] = []
     /// Why saving one from the list did not work, by its id.
     @Published private(set) var saveProblems: [String: String] = [:]
+    /// Why Reject All did not work.
+    @Published private(set) var rejectAllProblem: String?
 
     let session: VaultSession
     let broker: VaultBroker
@@ -96,6 +98,8 @@ final class AgentAccess: ObservableObject {
             peerCheck: peerCheck ?? AgentServer.isPasswordPieCLI
         )
         broker.isEnabled = { [weak self] in self?.enabled ?? false }
+        // "Keep unlocked while this Mac is awake" in force: nobody is at this Mac to answer a save's window.
+        broker.isUnattended = { [weak session] in session?.keepsAgentDatabaseUnlocked ?? false }
         broker.onWaitingChanged = { [weak session] waiting in session?.agentWaitingLine = AgentWaiting.lockScreenLine(waiting) }
         relay.appended = { [weak self] record in
             self?.activity.insert(record, at: 0)
@@ -232,6 +236,16 @@ final class AgentAccess: ObservableObject {
         if !(await broker.rejectProposal(proposal.id)) { saveProblems[proposal.id] = "PasswordPie could not write the agents database." }
         refreshSaves()
     }
+
+    /// Reject All in the list, once the owner said yes to `rejectAllQuestion`. No Touch ID, as for one Reject: every
+    /// waiting save, of every agent and Mac, in one write.
+    func rejectAllProposals() async {
+        rejectAllProblem = await broker.rejectAllProposals() == nil ? "PasswordPie could not write the agents database." : nil
+        refreshSaves()
+    }
+
+    static func rejectAllQuestion(_ count: Int) -> String { "Reject all \(count) waiting saves?" }
+    static let rejectAllWarning = "Their values are dropped and cannot be brought back."
 
     /// "this Mac", or "another Mac" for one made where the same file is used.
     func macText(_ proposal: AgentProposal) -> String {

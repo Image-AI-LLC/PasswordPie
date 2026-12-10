@@ -105,6 +105,7 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertEqual(kept.map(\.state), [.saved])
         XCTAssertEqual(kept.first?.savedItem, made.id)
         XCTAssertFalse(file.customData.values.joined().contains(value), "the saved proposal holds no value")
+        XCTAssertEqual(kept.first?.savedInWindow, true)
     }
 
     func testANewItemOutsideASharedFolderIsSharedOnItsOwn() async throws {
@@ -167,7 +168,7 @@ final class AgentSavesTests: XCTestCase {
     /// item and drops the value.
     func testAWaitingProposalOutlivesARestartAndIsSavedFromTheList() async throws {
         let session = populated()
-        let (broker, _) = broker(session, answer: .dismissed)
+        let (broker, _) = broker(session, answer: .later)
         let answer = await save("pp://Agents/Night/token", Data(value.utf8), with: broker)
         XCTAssertEqual(answer.save?.outcome, .pending)
         let id = try XCTUnwrap(answer.save?.proposal)
@@ -210,7 +211,7 @@ final class AgentSavesTests: XCTestCase {
 
     func testSavingFromTheListNeedsTheOwnersConfirmation() async throws {
         let session = populated()
-        let (broker, _) = broker(session, answer: .dismissed)
+        let (broker, _) = broker(session, answer: .later)
         _ = await save("pp://Agents/Night/token", Data(value.utf8), with: broker)
         let suite = "agent-saves-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -235,7 +236,7 @@ final class AgentSavesTests: XCTestCase {
     /// An item unshared while its change waited is not written; the list says why.
     func testAChangeToAnItemNoLongerSharedIsNotWritten() async throws {
         let session = populated()
-        let (broker, saves) = broker(session, answer: .dismissed)
+        let (broker, saves) = broker(session, answer: .later)
         let answer = await save("pp://Agents/Stripe/API key", Data(value.utf8), with: broker)
         let id = try XCTUnwrap(answer.save?.proposal)
         session.setFolderSharedWithAgents(["Agents"], false)
@@ -250,7 +251,7 @@ final class AgentSavesTests: XCTestCase {
     /// An item renamed and moved while its change waited: the list shows where the save writes now, and that is where it goes.
     func testAChangeToAnItemMovedWhileItWaitedShowsTheNewPlace() async throws {
         let session = populated()
-        let (broker, saves) = broker(session, answer: .dismissed)
+        let (broker, saves) = broker(session, answer: .later)
         let answer = await save("pp://Agents/Stripe/API key", Data(value.utf8), with: broker)
         let id = try XCTUnwrap(answer.save?.proposal)
         var stripe = try XCTUnwrap(session.entries.first { $0.title == "Stripe" })
@@ -271,7 +272,7 @@ final class AgentSavesTests: XCTestCase {
     /// Two waiting proposals for one new place: the second one saved changes the item the first made.
     func testTheSecondProposalForANewPlaceChangesTheItemTheFirstMade() async throws {
         let session = populated()
-        let (broker, _) = broker(session, answer: .dismissed)
+        let (broker, _) = broker(session, answer: .later)
         let first = await save("pp://Agents/Twice/token", Data("PLANTED-one".utf8), with: broker)
         let second = await save("pp://Agents/Twice/token", Data("PLANTED-two".utf8), with: broker)
         guard case .saved(_, .newItem) = await broker.saveProposal(try XCTUnwrap(first.save?.proposal)) else { return XCTFail("first") }
@@ -282,32 +283,174 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertEqual(items.first?.value(for: "token"), "PLANTED-two")
     }
 
-    // MARK: The window
+    // MARK: Saved in the window: one write
+
+    private func proposal(_ id: String, agent: String = "a", title: String = "P", item: UUID? = nil, field: AgentField = .password, created: Date = Date()) -> AgentProposal {
+        AgentProposal(
+            id: id, created: created, mac: "this-mac", agent: agent, agentName: "Claude Code", signature: "s", project: "/p", reason: nil, via: nil,
+            item: item, folder: ["Agents"], title: title, field: field, change: item == nil ? .newItem : .changed, value: Data(value.utf8)
+        )
+    }
+
+    func testSaveNowMakesASharedItemAndKeepsTheRecordAsSavedInOneWrite() async throws {
+        let session = populated()
+        let (_, saves) = broker(session, answer: .later)
+        let result = await saves.saveNow(proposal("0000AAAA", title: "Fresh", field: .custom("token")))
+        guard case .saved(let item, .newItem) = result else { return XCTFail("\(result)") }
+        let file = try onDisk()
+        let made = try XCTUnwrap(file.entries.first { $0.id == item })
+        XCTAssertEqual(made.value(for: "token"), value)
+        XCTAssertTrue(AgentSharing(customData: file.customData).covers(made))
+        let kept = AgentProposals(customData: file.customData).all
+        XCTAssertEqual(kept.map(\.id), ["0000AAAA"])
+        XCTAssertEqual(kept.first?.state, .saved)
+        XCTAssertEqual(kept.first?.savedInWindow, true)
+        XCTAssertEqual(kept.first?.savedItem, item)
+        XCTAssertFalse(file.customData.values.joined().contains(value), "no value kept beside the item")
+    }
+
+    func testSaveNowOfAChangeKeepsTheOldValueInTheHistory() async throws {
+        let session = populated()
+        let stripe = try XCTUnwrap(try onDisk().entries.first { $0.title == "Stripe" })
+        let (_, saves) = broker(session, answer: .later)
+        let result = await saves.saveNow(proposal("0000BBBB", title: "Stripe", item: stripe.id, field: .custom("API key")))
+        guard case .saved(_, .changed) = result else { return XCTFail("\(result)") }
+        let file = try onDisk()
+        XCTAssertEqual(file.entries.first { $0.id == stripe.id }?.value(for: "API key"), value)
+        XCTAssertEqual(file.versions(of: stripe.id).last?.fields.first { $0.key == "API key" }?.value, "PLANTED-old-key")
+    }
+
+    func testSaveNowThatFailsWritesNothingAtAll() async throws {
+        let session = populated()
+        let stripe = try XCTUnwrap(try onDisk().entries.first { $0.title == "Stripe" })
+        session.setFolderSharedWithAgents(["Agents"], false)
+        let before = try Data(contentsOf: database)
+        let (_, saves) = broker(session, answer: .later)
+        let result = await saves.saveNow(proposal("0000CCCC", title: "Stripe", item: stripe.id, field: .custom("API key")))
+        guard case .failed(let why) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(why, "The item is no longer in the agents database, or no longer shared with agents.")
+        XCTAssertEqual(try Data(contentsOf: database), before, "the file is as it was")
+        XCTAssertNil(AgentProposals(customData: try onDisk().customData).all.first, "no record either")
+        XCTAssertNil(session.agentCustomData?[AgentProposals.customDataKey], "nor in memory")
+    }
+
+    // MARK: Limits, in the write
 
     /// The store counts in the write itself, which sees every proposal kept before it: requests that all passed the
     /// broker's count while a write was under way still leave at most twenty waiting.
     func testTheStoreKeepsAtMostTwentyWaiting() async throws {
         let session = populated()
-        let (_, saves) = broker(session, answer: .dismissed)
+        let (_, saves) = broker(session, answer: .later)
         for index in 0..<AgentProposals.maxPending {
-            let kept = await saves.propose(AgentProposal(
-                id: String(format: "%08x", index), created: Date(), mac: "this-mac", agent: "a", agentName: "a", signature: "s", project: "/p",
-                reason: nil, via: nil, item: nil, folder: ["Agents"], title: "P\(index)", field: .password, change: .newItem, value: Data(value.utf8)
-            ))
+            let kept = await saves.propose(proposal(String(format: "%08x", index), agent: "agent\(index)", title: "P\(index)"))
             XCTAssertEqual(kept, .kept)
         }
-        let over = await saves.propose(AgentProposal(
-            id: "ffffffff", created: Date(), mac: "this-mac", agent: "a", agentName: "a", signature: "s", project: "/p",
-            reason: nil, via: nil, item: nil, folder: ["Agents"], title: "Over", field: .password, change: .newItem, value: Data(value.utf8)
-        ))
+        let over = await saves.propose(proposal("ffffffff", agent: "new", title: "Over"))
         XCTAssertEqual(over, .full)
         XCTAssertEqual(AgentProposals(customData: try onDisk().customData).pending(now: Date()).count, AgentProposals.maxPending)
     }
 
-    private func savePrompt() -> AgentApprovalPrompt {
+    func testTheStoreKeepsAtMostFivePerAgentAndFivePerHour() async throws {
+        let session = populated()
+        let (_, saves) = broker(session, answer: .later)
+        var now = Date()
+        saves.clock = { now }
+        for index in 0..<AgentProposals.maxPendingPerAgent {
+            let kept = await saves.propose(proposal(String(format: "a%07x", index), agent: "claude", title: "C\(index)", created: now))
+            XCTAssertEqual(kept, .kept)
+        }
+        let sixth = await saves.propose(proposal("a0000099", agent: "claude", title: "C9", created: now))
+        XCTAssertEqual(sixth, .agentFull)
+        let other = await saves.propose(proposal("b0000001", agent: "codex", title: "X", created: now))
+        XCTAssertEqual(other, .kept, "another agent")
+        let rejected = await saves.rejectAll()
+        XCTAssertEqual(rejected?.count, 6)
+        let tooFast = await saves.propose(proposal("a0000098", agent: "claude", title: "C8", created: now))
+        XCTAssertEqual(tooFast, .tooFast, "rejected since, they still count for the hour")
+        now += AgentProposals.rateWindow + 1
+        let later = await saves.propose(proposal("a0000097", agent: "claude", title: "C7", created: now))
+        XCTAssertEqual(later, .kept)
+        XCTAssertNil(AgentProposals(customData: try onDisk().customData).all.first { $0.id == "a0000099" || $0.id == "a0000098" })
+    }
+
+    // MARK: Reject All
+
+    func testRejectAllIsOneWriteAndDropsEveryValue() async throws {
+        let session = populated()
+        let (_, saves) = broker(session, answer: .later)
+        for index in 0..<3 { _ = await saves.propose(proposal(String(format: "c%07x", index), agent: "agent\(index)", title: "R\(index)")) }
+        var elsewhere = proposal("d0000001", agent: "other", title: "Elsewhere")
+        elsewhere.mac = "another-mac"
+        _ = await saves.propose(elsewhere)
+        XCTAssertTrue(try onDisk().customData.values.joined().contains(Data(value.utf8).base64EncodedString()))
+        var writes = 0
+        saves.onChange = { writes += 1 }
+        let rejected = await saves.rejectAll()
+        XCTAssertEqual(rejected?.count, 4, "those made on another Mac too")
+        XCTAssertEqual(rejected?.allSatisfy { $0.state == .pending }, true, "as they were, for Activity")
+        XCTAssertEqual(writes, 1, "one write")
+        let file = try onDisk()
+        XCTAssertEqual(AgentProposals(customData: file.customData).all.map(\.state), [.rejected, .rejected, .rejected, .rejected])
+        XCTAssertFalse(file.customData.values.joined().contains(Data(value.utf8).base64EncodedString()), "every value is gone from the file")
+        let none = await saves.rejectAll()
+        XCTAssertEqual(none, [])
+        XCTAssertEqual(writes, 1, "nothing waits: nothing written")
+    }
+
+    func testRejectAllInThePaneAsksOnceAndWritesOneLineEach() async throws {
+        let session = populated()
+        let (broker, _) = broker(session, answer: .later)
+        _ = await save("pp://Agents/One/token", Data(value.utf8), with: broker)
+        _ = await save("pp://Agents/Two/token", Data(value.utf8), with: broker)
+        let suite = "agent-saves-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let access = AgentAccess(
+            session: session, defaults: defaults, socketPath: socketFolder.appendingPathComponent("c.sock").path,
+            logURL: directory.appendingPathComponent("activity.jsonl"), approver: AgentApprovalController(show: { _ in {} }),
+            confirmation: Confirmation(false), mac: "this-mac", linkFolder: directory.appendingPathComponent("bin")
+        )
+        access.setEnabled(true)
+        defer { access.stop() }
+        access.refreshSaves()
+        XCTAssertEqual(access.waitingSaves.count, 2)
+        XCTAssertEqual(AgentAccess.rejectAllQuestion(2), "Reject all 2 waiting saves?")
+        XCTAssertEqual(AgentAccess.rejectAllWarning, "Their values are dropped and cannot be brought back.")
+        await access.rejectAllProposals()
+        XCTAssertTrue(access.waitingSaves.isEmpty, "no Touch ID, as for a single Reject")
+        XCTAssertNil(access.rejectAllProblem)
+        XCTAssertEqual(access.activity.prefix(2).map(\.outcome), [.rejected, .rejected])
+        XCTAssertEqual(AgentProposals(customData: try onDisk().customData).all.map(\.state), [.rejected, .rejected])
+    }
+
+    // MARK: A Mac nobody sits at
+
+    func testTheBrokerKnowsWhenTheMacKeepsTheDatabaseUnlocked() throws {
+        let session = populated()
+        let suite = "agent-saves-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let access = AgentAccess(
+            session: session, defaults: defaults, socketPath: socketFolder.appendingPathComponent("d.sock").path,
+            logURL: directory.appendingPathComponent("activity.jsonl"), approver: AgentApprovalController(show: { _ in {} }),
+            confirmation: Confirmation(true), mac: "this-mac", linkFolder: directory.appendingPathComponent("bin")
+        )
+        access.setEnabled(true)
+        defer { access.stop() }
+        XCTAssertFalse(access.broker.isUnattended())
+        session.agentKeepUnlocked = true
+        XCTAssertEqual(session.keepsAgentDatabaseUnlocked, true, "the agents database alone is open")
+        XCTAssertTrue(access.broker.isUnattended())
+        session.agentKeepUnlocked = false
+        XCTAssertFalse(access.broker.isUnattended())
+    }
+
+    // MARK: The window
+
+    private func savePrompt(command: String? = nil, program: String? = nil) -> AgentApprovalPrompt {
         AgentApprovalPrompt(
             id: UUID(), kind: .save, raw: false, agent: "Claude Code", signature: "signed by Anthropic PBC", agentPID: 100, startedIn: "Terminal",
-            command: nil, program: nil, project: "/tmp/shop", reason: "Webhook key",
+            command: command, program: program, project: "/tmp/shop", reason: "Webhook key",
             rows: [AgentApprovalRow(title: "Stripe", folder: "Agents", field: "field API key", delivery: .save, name: nil, tooShortToMask: false,
                                     note: "a new item", item: nil)],
             lasting: .notOffered
@@ -320,10 +463,12 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertEqual(model.title, "Claude Code wants to save a secret")
         XCTAssertEqual(model.allowTitle, "Save")
         XCTAssertEqual(model.denyTitle, "Reject")
+        XCTAssertTrue(model.offersLater)
+        XCTAssertEqual(model.note, AgentApprovalModel.saveNote)
         XCTAssertFalse(model.offersLasting)
         XCTAssertEqual(model.rowLine(model.prompt.rows[0]), "field API key")
         model.later()
-        XCTAssertEqual(decided, [.dismissed], "Decide Later leaves it waiting")
+        XCTAssertEqual(decided, [.later], "Decide Later leaves it waiting")
 
         let saving = AgentApprovalModel(prompt: savePrompt(), confirmation: Confirmation(true)) { decided.append($0) }
         saving.allow()
@@ -333,6 +478,31 @@ final class AgentSavesTests: XCTestCase {
         refused.allow()
         for _ in 0..<20 { await Task.yield() }
         XCTAssertFalse(refused.answered, "nothing is saved without Touch ID")
+        // Withdrawn (timed out, or the vault locked) is not the owner's Decide Later.
+        let withdrawn = AgentApprovalModel(prompt: savePrompt(), confirmation: Confirmation(true)) { decided.append($0) }
+        withdrawn.dismiss()
+        XCTAssertEqual(decided.last, .dismissed)
+    }
+
+    func testTheWindowForACommandSaysRunAndSaveAndHasNoDecideLater() async throws {
+        var decided: [AgentApprovalDecision] = []
+        let reasons = Reasons()
+        let model = AgentApprovalModel(
+            prompt: savePrompt(command: "openssl rand -hex 32", program: "/usr/bin/openssl"), confirmation: reasons
+        ) { decided.append($0) }
+        XCTAssertTrue(model.isCommandSave)
+        XCTAssertEqual(model.title, "Claude Code wants to run a command and save what it prints")
+        XCTAssertEqual(model.allowTitle, "Run and Save")
+        XCTAssertEqual(model.denyTitle, "Reject")
+        XCTAssertFalse(model.offersLater, "no Decide Later: there is no value yet")
+        XCTAssertFalse(model.offersLasting)
+        XCTAssertEqual(model.note, "PasswordPie runs this command as you, in the project folder, and saves what it prints. The command is not held to the limits your agent runs under. The value is not shown.")
+        model.later()
+        XCTAssertTrue(decided.isEmpty, "Decide Later does nothing here")
+        model.allow()
+        for _ in 0..<100 where !model.answered { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(reasons.asked, ["let Claude Code run a command and save what it prints"])
+        XCTAssertEqual(decided, [.allow([0])])
     }
 
     // MARK: A file KeePassXC made
@@ -396,6 +566,15 @@ private final class Confirmation: OwnerConfirmation {
     let answer: Bool
     init(_ answer: Bool) { self.answer = answer }
     func confirm(reason: String) async -> Bool { answer }
+    func cancel() {}
+}
+@MainActor
+private final class Reasons: OwnerConfirmation {
+    var asked: [String] = []
+    func confirm(reason: String) async -> Bool {
+        asked.append(reason)
+        return true
+    }
     func cancel() {}
 }
 #endif
