@@ -131,6 +131,48 @@ struct AgentSharingRecord: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: Agents may use this database
+
+/// The database's own switch "Agents may use this database" (docs/ONE_COPY.md, "The switch"): key
+/// `PasswordPie.AgentAccess`, JSON `{"version":1,"enabled":true,"at":<seconds since 1970>}`, `at` being when the owner
+/// last turned it. No record means off; a record this version cannot read means off, and is left as it is.
+struct AgentAccessRecord: Codable, Equatable, Sendable {
+    static let customDataKey = "PasswordPie.AgentAccess"
+
+    var version = 1
+    var enabled: Bool
+    var at: Double
+
+    init(enabled: Bool, at: Double) {
+        self.enabled = enabled
+        self.at = at
+    }
+
+    /// Nil for no text, and for one this version cannot read (not JSON, a field missing, another version).
+    init?(text: String?) {
+        guard let text, let stored = try? JSONDecoder().decode(AgentAccessRecord.self, from: Data(text.utf8)),
+              stored.version == 1, stored.at.isFinite else { return nil }
+        self = stored
+    }
+
+    var text: String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// The later decision of the two copies; at the same second, off. Theirs unreadable: ours. Nothing here: theirs.
+    /// Something here this version cannot read: left alone. The text of the copy that wins is kept as it is, so a merge
+    /// that changes nothing writes nothing.
+    static func merged(_ ours: String?, _ theirs: String?) -> String? {
+        guard let other = AgentAccessRecord(text: theirs) else { return ours }
+        guard let mine = AgentAccessRecord(text: ours) else { return ours ?? theirs }
+        if mine == other { return ours }
+        if mine.at != other.at { return mine.at > other.at ? ours : theirs }
+        return mine.enabled ? theirs : ours
+    }
+}
+
 // MARK: Standing permissions
 
 /// The stored form of the standing permissions (`AgentGrants` in the agent library): key `PasswordPie.AgentGrants`, JSON

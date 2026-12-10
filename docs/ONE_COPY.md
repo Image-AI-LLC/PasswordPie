@@ -1,7 +1,7 @@
 # One copy of each secret: technical design
 
-Status: design, 2026-12-11. Nothing in this file is built yet. It is built in four stages, each a pull request of its
-own ("Stages"). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) stay the as-built references and change with each stage; when
+Status: design, 2026-12-11. Stage 1 (section 1, the switch) is built; the rest is not yet. It is built in four
+stages, each a pull request of its own ("Stages"). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) stay the as-built references and change with each stage; when
 the last stage has merged, this file is kept as the record of why the pieces are the way they are.
 
 Direct download only, like the rest of agent access, except the two merge rules ("In the core library"), which every
@@ -51,14 +51,17 @@ means off, and is left as it is.
 **Changing it.** Preferences > Agents lists every database of the list with its switch. It can be turned only while
 that database is open; turning it writes the file. Turning it **off** also removes every standing permission the file
 holds, of every Mac, in the same write: nothing in it is reachable any more, so nothing should be let through when it
-is turned on again without the owner being asked. What is shared stays ticked and does nothing while the switch is off.
+is turned on again without the owner being asked. Turning it **on** from off does the same removal, for a standing
+permission that reached the file while it was off (a copy merged in). What is shared stays ticked and does nothing
+while the switch is off.
 
 **On two Macs.** The switch travels with the file. Two copies are merged like a sharing record: the later `at` counts,
 and at the same second, off (`AgentAccessRecord.merged`, in every build).
 
-**The hint.** Preferences keep, per database path, `agentEnabledHint.<path>`: whether the switch was on when this Mac
-last had the database open. It is written each time a database opens, each time the switch is turned, and removed when
-the database leaves the list. It is read for one thing: whether a database that is not open is worth waiting for
+**The hint.** One preference, `agentEnabledHints`, maps each database path to whether the switch was on when this Mac
+last had the database open. An entry is written each time a database opens and each time the switch is turned, and
+removed when the database leaves the list; an entry for a path not in the list is dropped the next time the open
+databases are published, so it never holds more than the list. It is read for one thing: whether a database that is not open is worth waiting for
 ("Waiting for an unlock"). It never makes a database serve agents: a hint that says on for a database whose switch is
 off costs one request for an unlock and gives nothing.
 
@@ -76,7 +79,9 @@ serve agents today keep doing so:
 - Until the migration has run, the path of today's agents database counts as hinted, so a request waits for it as it
   does today.
 
-After the migration no preference can turn a switch. Before it, the preference that names the agents database decides
+After the migration no preference can turn a switch, and any open database with no record that holds agent data of its
+own (something shared, a standing permission or a waiting save) gets an explicit off record when it is open; one with
+no record and nothing of agents in it is not written. Before it, the preference that names the agents database decides
 which file gets its switch, exactly as it decides today which file serves agents.
 
 ## 2. Sharing

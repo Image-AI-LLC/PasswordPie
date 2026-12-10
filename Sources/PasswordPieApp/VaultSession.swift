@@ -305,6 +305,14 @@ final class VaultSession: ObservableObject {
     @Published var agentDatabaseChoice: String? = UserDefaults.standard.string(forKey: VaultSession.agentDatabaseKey)
     /// "Keep unlocked while this Mac is awake", for the agents database. Off by default.
     @Published var agentKeepUnlocked: Bool = UserDefaults.standard.bool(forKey: VaultSession.agentKeepUnlockedKey)
+    /// Each open database's switch "Agents may use this database", by path, as agents count it. Published so agent access
+    /// hears when one turns (`publishAgentSwitches`).
+    @Published var agentSwitches: [String: Bool] = [:]
+    /// Databases whose switch is being turned off: off for agents at once, before the file is written.
+    var agentSwitchesTurningOff: Set<String> = []
+    /// The once-per-Mac migration of the switch is deciding, or failed to write in this unlock (its catalog generation).
+    var agentSwitchMigrating = false
+    var agentSwitchMigrationFailed: UInt?
     #endif
     /// Menu id → file path. Set before `entries` so a refresh can label rows from other files.
     private(set) var entrySources: [UUID: String] = [:]
@@ -1013,6 +1021,9 @@ final class VaultSession: ObservableObject {
             reportKeychainCleanupFailure(keyStatus, path: resolved)
             return
         }
+        #if PP_DIRECT
+        forgetAgentHint(resolved)
+        #endif
         guard next.current != databaseURL.path else {
             adopt(next)
             let kept = OpenedCatalog.afterRemoval(
@@ -1929,6 +1940,9 @@ final class VaultSession: ObservableObject {
         }
         let open = openedFiles.map(\.url.path)
         if open != openDatabasePaths { openDatabasePaths = open }
+        #if PP_DIRECT
+        publishAgentSwitches()
+        #endif
         fileWatcher?.watch(openedFiles.filter(Self.follows).map(\.url.path))
         refreshMergeNotice()
     }

@@ -42,6 +42,9 @@ extension VaultBroker {
         // The question before a command runs opens no window: locked is its answer.
         if validating, vault.agentVaultLocked { return refuse(.locked, .locked, items: [ref]) }
         guard await waitForUnlock(request, caller: caller, count: 1) else { return refuse(.locked, .locked, items: [ref]) }
+        // Open, and the store keeps nothing there: agents may not use the database (its switch is off). As if nothing were
+        // shared, before anything is proposed or any window opens.
+        guard saves.proposals != nil else { return refuse(.notAvailable, .notAvailable, ref: ref, items: [ref]) }
 
         let target: SaveTarget
         switch Self.saveTarget(reference, in: vault.agentSharedItems()) {
