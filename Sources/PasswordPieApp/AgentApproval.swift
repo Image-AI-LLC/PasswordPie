@@ -718,7 +718,8 @@ struct AgentApprovalView: View {
                 .font(.system(size: 12, design: label == "Command" ? .monospaced : .default))
                 // Only a command is cut (in the middle, full text on hover), and not a command save's, which is shown
                 // whole: who signed the agent is never hidden.
-                .lineLimit(label == "Command" ? model.commandLineLimit : 3)
+                // The program's path takes two lines at most, so the longest command still leaves the buttons on screen.
+                .lineLimit(label == "Command" ? model.commandLineLimit : label == "Program" ? 2 : 3)
                 .truncationMode(.middle)
                 .fixedSize(horizontal: false, vertical: true)
                 .help(full)

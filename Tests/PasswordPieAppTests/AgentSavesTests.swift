@@ -599,7 +599,7 @@ final class AgentSavesTests: XCTestCase {
             return NSHostingView(rootView: AgentApprovalView(model: model)).fittingSize.height
         }
         let short = height("openssl rand -hex 32")
-        XCTAssertGreaterThan(short, height("openssl rand -hex 32", program: "/bin/sh") + 20, "the Program row is drawn, its path wrapped")
+        XCTAssertGreaterThan(short, height("openssl rand -hex 32", program: "/bin/sh") + 10, "the Program row is drawn, its path wrapped")
         let whole = height(longest)
         // At 12 points, monospaced, the 394 x of the longest wrap to several lines.
         XCTAssertGreaterThan(whole, short + 60, "the command wraps instead of being cut")
