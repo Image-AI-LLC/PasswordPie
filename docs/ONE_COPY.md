@@ -51,7 +51,9 @@ means off, and is left as it is.
 **Changing it.** Preferences > Agents lists every database of the list with its switch. It can be turned only while
 that database is open; turning it writes the file. Turning it **off** also removes every standing permission the file
 holds, of every Mac, in the same write: nothing in it is reachable any more, so nothing should be let through when it
-is turned on again without the owner being asked. What is shared stays ticked and does nothing while the switch is off.
+is turned on again without the owner being asked. Turning it **on** from off does the same removal, for a standing
+permission that reached the file while it was off (a copy merged in). What is shared stays ticked and does nothing
+while the switch is off.
 
 **On two Macs.** The switch travels with the file. Two copies are merged like a sharing record: the later `at` counts,
 and at the same second, off (`AgentAccessRecord.merged`, in every build).

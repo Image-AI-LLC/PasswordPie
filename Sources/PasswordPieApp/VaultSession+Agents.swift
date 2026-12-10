@@ -145,9 +145,11 @@ extension VaultSession: AgentVault {
                 already = true
                 return false
             }
+            let wasOn = access.enabled
             access.set(on, at: now)
             access.write(into: &vault.customData)
-            if !on {
+            // Off ends every grant; turning on from off also drops any that arrived while it was off (a copy merged in).
+            if !on || !wasOn {
                 grants.removeAll { _ in true }
                 grants.write(into: &vault.customData)
             }

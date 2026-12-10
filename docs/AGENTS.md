@@ -800,7 +800,8 @@ proposed or any window opens. Keep unlocked is not in force while it is off.
 `setAgentsMayUse` turns it in one write of the file, only while the database is open, with a time later than the one
 stored. Turning it off also removes every standing permission the file holds, of every Mac, in the same write,
 recorded as revoked (`AgentGrants.removeAll`), so nothing is let through without the owner being asked when it is
-turned on again; what is shared stays as it is. Off counts at once, before the write lands: `agentSwitches` publishes
+turned on again; turning it on from off removes them the same way, for one that reached the file while it was off (a
+copy merged in). What is shared stays as it is. Off counts at once, before the write lands: `agentSwitches` publishes
 it, and `AgentAccess.agentStateChanged()` treats it as a lock to agents, withdrawing open approval windows. Two copies
 are merged by `AgentAccessRecord.merged` in every build: the later `at`, and at the same second, off.
 

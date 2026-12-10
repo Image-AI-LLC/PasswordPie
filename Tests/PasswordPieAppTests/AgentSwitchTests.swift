@@ -548,6 +548,34 @@ final class AgentSwitchTests: XCTestCase {
         try await until({ !session.agentSharedItems().isEmpty }, "served again")
     }
 
+    /// A standing permission that reached the file while its switch was off (a copy merged in) does not come alive when
+    /// the switch is turned on: turning on from off removes what the file holds, recorded as revoked.
+    func testTurningItOnFromOffRemovesGrantsThatArrivedWhileItWasOff() async throws {
+        let session = oneDatabase()
+        let path = agents.path
+        await turn(session, path, true)
+        await turn(session, path, false)
+        let (mine, theirs) = (grant(mac: "test-mac"), grant(mac: "other-mac"))
+        let planted = await plant(session, path) { data in
+            var grants = AgentGrants(customData: data)
+            grants.add(mine)
+            grants.add(theirs)
+            grants.write(into: &data)
+        }
+        XCTAssertTrue(planted)
+        XCTAssertEqual(Set(AgentGrants(customData: try onDisk(agents, "agents-pw").customData).all.map(\.id)), [mine.id, theirs.id])
+
+        let turned = await turn(session, path, true)
+        XCTAssertTrue(turned)
+        XCTAssertTrue(session.agentsMayUse(path))
+        XCTAssertEqual(session.agentGrants?.all, [], "nothing lets a request through without asking")
+        let file = try onDisk(agents, "agents-pw")
+        XCTAssertTrue(AgentDatabaseAccess(customData: file.customData).enabled)
+        let grants = AgentGrants(customData: file.customData)
+        XCTAssertEqual(grants.all, [], "every Mac's grants are gone from the file")
+        XCTAssertTrue(Set(grants.revoked.map(\.id)).isSuperset(of: [mine.id, theirs.id]), "recorded as revoked")
+    }
+
     // MARK: The hint
 
     /// One preference: an entry written each time a database opens and each time its switch turns, dropped when the
