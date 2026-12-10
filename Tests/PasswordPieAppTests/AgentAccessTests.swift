@@ -496,6 +496,8 @@ final class AgentAccessTests: XCTestCase {
         let model = AgentApprovalModel(prompt: Self.lastingPrompt(.sessionOnly), confirmation: Confirms(true), lasting: probe.options) { decisions.append($0) }
         XCTAssertEqual(model.lengths, [.session])
         XCTAssertEqual(model.lastingTitle, "Allow for This Agent Session")
+        XCTAssertEqual(model.sessionOnlyReason?.hasPrefix("Only for this agent session"), true, "the button's help says why")
+        XCTAssertNil(AgentApprovalModel(prompt: Self.lastingPrompt(), confirmation: Confirms(true), lasting: probe.options) { _ in }.sessionOnlyReason)
         model.allow(for: .days30)
         for _ in 0..<20 { await Task.yield() }
         XCTAssertTrue(decisions.isEmpty)

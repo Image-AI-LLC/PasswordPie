@@ -211,8 +211,15 @@ final class AgentApprovalModel: ObservableObject {
 
     var isPremium: Bool { lasting.hasPremium() }
 
-    /// The lengths the menu offers: only "this agent session" when no agent was found.
+    /// The lengths the menu offers: only "this agent session" when no agent was found, or the one found is neither a
+    /// known agent nor a program signed by its developer.
     var lengths: [AgentGrantLength] { prompt.lasting == .sessionOnly ? [.session] : AgentGrantLength.allCases }
+
+    /// Why nothing longer than the session is on offer, when that is so: the button's help.
+    var sessionOnlyReason: String? {
+        guard prompt.lasting == .sessionOnly else { return nil }
+        return "Only for this agent session: PasswordPie found no known agent and no program signed by its developer to bind a longer permission to."
+    }
 
     /// "Allow for 7 days", "Allow for This Agent Session"; without Premium, with "· Premium".
     var lastingTitle: String {
@@ -581,7 +588,7 @@ struct AgentApprovalView: View {
         .fixedSize()
         .disabled(!model.canAllowLasting)
         .help(model.lastingUnavailable ?? (model.isPremium
-            ? "Allow, and do not ask again for the same request until the time is up. Confirm with Touch ID."
+            ? model.sessionOnlyReason ?? "Allow, and do not ask again for the same request until the time is up. Confirm with Touch ID."
             : "Standing permissions need Premium. Allow Once is free."))
         .accessibilityIdentifier("agents.allowLasting")
     }

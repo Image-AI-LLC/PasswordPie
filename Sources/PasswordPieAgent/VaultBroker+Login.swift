@@ -179,7 +179,7 @@ extension VaultBroker {
         await acquire(caller.sessionKey)
         defer { release(caller.sessionKey) }
         if Task.isCancelled { return refuse(.timeout, outcome: .timedOut, items: labels) }
-        if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, outcome: .tooManyRequests, items: labels) }
+        if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, outcome: .tooManyRequests, items: labels) }
         guard !vault.agentVaultLocked else { return refuse(.locked, outcome: .locked, items: labels) }
         let rows = candidates.indices.map { index in
             AgentApprovalRow(
@@ -219,7 +219,7 @@ extension VaultBroker {
              .allowLasting(let selected, _) where selected.count == 1 && candidates.indices.contains(selected.first ?? -1):
             chosen = selected.first ?? 0
         case .allow, .allowLasting, .deny:
-            limiter.recordDenial(caller.sessionKey, now: clock())
+            limiter.recordDenial(by: caller, now: clock())
             log(request, caller: caller, outcome: .denied, items: labels, delivery: delivery)
             return .error(.denied, id: request.id)
         case .dismissed:

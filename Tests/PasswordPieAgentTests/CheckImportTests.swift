@@ -181,6 +181,24 @@ final class CheckImportTests: XCTestCase {
         XCTAssertEqual(activity.records.map(\.outcome), [.denied, .denied, .denied, .tooManyRequests])
     }
 
+    /// A blocked agent program is refused in a new session too, before its folder is read or an unlock is waited for.
+    func testABlockedAgentProgramInANewSessionIsRefusedBeforeTheFolderIsReadOrAnUnlockWaitedFor() async {
+        approver.script = [.deny, .deny, .deny]
+        let broker = broker()
+        for number in 300...302 {
+            let answer = await broker.handle(request(), from: Callers.make(session: "agent:\(number):1"))
+            XCTAssertEqual(answer.errorCode, .denied)
+        }
+        vault.locked = true
+        var needsUnlock = 0
+        broker.onNeedsUnlock = { needsUnlock += 1 }
+        let blocked = await broker.handle(request(), from: Callers.make(session: "agent:400:1"))
+        XCTAssertEqual(blocked.errorCode, .tooManyRequests)
+        XCTAssertEqual(folders.asked.count, 3)
+        XCTAssertEqual(approver.prompts.count, 3)
+        XCTAssertEqual(needsUnlock, 0)
+    }
+
     func testAnUntickedSecretIsNotComparedAndSaysSo() async {
         approver.script = [.allow([0, 3])]
         let answer = await broker().handle(request(), from: Callers.make())

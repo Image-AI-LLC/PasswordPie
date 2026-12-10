@@ -51,7 +51,9 @@ extension VaultBroker {
         guard let folders, let folder = request.folder, folder.hasPrefix("/"), !folder.contains("\0") else {
             return refuse(.usage, .usage, detail: "check-import needs a folder.")
         }
-        if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests) }
+        // No standing permission covers a check, so a blocked agent program is refused before the folder is read or an
+        // unlock is waited for.
+        if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests) }
         let inside = (request.inside ?? "").split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         // Reading a folder can take a moment, and needs nothing of the vault.
         let read = await Task.detached(priority: .userInitiated) {
@@ -104,7 +106,7 @@ extension VaultBroker {
         await acquire(caller.sessionKey)
         defer { release(caller.sessionKey) }
         if Task.isCancelled { return refuse(.timeout, .timedOut, items: labels) }
-        if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: labels) }
+        if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: labels) }
         guard !vault.agentVaultLocked else { return refuse(.locked, .locked, items: labels) }
         let prompt = AgentApprovalPrompt(
             id: UUID(), kind: .check, raw: false, agent: caller.agentName, signature: caller.signatureText, agentPID: caller.agent?.pid,
@@ -131,7 +133,7 @@ extension VaultBroker {
             return refuse(locked ? .locked : .timeout, locked ? .locked : .timedOut, items: labels)
         }
         guard !selected.isEmpty else {
-            limiter.recordDenial(caller.sessionKey, now: clock())
+            limiter.recordDenial(by: caller, now: clock())
             return refuse(.denied, .denied, items: labels)
         }
         // The files are read again: the owner may have taken minutes, and a file changed since is not what was shown.

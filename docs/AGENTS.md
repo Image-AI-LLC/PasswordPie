@@ -84,7 +84,8 @@ Rules it keeps:
 | Rule | Detail |
 |---|---|
 | One prompt per agent session | A second request from the same session waits behind the first |
-| Rate limit | 3 denials in 10 minutes from one session: `too-many-requests` without a prompt for 10 minutes |
+| Three windows at most | Approval windows are open for at most three requests at once (`VaultBroker.maxWindows`), whatever their sessions and agents. A request past that waits its turn, in the order they came, as it would behind its own session's window; a login keeps its turn until the page has answered |
+| Rate limit | 3 denials in 10 minutes from one session: `too-many-requests` for 10 minutes, without a prompt, for everything that session asks. The denials are also counted for the agent program across its sessions: at 3 in 10 minutes no session of that program gets a window for 10 minutes, so starting the agent again does not start the count again. The count is kept under what a new copy cannot change: the signature of a program that has one of its own, and the name of a known agent that has none or runs on an interpreter, wherever it runs from. Every other caller (no agent, a program that is not signed, an interpreter running anything but a known agent's script: those offered the session length only) is counted as one program, since a new path is as easily had as a new session. What a standing permission covers still goes through in a session that is not itself blocked. The counts are kept in memory: quitting PasswordPie forgets them |
 | Timeout | The window waits 2 minutes, then answers `timeout` and closes |
 | Hang-up | When the tool's connection closes (the agent killed it), its prompt is withdrawn and its wait for an unlock ends. A request queued behind another prompt notices when its turn comes |
 | Partial approval | The owner can untick secrets in the window; unticked ones come back `declined` and the tool runs without them, saying so on standard error. The window draws the rows of one item together (`AgentApprovalRow.item`): with more than six secrets an item with several is one row that opens, with a checkbox of its own and one per secret. The answer is row by row all the same |
@@ -108,7 +109,7 @@ A grant covers a request only when every binding matches:
 |---|---|---|
 | Items and fields | Item UUID and the field as a reference spells it; only the rows left ticked | The prompt was about these, not their folder |
 | Delivery | `env`, `file` or `stdin`, and the variable's name | A grant to set `$TOKEN` for a command is not a grant to show it to the agent |
-| Agent | `AgentProcess.identity`: signing team and identifier, or the executable path when unsigned; "none" with no agent in the chain | Another agent program asks again |
+| Agent | `AgentProcess.identity`: signing team and identifier, or the executable path when unsigned; for an agent on an interpreter, that of the interpreter and the path of its script with every link followed (`path:/opt/homebrew/bin/node script:/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js`), not the script's content, so the agent's own update keeps its grants; "none" with no agent in the chain | Another agent program asks again, and so does another script on the same interpreter |
 | Project | The project root the app worked out | The same agent in another project asks again |
 | Program | `AgentProgramBinding` (below) | A grant for the release script is not a grant for `curl` |
 | Time | `ends`; for a session grant also the agent session (`sessionKey`: pid and start time) | Nothing is forever |
@@ -159,9 +160,17 @@ and name each.
   `MFLAGS` and the like), or whose `.env.pp` sets
   `PATH`, gets no grant: the command inherits them. An environment that could not be read, or a request that does not
   say what it adds, counts the same.
-- **No agent in the chain** (a command in Terminal, or one an agent started outside its own process tree): only "this
-  agent session" is offered, bound to the tool's POSIX session. A longer grant bound to "no agent" would cover whatever
-  else ends up with no agent.
+- **Longer than the session only for an agent the app can tell from other programs** (`AgentCaller.holdsLongGrants`):
+  a known agent host (told by its signature, or by its file name when it has none: the window then says "not signed"
+  and the grant is bound to that path), or a program with a valid signature of its own (Developer ID, App Store or
+  Apple's). Everything
+  else is offered "this agent session" only: no agent in the chain (a command in Terminal, or one an agent started
+  outside its own process tree; bound to the tool's POSIX session), a program that is not a known agent and is not signed or is signed ad hoc (a
+  tool of your own, anything Homebrew built), and an interpreter that does not run a known agent's script, whoever
+  signed the interpreter. A longer grant bound to "no agent" would cover whatever else ends up with no agent, and one
+  bound to a path or to `node` would cover whatever else runs from there. The same test is made when a grant is used: a
+  longer grant in the file for a caller that would not be offered one (recorded before 0.4.0) is kept until its time
+  and never used.
 - What a grant records is what the window showed: the binding is worked out when the window opens, and a lasting
   choice makes a grant only if the files are still the same when the owner answers (the use itself goes ahead).
 - When the window cannot offer a grant, its button is grey and a line under it says why.
@@ -188,7 +197,8 @@ differently, the one that ends sooner is kept.
 **Ending.** A grant ends at its time; a session grant also when its agent process exits. Revoke (one) and Revoke All
 (every grant in the file, on every Mac; shown while the file holds any) in Preferences > Agents; the gear menu's Revoke Agent Permissions is Revoke All.
 Unsharing an item or folder removes every grant naming an item no longer shared, in the same write. Turning agent
-access off removes the session grants; the others stay and do nothing while it is off. Locked, nothing is read. Ended
+access off removes this Mac's session grants (another Mac's, in the same file, are ended by that Mac's switch and its
+own agents quitting); the others stay and do nothing while it is off. Locked, nothing is read. Ended
 grants are dropped from the file on its next grant change.
 
 A request let through by a grant shows no window. The menu-bar pie shows a neutral dot for 5 seconds, and the activity
@@ -216,19 +226,48 @@ can start it, so the app looks further, itself, for every request (not once per 
    the one seen when it connected. A parent that started after
    its child is a later process that got an exited parent's pid: the walk stops there.
 4. **The agent** is the nearest ancestor on the list of known agent hosts (`AgentHosts`: by signing identifier, by
-   executable name, or for an interpreter such as `node` by its script's name), else the first that is not a shell,
-   terminal or launcher. A shell or launcher counts as one only when it is Apple's or in a protected system folder
-   (`/bin`, `/usr/bin`…): any program can be named `zsh`. With nothing else in the chain the request is "A command in
-   Terminal, no agent found"; the terminal's signature is never lent to it, since an agent can open a Terminal window
-   too.
+   executable name, or for an interpreter by its script, below), else the first that is not a shell, terminal,
+   multiplexer or launcher. Those are passed over by name, wherever they are installed and whoever signed them:
+   Homebrew's `fish` and `tmux` are not Apple's, and a package manager that is a script (`node …/bin/npm`) counts by
+   the script's name. A program that only calls itself `zsh` is passed over too, and gains nothing by it: the request
+   then has no agent, and gets the session length at most. A terminal is known by its signing identifier (Terminal,
+   iTerm2, Ghostty, kitty, Orca's terminal host…). With nothing else in the chain the request is "A command in
+   Terminal, no agent found", whatever shell it was typed in; the terminal's signature is never lent to it, since an
+   agent can open a Terminal window too.
 5. **The agent session** is that process, by pid **and** start time. With no known agent in the chain, it is the tool's
    POSIX session (`getsid`), by the session leader's pid and start time.
 
+**An agent on an interpreter.** `node`, `bun`, `deno`, `python`, `ruby`, `perl`, `php`, `lua`, `osascript`, `java` and
+the like (by the executable's name, with a version as in `python3.12`, or by the last part of its signing identifier,
+so a copy of a signed interpreter under another name is still one) run someone else's code, and their path and
+signature are the same for everything that runs on them. So:
+
+- Its identity is the interpreter's and **the path of its main script**, every link followed (`realpath`):
+  `/opt/homebrew/bin/codex` and the `codex.js` it links to are one agent, and another script on the same `node` is
+  another. The script's content is not part of it.
+- The window says what it runs on and where the script is ("Codex, runs on node:
+  /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"). The interpreter's signature is never shown as the
+  agent's, and never earns a grant longer than the session.
+- The app says what an interpreter runs only when nothing else was loaded with it. The script is the first word of its
+  command line that is not an option, and every word before it must be on a short list of options that load no code
+  (`AgentHosts.harmlessOptions`: for node `--no-warnings`, `--no-deprecation`, `--trace-warnings`,
+  `--trace-deprecation`, `--enable-source-maps`, and `--max-old-space-size=N`, `--max-semi-space-size=N` in that
+  spelling; for python `-u -B -E -s -S -I -O -OO -q -P`; a few for ruby, perl and bun). A preload or inline code (`-r`,
+  `--require`, `--import`, `--loader`, `--experimental-loader`, `-e`, `--eval`, `-p`, `-c`, `-m`, with or without
+  `=`), any option not on the list, a variable in the interpreter's own environment that loads code (`NODE_OPTIONS`,
+  `NODE_PATH`, `PYTHONSTARTUP`, `PYTHONPATH`, `PYTHONHOME`, `RUBYOPT`, `RUBYLIB`, `PERL5OPT`, `PERL5LIB`, `DYLD_*` and
+  the like), an environment that cannot be read or reads as empty (the kernel hands out none for Apple's own programs
+  such as `/usr/bin/perl`), a script named by a relative path (the interpreter's working folder now need not be the one
+  it started in), or a script that is not there: the process is then "node, runs on node, script not known", not the
+  agent its script is named for, and is offered the session only.
+- A script is a known agent's by its name as typed or where its link leads (`codex`, `gemini.js`). A script of that
+  name somewhere else is named so too, with its own path in the window and its own identity.
+
 What this cannot tell apart: anything the agent itself starts. A test suite or a package's install script running under
 the agent is a descendant of the agent, in the same project, and looks exactly like it. That is why standing
-permissions are bound to the program, and project scripts by their content.
-
-An agent on an unsigned interpreter is shown as "not signed: /opt/homebrew/bin/node", and its identity is that path.
+permissions are bound to the program, and project scripts by their content. And an interpreter's options, script and
+variables are read from the process's own argument block, which is that process's word about itself; only a signed
+agent is told apart by Apple's code-signing check.
 
 ## Transport
 
@@ -441,7 +480,7 @@ hold every name and value they hold?
 - **It asks, every time.** The window says "Claude Code wants to compare 74 secrets with files", lists the secrets by
   item with a checkbox each, names the folder, and says what the agent learns: for each name, whether the file holds
   the same value. That is an answer about values, so no standing permission covers a check and the window offers none;
-  three denials block the session as for any request.
+  three denials block the session, and the agent program's windows, as for any request.
 - **Shared items only.** `missing` means not in the vault or not shared with agents: one answer for both, as
   everywhere. With nothing shared at the places the folder's files would be, everything is `missing` and nobody is
   asked.
@@ -610,7 +649,7 @@ is the party asking.
 | 69 | `locked` | Still locked after `--wait` |
 | 70 | `app-unavailable` | PasswordPie is not installed, did not start, or did not answer |
 | 71 | `access-off` | Agent access is off in Preferences |
-| 72 | `too-many-requests` | Too many denied prompts from this agent session, or 20 saves already waiting for the owner |
+| 72 | `too-many-requests` | Too many denied prompts from this agent session or this agent program, or 20 saves already waiting for the owner |
 | 73 | `premium-required` | Reserved for Premium-only parts |
 | 74 | `no-matching-tab` | `login`: the tab in front is not on the site, or no extension speaks for the browser |
 | 75 | `site-mismatch` | `login`: the site asked for is not one of the item's websites; nobody was asked |
@@ -797,7 +836,7 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | Prompt injection asks for a secret | Only shared items are reachable; raw reads ask every time with "the agent will see the value"; the reason is shown as the agent's claim; the prompt names the command; rate limit on denials | The owner approves a request they should not |
 | A process talks to `agent.sock` directly | Peer check: only `com.passwordpie.cli` of team `2S468LUF8V`, cdhash-checked | none known |
 | A process listens on `agent.sock` first | The tool checks the server is `com.passwordpie`; it sends references and a command line, never a value | Denial of service |
-| Malware runs `passwordpie` | The agent is worked out from the parent chain, with signatures; outside the agent's tree it is a different agent and asks | Malware inside the agent's tree is the agent |
+| Malware runs `passwordpie` | The agent is worked out from the parent chain, with signatures; outside the agent's tree it is a different agent and asks. An agent on an interpreter is the interpreter and its script's path, so another program on the same `node` is a different agent; a program that is not signed, a Homebrew shell or `tmux`, and an interpreter running anything but a known agent's script get the session length at most | Malware inside the agent's tree is the agent. An agent that is not signed is told apart by paths, not by a signature: an interpreter's script and options are the process's own word, and same-user code can replace the script or the program at that path. A signed program that runs commands for others (an automation app, a terminal not on the list) is the agent for what it starts |
 | Reading the secret in transit or use | No values on command lines; files 0600 in 0700, removed after the run; hardened runtime on the tool | Same-user code can read the file during the run, and a child's environment by other means; root can read anything |
 | Replay | The tool holds no token; an approval answers one request on one connection | none known |
 | Leaks into logs | No value in any log or the activity file; tests plant values and grep | The command's own logs |
@@ -811,7 +850,7 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | An agent watches what the owner browses through `login` | Answers given before an approval carry no overview and never name the site of the owner's tab | Whether the tab in front is on one site the agent names (one `no-matching-tab` per guess, logged in Activity) |
 | A login sends a form that is not a sign-in (a password reset on the same site) | The username-only step presses only a Next, Continue, Sign in or Log in button; a page sends at most once | The owner approves a login on a page that is not a sign-in page |
 | An agent uses `check-import` to learn a value | It learns only whether a file it names holds the same value, after the owner approved that request with Touch ID; no standing permission covers a check; denials count toward the rate limit; only shared items are compared | A guess the owner approves the check of is confirmed or not: one answer per name per approval |
-| Prompt fatigue | One prompt per session at a time; 3 denials block the session for 10 minutes | |
+| Prompt fatigue | One prompt per session at a time and three windows at most in all; 3 denials block the session for 10 minutes, and the agent program's windows in every session | The counts are forgotten when PasswordPie quits; each known or signed agent program has its own three denials |
 | Unlock coercion | Only the owner unlocks, in the lock screen; no message unlocks | |
 | A database kept unlocked on a Mac nobody sits at | Only the agents database, only while it is the only thing open; sleep, the screen lock, a user switch, logging out and Lock still lock it; sharing and standing permissions still decide what an agent gets | Anyone at that Mac's screen, or with its login, can use the open database; same-user code can turn the preference on |
 | A reference reaches the personal database | References, sharing and grants come from the agents database only; another open database's sharing never counts | none known |
@@ -893,7 +932,7 @@ Activity and browser fill all run.
    | `later` | Decide Later, in a save's window: the proposal waits in the list |
 
    `@/path/to/file` reads the steps from that file each time a window opens, so one run answers each request
-   differently. Three denials block the agent session for 10 minutes, as for anyone.
+   differently. Three denials block the agent session, and the agent program's windows, for 10 minutes, as for anyone.
 4. The status file (ten times a second) has `agentAccess`, `agentApproval` (the window's words: title, rows, the Allow
    and lasting buttons, the menu, why no lasting choice, agent, command, project, site, browser, reason),
    `agentApprovalWindow` (its window number, for `screencapture -l`), `agentStanding`, `agentActivity`,
@@ -942,8 +981,17 @@ empty value, `--inside`, and the tool's words. `CommandLineToolTests/testCheckIm
 `--json`). `CheckImportSessionTests` in PasswordPieAppTests is the acceptance with the real pieces: a generated folder
 imported twice into a database file, shared, checked (`same`), changed (`differs`), imported again (`same`).
 
+`CallerIdentityTests` covers the walk against a scripted process table: an agent on an interpreter bound to its script
+through a link, another script and a signed interpreter being other agents with the session only, the options and
+variables that end recognition, a relative or missing script, a command typed in a Homebrew shell under a terminal, and
+a program that is not signed; and against the real kernel, the working folder, the chain, a link followed and the
+interpreter's arguments. `VaultBrokerTests` covers the rate limit by session and by agent program (a standing
+permission still going through) and three windows at most.
+
 `StandingPermissionsTests` and `AgentProgramRuleTests` cover grants through the broker with a scripted window and database
-(PRD check 7, Premium, lengths, sessions, revoking before the write lands); `AgentAccessTests` covers the window's
+(PRD check 7, Premium, lengths, sessions, revoking before the write lands; a caller that is not signed offered and
+recording the session only, a longer grant in the file for such a caller never used, a grant to an agent on an
+interpreter not used by another script, another Mac's session grants kept when agent access is turned off here); `AgentAccessTests` covers the window's
 Premium gate, grants in a real database file, a forged preference and another Mac's grant (PRD check 9), and unsharing;
 `CommandLineToolTests.testAStandingPermissionAndCodeLoadingVariables` runs a grant through the real tool.
 
