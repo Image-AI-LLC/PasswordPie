@@ -58,8 +58,9 @@ public struct AgentGrantQuery: Sendable {
     public var program: String?
     public var argv: [String]
     public var secrets: [AgentResolvedSecret]
-    /// The names the tool sets in the command's environment besides the secrets (`AgentRequest.environment`).
-    public var added: [String]?
+    /// What the tool sets in the command's environment besides the secrets: each name with the SHA-256 of its value
+    /// (`AgentRequest.added`). Nil when the request did not say.
+    public var added: [String: String]?
     /// Names this request, so what the grant store worked out when the window opened is what a lasting choice records.
     public var id = UUID()
     /// `login`: the site the fill is bound to ("github.com"). A login grant is bound to it instead of a program.
@@ -67,7 +68,7 @@ public struct AgentGrantQuery: Sendable {
 
     public init(
         caller: AgentCaller, kind: AgentRequestKind, raw: Bool, program: String?, argv: [String], secrets: [AgentResolvedSecret],
-        added: [String]? = []
+        added: [String: String]? = [:]
     ) {
         self.caller = caller
         self.kind = kind
@@ -96,10 +97,14 @@ public protocol AgentGrantStore: AnyObject {
     func approved(_ query: AgentGrantQuery, decision: AgentApprovalDecision) -> String?
     /// Whether the window may offer a lasting choice for `query`, and if not, why. Never called for a raw request.
     func lastingChoice(for query: AgentGrantQuery) -> AgentLastingChoice
+    /// What a lasting choice for `query` would be bound to and what not, in one line for the window. Asked after
+    /// `lastingChoice(for:)`; nil when none is offered.
+    func lastingScope(for query: AgentGrantQuery) -> String?
 }
 
 public extension AgentGrantStore {
     func lastingChoice(for query: AgentGrantQuery) -> AgentLastingChoice { .notOffered }
+    func lastingScope(for query: AgentGrantQuery) -> String? { nil }
 }
 
 @MainActor
@@ -155,6 +160,9 @@ public struct AgentApprovalPrompt: Equatable, Sendable {
     /// Whether "Allow for 7 days ▾" is offered beside Allow Once. Whether Premium is here is the app's own check, not
     /// the prompt's.
     public var lasting: AgentLastingChoice = .notOffered
+    /// Under the lasting choice: what a standing permission for this command is bound to, and what it is not ("…bound to
+    /// npm, the content of package.json… Not bound: the scripts package.json runs").
+    public var lastingScope: String? = nil
     /// A secondary detail on how the request came: "through MCP; the client says it is “claude-code 2.1”". The agent's
     /// name above is always the process tree's, never the MCP client's own word.
     public var via: String? = nil
@@ -429,7 +437,7 @@ public final class VaultBroker {
             return refusal
         }
         let query = AgentGrantQuery(
-            caller: caller, kind: request.type, raw: raw, program: request.program, argv: request.argv ?? [], secrets: resolved, added: request.environment
+            caller: caller, kind: request.type, raw: raw, program: request.program, argv: request.argv ?? [], secrets: resolved, added: request.added
         )
         if !raw, let grant = grants.grant(covering: query) {
             return deliver(request, caller: caller, resolved: resolved, selected: Set(resolved.indices), outcome: .allowedByGrant, grant: grant)
@@ -452,7 +460,10 @@ public final class VaultBroker {
             return .error(.locked, id: request.id)
         }
         var prompt = makePrompt(request, caller: caller, resolved: resolved, raw: raw)
-        if !raw { prompt.lasting = grants.lastingChoice(for: query) }
+        if !raw {
+            prompt.lasting = grants.lastingChoice(for: query)
+            prompt.lastingScope = grants.lastingScope(for: query)
+        }
         let decision = await ask(prompt)
         // Unticking everything and allowing is a denial.
         let allowed: Set<Int>

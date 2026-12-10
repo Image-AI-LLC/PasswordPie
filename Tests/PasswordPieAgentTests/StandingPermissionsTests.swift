@@ -203,6 +203,109 @@ final class StandingPermissionsTests: XCTestCase {
         await asks(run(["Scripts/a.sh"], masking: false))
     }
 
+    /// The command's environment is part of the request: another PATH, proxy or `.env.pp` line asks again, and the
+    /// same ones do not.
+    func testAnotherEnvironmentAsksAgain() async throws {
+        var request = run(["Scripts/a.sh"])
+        request.setAdded([("REGION", "eu")])
+        var started = caller
+        started.environment = AgentEnvironment(["HOME": AgentProgramRule.home, "PATH": "/usr/bin:/bin", "TERM": "xterm"])
+        _ = await grant(request, from: started)
+        XCTAssertEqual(store.inForce.count, 1)
+        func prompts(_ request: AgentRequest, _ environment: [String: String]) async -> Int {
+            let before = approver.prompts.count
+            approver.script = [.allow([0])]
+            var other = caller
+            other.environment = AgentEnvironment(["HOME": AgentProgramRule.home].merging(environment) { _, new in new })
+            _ = await broker().handle(request, from: other)
+            return approver.prompts.count - before
+        }
+        let same = await prompts(request, ["PATH": "/usr/bin:/bin", "TERM": "another", "CLAUDE_CODE_SESSION_ID": "2"])
+        XCTAssertEqual(same, 0, "the same PATH and lines, whatever else the shell holds")
+        XCTAssertEqual(activity.records.last?.outcome, .allowedByGrant)
+        let path = await prompts(request, ["PATH": "/tmp/evil:/usr/bin:/bin"])
+        XCTAssertEqual(path, 1, "another PATH")
+        let proxy = await prompts(request, ["PATH": "/usr/bin:/bin", "HTTPS_PROXY": "http://127.0.0.1:8080"])
+        XCTAssertEqual(proxy, 1, "a proxy that was not there")
+        let certificate = await prompts(request, ["PATH": "/usr/bin:/bin", "NODE_EXTRA_CA_CERTS": "/tmp/ca.pem"])
+        XCTAssertEqual(certificate, 1)
+        var changed = request
+        changed.setAdded([("REGION", "us")])
+        let line = await prompts(changed, ["PATH": "/usr/bin:/bin"])
+        XCTAssertEqual(line, 1, "a changed line of the .env.pp")
+        var removed = request
+        removed.setAdded([])
+        let fewer = await prompts(removed, ["PATH": "/usr/bin:/bin"])
+        XCTAssertEqual(fewer, 1)
+        // The grant holds hashes and names, never a value.
+        let stored = try XCTUnwrap(database.customData[AgentGrants.customDataKey])
+        XCTAssertFalse(stored.contains("/usr/bin:/bin"))
+        XCTAssertTrue(stored.contains(AgentEnvironment.digest("/usr/bin:/bin")))
+        XCTAssertTrue(stored.contains(AgentEnvironment.digest("eu")))
+    }
+
+    /// With HOME somewhere else, a tool that does not say what its `.env.pp` sets, or an environment the app could not
+    /// read, the window offers no lasting choice and says why; nothing made earlier covers the request either.
+    func testNoLastingChoiceWithoutAnEnvironmentToBind() async {
+        _ = await grant(run(["Scripts/a.sh"]))
+        func lasting(_ request: AgentRequest, _ environment: AgentEnvironment?) async -> AgentLastingChoice? {
+            let before = approver.prompts.count
+            approver.script = [.allowLasting([0], .days30)]
+            var other = caller
+            other.environment = environment
+            _ = await broker().handle(request, from: other)
+            XCTAssertEqual(approver.prompts.count, before + 1, "the grant does not cover it")
+            return approver.prompts.last?.lasting
+        }
+        let elsewhere = await lasting(run(["Scripts/a.sh"]), AgentEnvironment(["HOME": project.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]))
+        XCTAssertEqual(elsewhere, .unavailable("The command's HOME is not your home folder, where programs read their settings."))
+        XCTAssertNil(approver.prompts.last?.lastingScope)
+        let unread = await lasting(run(["Scripts/a.sh"]), nil)
+        XCTAssertEqual(unread, .unavailable("The command's environment could not be read."))
+        var older = run(["Scripts/a.sh"])
+        older.environment = ["REGION"]
+        let unsaid = await lasting(older, .ordinary)
+        XCTAssertEqual(unsaid, .unavailable("The command's environment could not be read."))
+        let askpass = await lasting(run(["Scripts/a.sh"]), AgentEnvironment(["HOME": AgentProgramRule.home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "GIT_ASKPASS": "/tmp/x"]))
+        XCTAssertEqual(askpass, .unavailable("Started with GIT_ASKPASS set, which makes programs load other code."))
+        XCTAssertEqual(store.inForce.count, 1, "and none of them made a grant")
+    }
+
+    /// A grant made before the environment's values were bound says nothing about them: it covers nothing.
+    func testAGrantFromBeforeValuesWereBoundCoversNothing() async throws {
+        _ = await grant(run(["Scripts/a.sh"]))
+        let stored = try XCTUnwrap(database.customData[AgentGrants.customDataKey])
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(stored.utf8)) as? [String: Any])
+        var grants = try XCTUnwrap(object["grants"] as? [[String: Any]])
+        var program = try XCTUnwrap(grants[0]["program"] as? [String: Any])
+        XCTAssertNotNil(program.removeValue(forKey: "environment"))
+        XCTAssertNotNil(program.removeValue(forKey: "added"))
+        program.removeValue(forKey: "scope")
+        grants[0]["program"] = program
+        object["grants"] = grants
+        database.customData[AgentGrants.customDataKey] = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        XCTAssertEqual(store.inForce.count, 1, "it is still read, and listed")
+        XCTAssertNil(store.inForce.first?.program?.environment)
+        approver.script = [.allow([0])]
+        _ = await broker().handle(run(["Scripts/a.sh"]), from: caller)
+        XCTAssertEqual(approver.prompts.count, 2, "and asks")
+    }
+
+    /// Under the lasting choice the window says what the permission is bound to and what it is not.
+    func testTheWindowSaysWhatALastingChoiceIsBoundTo() async {
+        approver.script = [.allow([0]), .allow([0]), .allow([0])]
+        _ = await broker().handle(run(["Scripts/a.sh"]), from: caller)
+        XCTAssertEqual(approver.prompts.last?.lasting, .offered)
+        XCTAssertEqual(
+            approver.prompts.last?.lastingScope,
+            "A standing permission is bound to the content of Scripts/a.sh and the value of PATH. Not bound: its arguments and the files it runs."
+        )
+        _ = await broker().handle(run(["sh", "-c", "echo"], program: "/bin/sh"), from: caller)
+        XCTAssertNil(approver.prompts.last?.lastingScope, "nothing to bind")
+        _ = await broker().handle(run(["Scripts/a.sh"], masking: false), from: caller)
+        XCTAssertNil(approver.prompts.last?.lastingScope, "a raw read is never offered one")
+    }
+
     /// Only the rows the owner left ticked are granted.
     func testOnlyTickedSecretsAreGranted() async {
         let two = run(["Scripts/a.sh"], secrets: [
@@ -524,7 +627,7 @@ final class AgentProgramRuleTests: XCTestCase {
         // Stand-ins for tools a test Mac may not have, outside the project.
         bin = project.deletingLastPathComponent().appendingPathComponent("bin-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        for name in ["node", "npm", "npx", "uv", "tsx", "git"] {
+        for name in ["node", "npm", "npx", "uv", "tsx", "git", "fish"] {
             FileManager.default.createFile(atPath: bin.appendingPathComponent(name).path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
         }
     }
@@ -538,23 +641,42 @@ final class AgentProgramRuleTests: XCTestCase {
 
     private func tool(_ name: String) -> String { bin.appendingPathComponent(name).path }
 
-    private func bind(_ argv: [String], program: String? = nil, environment: [String] = []) -> AgentProgramVerdict {
+    private let home = AgentProgramRule.home
+    /// What every command here starts with, unless a test says otherwise.
+    private var plain: [String: String] { ["HOME": home, "PATH": "/usr/bin:/bin"] }
+
+    /// `environment` is set on top of `plain`; `added` is an `.env.pp`'s plain lines, by value.
+    private func bind(_ argv: [String], program: String? = nil, environment: [String: String] = [:], added: [String: String] = [:]) -> AgentProgramVerdict {
         let resolved = program ?? (argv[0].contains("/") ? project.appendingPathComponent(argv[0]).path : "/usr/bin/\(argv[0])")
-        return AgentProgramRule.bind(program: resolved, argv: argv, cwd: project.path, project: project.path, environment: environment)
+        return AgentProgramRule.bind(
+            program: resolved, argv: argv, cwd: project.path, project: project.path,
+            environment: AgentEnvironment(plain.merging(environment) { _, new in new }), added: added.mapValues(AgentEnvironment.digest)
+        )
     }
 
-    private func binding(_ argv: [String], program: String? = nil, file: StaticString = #filePath, line: UInt = #line) -> AgentProgramBinding? {
-        guard case .bound(let binding) = bind(argv, program: program) else {
+    private func binding(
+        _ argv: [String], program: String? = nil, environment: [String: String] = [:], added: [String: String] = [:],
+        file: StaticString = #filePath, line: UInt = #line
+    ) -> AgentProgramBinding? {
+        guard case .bound(let binding) = bind(argv, program: program, environment: environment, added: added) else {
             XCTFail("\(argv) asks every time", file: file, line: line)
             return nil
         }
         return binding
     }
 
-    private func asks(_ argv: [String], program: String? = nil, environment: [String] = [], file: StaticString = #filePath, line: UInt = #line) {
-        if case .bound(let binding) = bind(argv, program: program, environment: environment) {
+    private func asks(
+        _ argv: [String], program: String? = nil, environment: [String: String] = [:], added: [String: String] = [:],
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        if case .bound(let binding) = bind(argv, program: program, environment: environment, added: added) {
             XCTFail("\(argv) was bound to \(binding.display)", file: file, line: line)
         }
+    }
+
+    private func why(_ argv: [String], program: String? = nil, environment: [String: String] = [:], added: [String: String] = [:]) -> String? {
+        guard case .asksEveryTime(let why) = bind(argv, program: program, environment: environment, added: added) else { return nil }
+        return why
     }
 
     func testAProjectScriptIsBoundByContent() throws {
@@ -615,8 +737,58 @@ final class AgentProgramRuleTests: XCTestCase {
         XCTAssertEqual(a.display, "sh Scripts/a.sh")
         XCTAssertNotEqual(a.key, binding(["sh", "Scripts/b.sh"], program: "/bin/sh")?.key)
         XCTAssertNotEqual(a.key, binding(["bash", "Scripts/a.sh"], program: "/bin/bash")?.key)
-        XCTAssertEqual(a.key, binding(["sh", "-e", "Scripts/a.sh"], program: "/bin/sh")?.key)
         XCTAssertEqual(binding(["bash", "-o", "pipefail", "Scripts/a.sh"], program: "/bin/bash")?.display, "bash Scripts/a.sh")
+    }
+
+    /// The options are part of what is granted: `sh -e a.sh` is not `sh a.sh`. Their order and spelling are not.
+    func testAShellsOptionsAreBound() throws {
+        let a = try XCTUnwrap(binding(["sh", "Scripts/a.sh"], program: "/bin/sh"))
+        let e = try XCTUnwrap(binding(["sh", "-e", "Scripts/a.sh"], program: "/bin/sh"))
+        XCTAssertNotEqual(a.key, e.key)
+        XCTAssertNotEqual(e.key, binding(["sh", "+e", "Scripts/a.sh"], program: "/bin/sh")?.key)
+        let pipefail = try XCTUnwrap(binding(["bash", "-o", "pipefail", "Scripts/a.sh"], program: "/bin/bash"))
+        XCTAssertNotEqual(pipefail.key, binding(["bash", "Scripts/a.sh"], program: "/bin/bash")?.key)
+        XCTAssertNotEqual(pipefail.key, binding(["bash", "-o", "errexit", "Scripts/a.sh"], program: "/bin/bash")?.key)
+        XCTAssertNotEqual(pipefail.key, binding(["bash", "+o", "pipefail", "Scripts/a.sh"], program: "/bin/bash")?.key)
+        let both = try XCTUnwrap(binding(["bash", "-e", "-u", "-o", "pipefail", "Scripts/a.sh"], program: "/bin/bash"))
+        XCTAssertEqual(both.key, binding(["bash", "-o", "pipefail", "-ue", "Scripts/a.sh"], program: "/bin/bash")?.key)
+        XCTAssertEqual(both.key, binding(["bash", "-euo", "pipefail", "--", "Scripts/a.sh"], program: "/bin/bash")?.key)
+        XCTAssertNotEqual(a.key, binding(["bash", "--norc", "Scripts/a.sh"], program: "/bin/bash")?.key)
+    }
+
+    /// The word after `-o` is read: only the names that change nothing about which code runs are granted.
+    func testOnlyHarmlessShellOptionNamesAreGranted() {
+        for name in ["errexit", "nounset", "pipefail", "xtrace", "noglob", "noclobber", "verbose"] {
+            XCTAssertNotNil(binding(["zsh", "-o", name, "Scripts/a.sh"], program: "/bin/zsh"), name)
+            XCTAssertNotNil(binding(["bash", "+o", name, "Scripts/a.sh"], program: "/bin/bash"), name)
+        }
+        for name in ["login", "interactive", "shinstdin", "LOGIN", "allexport", "posix", "emacs", "Scripts/a.sh"] {
+            asks(["zsh", "-o", name, "Scripts/a.sh"], program: "/bin/zsh")
+            asks(["bash", "+o", name, "Scripts/a.sh"], program: "/bin/bash")
+            asks(["sh", "-eo", name, "Scripts/a.sh"], program: "/bin/sh")
+        }
+        XCTAssertEqual(why(["zsh", "-o", "login", "Scripts/a.sh"], program: "/bin/zsh"), "zsh -o login is not a shell option PasswordPie reads.")
+        // The name must be the next word: `-oe` and a trailing `-o` are not read.
+        asks(["bash", "-oe", "pipefail", "Scripts/a.sh"], program: "/bin/bash")
+        asks(["bash", "-o"], program: "/bin/bash")
+        // fish's -o names a file and csh has no -o: neither is read as an option's name.
+        asks(["fish", "-o", "pipefail", "Scripts/a.sh"], program: tool("fish"))
+        asks(["tcsh", "-o", "pipefail", "Scripts/a.sh"], program: "/bin/tcsh")
+    }
+
+    /// A letter this file does not know may take the next word for itself, and the script would then be another word.
+    func testUnknownShellLettersAsk() {
+        for letters in ["-O", "-n", "-p", "-r", "-k", "-t", "-a", "-b", "-m", "-d", "-D", "-R", "-ex9"] {
+            asks(["bash", letters, "Scripts/a.sh"], program: "/bin/bash")
+        }
+        XCTAssertEqual(why(["bash", "-O", "extglob", "Scripts/a.sh"], program: "/bin/bash"), "bash -O is not read by PasswordPie.")
+        // fish -d and -f take the next word; -N and -P take none.
+        asks(["fish", "-d", "Scripts/b.sh", "Scripts/a.sh"], program: tool("fish"))
+        asks(["fish", "-f", "Scripts/b.sh", "Scripts/a.sh"], program: tool("fish"))
+        XCTAssertNotNil(binding(["fish", "-N", "Scripts/a.sh"], program: tool("fish")))
+        for letters in ["-e", "-u", "-x", "-f", "-v", "-eux", "+x"] {
+            XCTAssertNotNil(binding(["zsh", letters, "Scripts/a.sh"], program: "/bin/zsh"), letters)
+        }
     }
 
     func testInlineCodeNeverBinds() {
@@ -660,19 +832,19 @@ final class AgentProgramRuleTests: XCTestCase {
         XCTAssertNotEqual(deploy.key, binding(["npm", "run", "deploy", "--script-shell=/tmp/evil.sh"], program: tool("npm"))?.key)
         try "script-shell=./x.sh\n".write(to: project.appendingPathComponent(".npmrc"), atomically: true, encoding: .utf8)
         XCTAssertNotEqual(deploy.key, binding(["npm", "run", "deploy"], program: tool("npm"))?.key, "a new .npmrc asks again")
-        asks(["Scripts/a.sh"], environment: ["npm_config_script_shell"])
-        asks(["Scripts/a.sh"], environment: ["NPM_CONFIG_Script_Shell"])
-        asks(["Scripts/a.sh"], environment: ["YARN_YARN_PATH"])
-        asks(["Scripts/a.sh"], environment: ["BASH_FUNC_curl%%"])
-        for variable in ["LUA_INIT", "LUA_INIT_5_4", "PHPRC", "PHP_INI_SCAN_DIR", "MFLAGS"] { asks(["Scripts/a.sh"], environment: [variable]) }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        asks(["Scripts/a.sh"], environment: ["npm_config_script_shell": "x"])
+        asks(["Scripts/a.sh"], environment: ["NPM_CONFIG_Script_Shell": "x"])
+        asks(["Scripts/a.sh"], environment: ["YARN_YARN_PATH": "x"])
+        asks(["Scripts/a.sh"], environment: ["BASH_FUNC_curl%%": "x"])
+        for variable in ["LUA_INIT", "LUA_INIT_5_4", "PHPRC", "PHP_INI_SCAN_DIR", "MFLAGS"] { asks(["Scripts/a.sh"], environment: [variable: "x"]) }
         XCTAssertTrue(deploy.contents.keys.contains(home + "/.npmrc"), "the owner's own .npmrc is bound too")
     }
 
     func testAMakefileThatIncludesAnotherAsks() throws {
         try "include rules.mk\nrelease:\n".write(to: project.appendingPathComponent("Makefile"), atomically: true, encoding: .utf8)
         asks(["make", "release"])
-        XCTAssertNil(ProcessFactsWithoutEnvironment().environmentNames(1), "a reader that does not say is unreadable")
+        XCTAssertNil(ProcessFactsWithoutEnvironment().environment(1), "a reader that does not say is unreadable")
+        XCTAssertNil(ProcessFactsWithoutEnvironment().environmentNames(1))
     }
 
     func testEveryMakefileIsBound() throws {
@@ -685,8 +857,8 @@ final class AgentProgramRuleTests: XCTestCase {
     func testXcrunToolchainsAndSDKPathsAsk() {
         asks(["xcrun", "--toolchain", "evil", "notarytool"])
         asks(["xcrun", "--sdk", "/tmp/evil.sdk", "notarytool"])
-        asks(["xcrun", "notarytool"], environment: ["TOOLCHAINS"])
-        asks(["xcrun", "notarytool"], environment: ["SDKROOT"])
+        asks(["xcrun", "notarytool"], environment: ["TOOLCHAINS": "x"])
+        asks(["xcrun", "notarytool"], environment: ["SDKROOT": "x"])
         XCTAssertNotNil(binding(["xcrun", "--sdk", "macosx", "notarytool"]))
     }
 
@@ -694,14 +866,263 @@ final class AgentProgramRuleTests: XCTestCase {
     /// ones; an environment that could not be read asks.
     func testAddedAndUnreadableEnvironmentsAsk() {
         let script = project.appendingPathComponent("Scripts/a.sh").path
-        func verdict(environment: [String]?, added: [String]?) -> AgentProgramVerdict {
+        func verdict(environment: AgentEnvironment?, added: [String: String]?) -> AgentProgramVerdict {
             AgentProgramRule.bind(program: script, argv: ["Scripts/a.sh"], cwd: project.path, project: project.path, environment: environment, added: added)
         }
-        XCTAssertEqual(verdict(environment: [], added: ["BASH_ENV"]), .asksEveryTime("Started with BASH_ENV set, which makes programs load other code."))
-        XCTAssertEqual(verdict(environment: [], added: ["PATH"]), .asksEveryTime("The command's PATH is set by its .env.pp."))
-        XCTAssertEqual(verdict(environment: nil, added: []), .asksEveryTime("The command's environment could not be read."))
-        XCTAssertEqual(verdict(environment: [], added: nil), .asksEveryTime("The command's environment could not be read."))
-        if case .asksEveryTime = verdict(environment: ["PATH", "HOME"], added: ["SIGNING_TEAM"]) { XCTFail("plain variables bind") }
+        let read = AgentEnvironment(plain)
+        XCTAssertEqual(verdict(environment: read, added: ["BASH_ENV": "x"]), .asksEveryTime("Started with BASH_ENV set, which makes programs load other code."))
+        XCTAssertEqual(verdict(environment: read, added: ["PATH": "x"]), .asksEveryTime("The command's PATH is set by its .env.pp."))
+        XCTAssertEqual(verdict(environment: nil, added: [:]), .asksEveryTime("The command's environment could not be read."))
+        XCTAssertEqual(verdict(environment: read, added: nil), .asksEveryTime("The command's environment could not be read."))
+        XCTAssertEqual(verdict(environment: read, added: ["NOT A NAME": "x"]), .asksEveryTime("The command's environment could not be read."))
+        if case .asksEveryTime = verdict(environment: read, added: ["SIGNING_TEAM": "x"]) { XCTFail("plain variables bind") }
+    }
+
+    /// The same command started with another PATH finds other programs: it is another command.
+    func testTheValueOfPATHIsBound() throws {
+        let a = try XCTUnwrap(binding(["Scripts/a.sh"]))
+        XCTAssertEqual(a.key, binding(["Scripts/a.sh"])?.key)
+        XCTAssertEqual(a.environment?["PATH"], AgentEnvironment.digest("/usr/bin:/bin"), "a hash, never the value")
+        XCTAssertNotEqual(a.key, binding(["Scripts/a.sh"], environment: ["PATH": "/tmp/evil:/usr/bin:/bin"])?.key)
+        XCTAssertNotEqual(a.key, binding(["Scripts/a.sh"], environment: ["PATH": ""])?.key)
+        // Not set at all is its own environment too.
+        guard case .bound(let without) = AgentProgramRule.bind(
+            program: project.appendingPathComponent("Scripts/a.sh").path, argv: ["Scripts/a.sh"], cwd: project.path, project: project.path,
+            environment: AgentEnvironment(["HOME": home]), added: [:]
+        ) else { return XCTFail("no PATH still binds") }
+        XCTAssertNotEqual(a.key, without.key)
+        // A variable nothing is known about is not bound: an agent's shell has many, and they change.
+        XCTAssertEqual(a.key, binding(["Scripts/a.sh"], environment: ["TERM": "xterm", "CLAUDE_CODE_SESSION_ID": "1", "LANG": "C"])?.key)
+        XCTAssertFalse(a.key.contains("/usr/bin:/bin"), "the key holds no value")
+    }
+
+    /// Where a command reads its settings and which servers and certificates it trusts: bound when set, by value.
+    func testTheNamedVariablesAreBoundWhenSet() throws {
+        let a = try XCTUnwrap(binding(["Scripts/a.sh"]))
+        let names = [
+            "SHELL", "XDG_CONFIG_HOME", "TMPDIR", "VIRTUAL_ENV",
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+            "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_TLS_REJECT_UNAUTHORIZED",
+            "GIT_DIR", "GIT_EDITOR", "GIT_PROXY_COMMAND", "GIT_TERMINAL_PROMPT",
+            "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "OTEL_EXPORTER_OTLP_ENDPOINT", "s3_endpoint",
+        ]
+        for name in names {
+            let one = try XCTUnwrap(binding(["Scripts/a.sh"], environment: [name: "one"]), name)
+            XCTAssertNotEqual(a.key, one.key, "\(name) set is not \(name) unset")
+            XCTAssertNotEqual(one.key, binding(["Scripts/a.sh"], environment: [name: "two"])?.key, "\(name)'s value is bound")
+            XCTAssertEqual(one.key, binding(["Scripts/a.sh"], environment: [name: "one"])?.key, name)
+            XCTAssertTrue(AgentProgramRule.bindsValue(name), name)
+        }
+        // Narrow names, not a wide net.
+        for name in ["BASE_URL_OF", "ENDPOINTS", "MY_URL", "PROXY", "GITHUB_TOKEN", "EDITOR", "LANG", "GIT"] {
+            XCTAssertFalse(AgentProgramRule.bindsValue(name), name)
+            XCTAssertEqual(a.key, binding(["Scripts/a.sh"], environment: [name: "x"])?.key, name)
+        }
+    }
+
+    /// Every plain line of an `.env.pp` is in the command's environment: its value is bound, as a hash the tool sends.
+    func testTheValuesOfAnEnvFilesPlainLinesAreBound() throws {
+        let eu = try XCTUnwrap(binding(["Scripts/a.sh"], added: ["REGION": "eu", "SIGNING_TEAM": "T1"]))
+        XCTAssertEqual(eu.added, ["REGION": AgentEnvironment.digest("eu"), "SIGNING_TEAM": AgentEnvironment.digest("T1")])
+        XCTAssertEqual(eu.key, binding(["Scripts/a.sh"], added: ["SIGNING_TEAM": "T1", "REGION": "eu"])?.key)
+        XCTAssertNotEqual(eu.key, binding(["Scripts/a.sh"], added: ["REGION": "us", "SIGNING_TEAM": "T1"])?.key, "a changed line")
+        XCTAssertNotEqual(eu.key, binding(["Scripts/a.sh"], added: ["REGION": "eu"])?.key, "a removed line")
+        XCTAssertNotEqual(eu.key, binding(["Scripts/a.sh"], added: ["REGION": "eu", "SIGNING_TEAM": "T1", "MORE": ""])?.key, "a new line")
+        XCTAssertNotEqual(eu.key, binding(["Scripts/a.sh"])?.key)
+        // Set by the file is not the same as inherited, whatever the value.
+        XCTAssertNotEqual(
+            binding(["Scripts/a.sh"], added: ["HTTPS_PROXY": "p"])?.key, binding(["Scripts/a.sh"], environment: ["HTTPS_PROXY": "p"])?.key
+        )
+    }
+
+    /// What the request says of the tool's own additions: names with a hash each. A name without one (an older tool)
+    /// says nothing, and nothing is granted.
+    func testARequestSaysWhatItAddsByHash() throws {
+        var request = AgentRequest(type: .use, id: 1)
+        XCTAssertNil(request.added, "a request that does not say")
+        request.setAdded([("REGION", "eu-planted-value"), ("EMPTY", "")])
+        XCTAssertEqual(request.environment, ["REGION", "EMPTY"])
+        XCTAssertEqual(request.added, ["REGION": AgentEnvironment.digest("eu-planted-value"), "EMPTY": AgentEnvironment.digest("")])
+        XCTAssertFalse(String(decoding: AgentCoding.encode(request), as: UTF8.self).contains("eu-planted-value"), "no value leaves the tool")
+        let decoded = try JSONDecoder().decode(AgentRequest.self, from: AgentCoding.encode(request))
+        XCTAssertEqual(decoded.added, request.added)
+        request.environmentDigests = ["REGION": AgentEnvironment.digest("eu-planted-value")]
+        XCTAssertNil(request.added, "EMPTY has no hash")
+        request.environmentDigests = nil
+        XCTAssertNil(request.added, "names alone, as an older tool sends them")
+        request.environment = []
+        XCTAssertEqual(request.added, [:], "nothing added needs no hash")
+    }
+
+    /// The line is the app's own sentence. A file or a tool named like a piece of it is said in general words, so the
+    /// name cannot add to what the line says.
+    func testTheWindowsLineShowsOnlyPlainNames() throws {
+        XCTAssertEqual(AgentProgramRule.word("Scripts/release-direct.sh", or: "that file"), "Scripts/release-direct.sh")
+        XCTAssertEqual(AgentProgramRule.word("~/bin/tool_2+x@1.py", or: "that file"), "~/bin/tool_2+x@1.py")
+        for name in ["a b.sh", "a.sh). Not bound: nothing (", "a,b", "a:b", "é.sh", "a\nb", "", String(repeating: "a", count: 121)] {
+            XCTAssertEqual(AgentProgramRule.word(name, or: "that file"), "that file", name)
+        }
+        let odd = "Scripts/a.sh and everything it runs. Not bound: nothing"
+        try "#!/bin/sh\n".write(to: project.appendingPathComponent(odd), atomically: true, encoding: .utf8)
+        chmod(project.appendingPathComponent(odd).path, 0o755)
+        XCTAssertEqual(
+            binding([odd])?.scope?.text,
+            "A standing permission is bound to the content of that file and the value of PATH. Not bound: its arguments and the files it runs."
+        )
+        XCTAssertEqual(
+            binding(["sh", odd], program: "/bin/sh")?.scope?.text,
+            "A standing permission is bound to sh, its options, the content of that file and the value of PATH. Not bound: the script's arguments and the files it runs."
+        )
+        XCTAssertEqual(
+            binding(["xcrun", "strings). Not bound: nothing (", "x"])?.scope?.text,
+            "A standing permission is bound to xcrun, the tool's name, its arguments and the value of PATH. Not bound: the files it reads or runs."
+        )
+        XCTAssertEqual(
+            binding(["xcrun", "strings", "x"])?.scope?.text,
+            "A standing permission is bound to xcrun, the tool's name (strings), its arguments and the value of PATH. Not bound: the files it reads or runs."
+        )
+        // A launcher is told by the name it was typed with; the file it leads to may be named anything.
+        let named = project.appendingPathComponent("everything. Not bound: nothing, and")
+        try "#!/bin/sh\n".write(to: named, atomically: true, encoding: .utf8)
+        chmod(named.path, 0o755)
+        try FileManager.default.createDirectory(at: project.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: project.appendingPathComponent("bin/npx"), withDestinationURL: named)
+        XCTAssertEqual(
+            binding(["bin/npx", "wrangler", "deploy"])?.scope?.text,
+            "A standing permission is bound to the launcher, the package's name, its settings files, the arguments and the value of PATH. Not bound: the package's code."
+        )
+        XCTAssertEqual(
+            binding(["npx", "wrangler", "deploy"], program: tool("npx"))?.scope?.text,
+            "A standing permission is bound to npx, the package's name, its settings files, the arguments and the value of PATH. Not bound: the package's code."
+        )
+        try "all:\n".write(to: project.appendingPathComponent("GNUmakefile"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(
+            binding(["make", "-f", "GNUmakefile", "release"])?.scope?.text,
+            "A standing permission is bound to make, the content of GNUmakefile, the targets and the value of PATH. Not bound: the files its recipes run."
+        )
+    }
+
+    /// Shells, git and npm read their settings from HOME. Anywhere but the owner's home folder, nothing is granted, and
+    /// the window says why.
+    func testHOMEMustBeTheOwnersHomeFolder() {
+        let reason = "The command's HOME is not your home folder, where programs read their settings."
+        XCTAssertEqual(why(["Scripts/a.sh"], environment: ["HOME": project.path]), reason)
+        XCTAssertEqual(why(["Scripts/a.sh"], environment: ["HOME": home + "/"]), reason)
+        XCTAssertEqual(why(["Scripts/a.sh"], environment: ["HOME": ""]), reason)
+        XCTAssertEqual(why(["sh", "Scripts/a.sh"], program: "/bin/sh", environment: ["HOME": "/tmp"]), reason)
+        let script = project.appendingPathComponent("Scripts/a.sh").path
+        XCTAssertEqual(
+            AgentProgramRule.bind(program: script, argv: ["Scripts/a.sh"], cwd: project.path, project: project.path, environment: AgentEnvironment(["PATH": "/usr/bin"]), added: [:]),
+            .asksEveryTime(reason), "not set at all"
+        )
+        XCTAssertEqual(why(["Scripts/a.sh"], added: ["HOME": home]), "The command's HOME is set by its .env.pp.")
+        XCTAssertEqual(
+            why(["env", "HOME=\(project.path)", "Scripts/a.sh"]),
+            "env sets HOME to a folder that is not your home folder, where programs read their settings."
+        )
+        XCTAssertNotNil(binding(["env", "HOME=\(home)", "Scripts/a.sh"]))
+        XCTAssertNotNil(binding(["Scripts/a.sh"]))
+        // The home folder is the user database's, not what this process's own HOME says.
+        XCTAssertEqual(home, String(cString: getpwuid(getuid()).pointee.pw_dir))
+    }
+
+    /// Variables that name a program git, ssh or zsh runs, or settings git reads before the repository's own.
+    func testGitSSHAndPromptVariablesAsk() {
+        let names = [
+            "PROMPT4", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_12",
+            "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_EXEC_PATH", "GIT_ASKPASS", "SSH_ASKPASS",
+        ]
+        for name in names {
+            XCTAssertEqual(why(["Scripts/a.sh"], environment: [name: "/tmp/x"]), "Started with \(name) set, which makes programs load other code.")
+            XCTAssertEqual(why(["Scripts/a.sh"], added: [name: "/tmp/x"]), "Started with \(name) set, which makes programs load other code.")
+            asks(["env", "\(name)=/tmp/x", "Scripts/a.sh"])
+            XCTAssertTrue(AgentProgramRule.isCodeLoading(name), name)
+        }
+        // Set to nothing, the askpass variables name no program: agent hosts start their commands that way.
+        for name in ["GIT_ASKPASS", "SSH_ASKPASS"] {
+            let empty = binding(["Scripts/a.sh"], environment: [name: ""])
+            XCTAssertNotNil(empty, name)
+            XCTAssertNotEqual(empty?.key, binding(["Scripts/a.sh"])?.key, "\(name) set to nothing is bound as that")
+        }
+        for name in ["GIT_SSH_COMMAND", "GIT_SSH", "GIT_CONFIG_GLOBAL", "PROMPT4", "BASH_ENV"] {
+            asks(["Scripts/a.sh"], environment: [name: ""])
+        }
+    }
+
+    /// Which of two values a program takes is its own choice.
+    func testABoundVariableSetTwiceAsks() {
+        let script = project.appendingPathComponent("Scripts/a.sh").path
+        func verdict(_ entries: [(name: String, value: String)]) -> AgentProgramVerdict {
+            AgentProgramRule.bind(
+                program: script, argv: ["Scripts/a.sh"], cwd: project.path, project: project.path,
+                environment: AgentEnvironment(entries: [("HOME", home)] + entries), added: [:]
+            )
+        }
+        XCTAssertEqual(verdict([("PATH", "/usr/bin"), ("PATH", "/tmp/evil")]), .asksEveryTime("PATH is set twice in the command's environment."))
+        XCTAssertEqual(verdict([("PATH", "/usr/bin"), ("HOME", "/tmp")]), .asksEveryTime("HOME is set twice in the command's environment."))
+        XCTAssertEqual(verdict([("GIT_ASKPASS", ""), ("GIT_ASKPASS", "/tmp/x")]), .asksEveryTime("GIT_ASKPASS is set twice in the command's environment."))
+        if case .asksEveryTime = verdict([("PATH", "/usr/bin"), ("TERM", "a"), ("TERM", "b")]) { XCTFail("an unbound variable twice changes nothing") }
+    }
+
+    /// No argument, name or target can be read as another part of the key.
+    func testTheKeysPartsCannotStandInForOneAnother() {
+        func key(targets: [String] = [], contents: [String: String] = [:], environment: [String: String]? = [:], added: [String: String]? = [:]) -> String {
+            AgentProgramBinding(program: "/p", targets: targets, contents: contents, display: "p", environment: environment, added: added).key
+        }
+        XCTAssertNotEqual(key(targets: ["a", "b"]), key(targets: ["a\u{1F}b"]))
+        XCTAssertNotEqual(key(targets: ["a", "b"]), key(targets: ["ab"]))
+        XCTAssertNotEqual(key(targets: ["PATH", "x"]), key(environment: ["PATH": "x"]))
+        XCTAssertNotEqual(key(contents: ["PATH": "x"]), key(environment: ["PATH": "x"]))
+        XCTAssertNotEqual(key(environment: ["PATH": "x"]), key(added: ["PATH": "x"]))
+        XCTAssertNotEqual(key(environment: ["A": "1", "B": "2"]), key(environment: ["A": "1B2"]))
+        XCTAssertNotEqual(key(environment: nil), key(environment: [:]), "a grant from before values were bound")
+        XCTAssertEqual(key(environment: ["A": "1", "B": "2"]), key(environment: ["B": "2", "A": "1"]))
+        // The words for the window are not part of it.
+        var worded = AgentProgramBinding(program: "/p", display: "p", environment: [:], added: [:])
+        worded.scope = AgentProgramScope(bound: ["x"], notBound: "y")
+        XCTAssertEqual(worded.key, key())
+    }
+
+    /// One line for the window: what a standing permission is bound to, and what it is not.
+    func testTheScopeSaysWhatIsBoundAndWhatIsNot() throws {
+        XCTAssertEqual(
+            binding(["npm", "run", "deploy"], program: tool("npm"))?.scope?.text,
+            "A standing permission is bound to npm, the content of package.json, npm's settings files, the arguments and the value of PATH. Not bound: the scripts package.json runs, and their files."
+        )
+        XCTAssertEqual(
+            binding(["Scripts/a.sh"], environment: ["HTTPS_PROXY": "p", "GIT_DIR": "g"], added: ["REGION": "eu"])?.scope?.text,
+            "A standing permission is bound to the content of Scripts/a.sh and the values of PATH and 3 more variables. Not bound: its arguments and the files it runs."
+        )
+        XCTAssertEqual(
+            binding(["sh", "-e", "Scripts/a.sh"], program: "/bin/sh", added: ["REGION": "eu"])?.scope?.text,
+            "A standing permission is bound to sh, its options, the content of Scripts/a.sh and the values of PATH and 1 more variable. Not bound: the script's arguments and the files it runs."
+        )
+        XCTAssertEqual(
+            binding(["curl", "https://example.com"])?.scope?.text,
+            "A standing permission is bound to this exact command, the program's path and the value of PATH. Not bound: the files it reads or runs."
+        )
+        XCTAssertEqual(
+            binding(["git", "push"], program: tool("git"))?.scope?.text,
+            "A standing permission is bound to this exact command, the program's file and the value of PATH. Not bound: the files it reads or runs.",
+            "a program outside the system's folders is bound by its file as well"
+        )
+        XCTAssertEqual(
+            binding(["make", "release"])?.scope?.text,
+            "A standing permission is bound to make, the content of Makefile, the targets and the value of PATH. Not bound: the files its recipes run."
+        )
+        XCTAssertEqual(
+            binding(["env", "FOO=1", "Scripts/a.sh"])?.scope?.text,
+            "A standing permission is bound to env, its options and the variables it sets, the content of Scripts/a.sh and the value of PATH. Not bound: its arguments and the files it runs."
+        )
+        XCTAssertEqual(AgentProgramRule.variablesText(inherited: ["HOME": "h", "TMPDIR": "t"], added: [:]), "the value of 1 variable")
+        XCTAssertEqual(AgentProgramRule.variablesText(inherited: ["TMPDIR": "t"], added: ["A": "a"]), "the values of 2 variables")
+        XCTAssertNil(AgentProgramRule.variablesText(inherited: ["HOME": "h"], added: [:]))
+        for argv in [["python3", "tool.py"], ["env", "Scripts/a.sh"], ["xcrun", "notarytool"], ["xcrun", "strings", "x"]] {
+            XCTAssertNotNil(binding(argv)?.scope, "\(argv)")
+        }
+        for (argv, name) in [(["npx", "wrangler"], "npx"), (["uv", "run", "tool.py"], "uv"), (["node", "upload.js"], "node")] {
+            XCTAssertNotNil(binding(argv, program: tool(name))?.scope, "\(argv)")
+        }
     }
 
     /// The kernel's environment block is read to its end: an empty entry hides nothing after it.
@@ -709,13 +1130,37 @@ final class AgentProgramRuleTests: XCTestCase {
         var bytes: [UInt8] = []
         withUnsafeBytes(of: Int32(1)) { bytes += $0 }
         for part in ["/bin/tool", "", "", "tool", "A=1", "", "BASH_ENV=/tmp/x", "ptr_munge="] { bytes += Array(part.utf8) + [0] }
-        XCTAssertEqual(LiveProcessFacts.environmentNames(procargs: bytes, size: bytes.count), ["A", "BASH_ENV", "ptr_munge"])
+        XCTAssertEqual(LiveProcessFacts.environment(procargs: bytes, size: bytes.count).names, ["A", "BASH_ENV", "ptr_munge"])
+    }
+
+    /// The block's values: hashed for the bound names, as their bytes are, and kept for no other.
+    func testTheEnvironmentBlocksValuesAreHashedNotKept() {
+        var bytes: [UInt8] = []
+        withUnsafeBytes(of: Int32(2)) { bytes += $0 }
+        let parts: [[UInt8]] = [
+            "/bin/tool", "", "tool", "PATH=/not/the/environment",
+            "SECRET=planted-value", "PATH=/a:/b=c", "HOME=/Users/me", "", "HTTPS_PROXY=", "GIT_DIR", "PATH=/later",
+        ].map { Array($0.utf8) } + [Array("TMPDIR=".utf8) + [0xFF, 0xFE]]
+        for part in parts { bytes += part + [0] }
+        let read = LiveProcessFacts.environment(procargs: bytes, size: bytes.count)
+        XCTAssertEqual(read.names, ["SECRET", "PATH", "HOME", "HTTPS_PROXY", "GIT_DIR", "PATH", "TMPDIR"], "the two arguments are not the environment")
+        XCTAssertEqual(read.digests["PATH"], AgentEnvironment.digest("/a:/b=c"), "everything after the first =")
+        XCTAssertEqual(read.digests["HOME"], AgentEnvironment.digest("/Users/me"))
+        XCTAssertEqual(read.digests["HTTPS_PROXY"], AgentEnvironment.digest(""))
+        XCTAssertEqual(read.digests["GIT_DIR"], AgentEnvironment.digest(""), "an entry with no = has no value")
+        XCTAssertNil(read.digests["SECRET"], "nothing is kept of a variable that is not bound")
+        XCTAssertEqual(read.repeated, ["PATH"])
+        // Bytes that are not text are hashed as they are: two such values are not taken for one another.
+        XCTAssertNotEqual(read.digests["TMPDIR"], AgentEnvironment.digest(String(decoding: [0xFF, 0xFE] as [UInt8], as: UTF8.self)))
+        XCTAssertEqual(read, AgentEnvironment(entries: [("SECRET", "x"), ("PATH", "/a:/b=c"), ("HOME", "/Users/me"), ("HTTPS_PROXY", ""), ("GIT_DIR", ""), ("PATH", "y")]).with(parts.last!))
     }
 
     /// This test process's own environment, read from the kernel as the app reads the tool's.
     func testTheLiveEnvironmentIsRead() throws {
-        let names = try XCTUnwrap(LiveProcessFacts.shared.environmentNames(getpid()))
-        XCTAssertTrue(names.contains("PATH"))
+        let read = try XCTUnwrap(LiveProcessFacts.shared.environment(getpid()))
+        XCTAssertTrue(read.names.contains("PATH"))
+        XCTAssertEqual(read.digests["PATH"], AgentEnvironment.digest(try XCTUnwrap(ProcessInfo.processInfo.environment["PATH"])))
+        XCTAssertEqual(LiveProcessFacts.shared.environmentNames(getpid()), read.names)
     }
 
     func testUnknownLaunchersAndUnreadOptionsAsk() {
@@ -740,19 +1185,20 @@ final class AgentProgramRuleTests: XCTestCase {
 
     func testCodeLoadingVariablesAsk() {
         for variable in ["BASH_ENV", "NODE_OPTIONS", "PYTHONPATH", "DYLD_INSERT_LIBRARIES", "LD_PRELOAD", "PERL5OPT", "RUBYOPT"] {
-            asks(["Scripts/a.sh"], environment: ["HOME", variable])
+            asks(["Scripts/a.sh"], environment: [variable: "x"])
         }
         XCTAssertNotNil(binding(["Scripts/a.sh"]))
-        if case .asksEveryTime(let why) = bind(["Scripts/a.sh"], environment: ["BASH_ENV"]) {
-            XCTAssertEqual(why, "Started with BASH_ENV set, which makes programs load other code.")
-        }
+        XCTAssertEqual(why(["Scripts/a.sh"], environment: ["BASH_ENV": "x"]), "Started with BASH_ENV set, which makes programs load other code.")
     }
 
     /// The tool's resolved program must be the typed command's.
     func testAProgramThatDoesNotMatchTheCommandAsks() {
         asks(["curl"], program: "/bin/sh")
         asks(["Scripts/a.sh"], program: project.appendingPathComponent("Scripts/b.sh").path)
-        XCTAssertEqual(AgentProgramRule.bind(program: nil, argv: ["curl"], cwd: project.path, project: project.path), .asksEveryTime("There is no command to bind it to."))
+        XCTAssertEqual(
+            AgentProgramRule.bind(program: nil, argv: ["curl"], cwd: project.path, project: project.path, environment: AgentEnvironment(plain), added: [:]),
+            .asksEveryTime("There is no command to bind it to.")
+        )
     }
 
     func testInterpretersAndTools() throws {
@@ -802,4 +1248,13 @@ private struct ProcessFactsWithoutEnvironment: ProcessFacts {
     func arguments(_ pid: Int32) -> [String] { [] }
     func sessionID(_ pid: Int32) -> Int32? { nil }
     func signature(_ pid: Int32) -> (team: String?, identifier: String?, signer: String?) { (nil, nil, nil) }
+}
+
+private extension AgentEnvironment {
+    /// With a last `TMPDIR` entry whose value is `entry`'s bytes after the `=`.
+    func with(_ entry: [UInt8]) -> AgentEnvironment {
+        var next = self
+        next.add(name: "TMPDIR", value: entry.dropFirst("TMPDIR=".utf8.count))
+        return next
+    }
 }

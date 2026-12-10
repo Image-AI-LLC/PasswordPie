@@ -126,6 +126,9 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     /// The names of the variables the tool sets in the command's environment besides the secrets (an `.env.pp`'s plain
     /// lines). Names only. A standing permission is not used when one of them makes programs load other code.
     public var environment: [String]?
+    /// SHA-256 (hex) of the value of each of `environment`'s names: a standing permission is bound to them, so a changed
+    /// line asks again. Never the values. Without it, a request that adds a name gets no standing permission.
+    public var environmentDigests: [String: String]?
     /// Seconds to wait for an unlock.
     public var wait: Int?
     public var query: String?
@@ -163,6 +166,24 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     /// True when the agent can end up with the value itself: it asks every time, with the "shown to the agent" wording.
     public var isRaw: Bool {
         type == .read || masking == false || (secrets ?? []).contains { $0.delivery == .shown }
+    }
+
+    /// Says what the tool sets in the command's environment besides the secrets: the names, and a SHA-256 of each value.
+    public mutating func setAdded(_ literals: [(name: String, value: String)]) {
+        environment = literals.map(\.name)
+        environmentDigests = Dictionary(literals.map { ($0.name, AgentEnvironment.digest($0.value)) }) { _, last in last }
+    }
+
+    /// What the tool adds, each name with the SHA-256 of its value. Nil when the request does not say, or names a
+    /// variable without its value's digest (an older tool): no standing permission is used then.
+    public var added: [String: String]? {
+        guard let environment else { return nil }
+        var added: [String: String] = [:]
+        for name in environment {
+            guard let digest = environmentDigests?[name] else { return nil }
+            added[name] = digest
+        }
+        return added
     }
 
     /// `save`: the bytes handed over.

@@ -514,6 +514,27 @@ final class AgentAccessTests: XCTestCase {
         XCTAssertEqual(probe.last, .days30)
     }
 
+    /// Under the lasting choice, the window says what a standing permission is bound to and what it is not: only while
+    /// one can be made.
+    func testTheWindowSaysWhatAStandingPermissionIsBoundTo() {
+        let probe = LastingProbe(premium: true)
+        let scope = "A standing permission is bound to npm, the content of package.json, npm's settings files, the arguments and the value of PATH. Not bound: the scripts package.json runs, and their files."
+        var prompt = Self.lastingPrompt()
+        prompt.lastingScope = scope
+        let offered = AgentApprovalModel(prompt: prompt, confirmation: Confirms(true), lasting: probe.options) { _ in }
+        XCTAssertEqual(offered.lastingScope, scope)
+        let host = NSHostingView(rootView: AgentApprovalView(model: offered))
+        host.frame = NSRect(x: 0, y: 0, width: 520, height: 520)
+        XCTAssertNotNil(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        prompt.lasting = .sessionOnly
+        XCTAssertEqual(AgentApprovalModel(prompt: prompt, confirmation: Confirms(true), lasting: probe.options) { _ in }.lastingScope, scope)
+        prompt.lasting = .unavailable("Inline code asks every time.")
+        XCTAssertNil(AgentApprovalModel(prompt: prompt, confirmation: Confirms(true), lasting: probe.options) { _ in }.lastingScope)
+        prompt.lasting = .notOffered
+        XCTAssertNil(AgentApprovalModel(prompt: prompt, confirmation: Confirms(true), lasting: probe.options) { _ in }.lastingScope)
+        XCTAssertNil(AgentApprovalModel(prompt: Self.lastingPrompt(), confirmation: Confirms(true), lasting: probe.options) { _ in }.lastingScope)
+    }
+
     func testNoLastingChoiceForRawReadsOrInlineCode() async {
         let probe = LastingProbe(premium: true)
         let raw = AgentApprovalModel(prompt: Self.lastingPrompt(.notOffered, raw: true), confirmation: Confirms(true), lasting: probe.options) { _ in }
@@ -525,6 +546,7 @@ final class AgentAccessTests: XCTestCase {
         XCTAssertTrue(inline.offersLasting)
         XCTAssertFalse(inline.canAllowLasting)
         XCTAssertEqual(inline.lastingUnavailable, "Inline code asks every time.")
+        XCTAssertNil(inline.lastingScope)
         inline.allow(for: .days7)
         for _ in 0..<20 { await Task.yield() }
         XCTAssertTrue(decisions.isEmpty)
@@ -702,7 +724,9 @@ final class AgentAccessTests: XCTestCase {
         _ = await access.broker.handle(deploy(project), from: caller(in: project))
         XCTAssertEqual(shown(), 1, "the forged preference granted nothing")
         // In the database itself, but from another Mac (and bound to the right program, so only the Mac differs).
-        guard case .bound(let program) = AgentProgramRule.bind(program: deploy(project).program, argv: ["Scripts/deploy.sh"], cwd: project.path, project: project.path) else {
+        guard case .bound(let program) = AgentProgramRule.bind(
+            program: deploy(project).program, argv: ["Scripts/deploy.sh"], cwd: project.path, project: project.path, environment: .ordinary, added: [:]
+        ) else {
             return XCTFail("the script binds")
         }
         var other = forged(mac: "another-mac").all[0]
