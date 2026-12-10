@@ -484,8 +484,11 @@ enabled control whose whole label is Next, Continue, Sign in or Log in (English 
 looks among the form's buttons, submit and image inputs, plain button inputs and `role="button"` elements, and the same
 kinds outside the form that name it with `form=`; with no form around the fields, among the buttons within four levels
 of them. Nothing else is pressed: no Submit, Go or any other button, no `requestSubmit()`, no `form.submit()`, and never
-Return. When there is no such button the password stays in, nothing is sent, and the result is `filled` with
-`no-sign-in-button`, so the agent hears why. A page sends at most once per login (`loginId`), however many times its
+Return. Many sites enable their button only once their script has seen the input: when the sign-in button shows but is
+disabled, the page looks again every 100 ms for up to a second (within the fill's time) and presses it once it is
+enabled. Its answer to the fill then says `sending`, and the background waits for the `filled` message that follows
+(a fill that ends meanwhile says `filled`, not `no-fields`). When there is no such button, or it stays disabled, the
+password stays in, nothing is sent, and the result is `filled` with `no-sign-in-button`, so the agent hears why. A page sends at most once per login (`loginId`), however many times its
 fill reaches it; a retry is another login. On a page that shows only the username (a two-step sign-in),
 it presses that step's own Next, Continue, Sign in or Log in button (in its form, naming it with `form=`, or next to the
 field) once if no password field appears within 0.8 seconds, and nothing else (a lone email
@@ -497,7 +500,10 @@ A `standing` fill goes only into an account's sign-in form. Before it fills anyt
 fields it found:
 
 - a password box with no username box (a password asked again to confirm an action, say) declines it:
-  `password-only`;
+  `password-only`. Only a text box that says it is for a username counts (`looksLikeUsername` in
+  `extension/src/lib/fields.ts`: an e-mail box, `autocomplete` username or email, or a name, id, placeholder or label
+  that says user, email, login, account, identifier or phone). A box that asks to type DELETE, next to a password, is
+  not one. A fill without `standing` still fills such a box as before;
 - a username box that holds something other than the account's username (both trimmed; empty is fine, and so is the
   box this fill already filled) declines it: `other-username`;
 - anything else is filled as above, a username-only step included.
@@ -874,7 +880,9 @@ Chromium browser the value of the toolbar's address field. The walk is bounded (
 - `swift test --filter 'BridgeAgentLogin|AgentLoginBridge'` and `cd extension && pnpm test tests/agent-login.test.ts`:
   agent logins (docs/AGENTS.md, "Testing"). The extension side: only a shown, enabled Next, Continue, Sign in or Log in
   button is pressed, never Submit or Go and never `requestSubmit` or `submit()`, and a form without one says
-  `no-sign-in-button`; a `standing` fill declines a password-only page and another name, before or after the fields
+  `no-sign-in-button`; a disabled sign-in button is pressed once it is enabled within a second, and one that stays
+  disabled says `no-sign-in-button`, with the background waiting for that word; a `standing` fill declines a
+  password-only page (a text box that does not look like a username counts for none) and another name, before or after the fields
   render, fills nothing after, and is declined again when delivered again, while one without `standing` is filled as
   before; the background sends `declined` once with the path and no query, drops the fill, and ignores a decline from
   another origin or for a fill without `standing`. `tests/controller.test.ts`: every tab report says `checksForms`.

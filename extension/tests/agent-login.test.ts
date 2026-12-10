@@ -47,6 +47,8 @@ describe('agent login: messages', () => {
     expect(parseFillResult({ username: false, password: false, declined: 'password-only' })).toEqual({ username: false, password: false, declined: 'password-only' });
     expect(parseFillResult({ username: false, password: false, declined: 'other-username' })?.declined).toBe('other-username');
     expect(parseFillResult({ username: true, password: true, unsent: 'no-button', declined: 'evil' })).toEqual({ username: true, password: true });
+    expect(parseFillResult({ username: true, password: true, sending: true })).toEqual({ username: true, password: true, sending: true });
+    expect(parseFillResult({ username: true, password: true, sending: 'yes' })).toEqual({ username: true, password: true });
     expect(parseContentMessage({ type: 'filled', password: true, unsent: 'no-sign-in-button' })).toEqual({ type: 'filled', password: true, unsent: 'no-sign-in-button' });
     expect(parseContentMessage({ type: 'filled', password: true, unsent: 'other' })).toEqual({ type: 'filled', password: true });
     expect(parseContentMessage({ type: 'declined', reason: 'password-only' })).toEqual({ type: 'declined', reason: 'password-only' });
@@ -165,6 +167,28 @@ describe('agent login: the background', () => {
     const tab = { id: 1, url: 'https://example.com/login', active: true };
     controller.runtimeMessage({ type: 'filled', password: true, unsent: 'no-sign-in-button' }, { tab, frameId: 0, url: 'https://example.com/login' });
     expect(results()).toEqual([{ type: 'login-result', url: 'https://example.com/', result: 'filled', detail: 'no-sign-in-button', loginId: 'L1' }]);
+  });
+
+  it('waits for the page\'s word while it waits for its sign-in button, and reports what it says', async () => {
+    answer({ ...FILL, submit: true, report: true, loginId: 'L1' });
+    tabs.frameAnswer = () => ({ username: true, password: true, sending: true });
+    controller.report('poke');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(results()).toEqual([]);
+    expect(controller.hasEntry(1)).toBe(true);
+    const tab = { id: 1, url: 'https://example.com/login', active: true };
+    controller.runtimeMessage({ type: 'filled', password: true, submitted: true }, { tab, frameId: 0, url: 'https://example.com/login' });
+    expect(results()).toEqual([{ type: 'login-result', url: 'https://example.com/', result: 'submitted', loginId: 'L1' }]);
+    expect(controller.hasEntry(1)).toBe(false);
+  });
+
+  it('a fill whose password went in, ended while the page waited for its button, says `filled`, not `no-fields`', async () => {
+    answer({ ...FILL, submit: true, report: true, loginId: 'L1' });
+    tabs.frameAnswer = () => ({ username: true, password: true, sending: true });
+    controller.report('poke');
+    await vi.advanceTimersByTimeAsync(100);
+    controller.tabRemoved(1);
+    expect(results()).toEqual([{ type: 'login-result', url: 'https://example.com/', result: 'filled', loginId: 'L1' }]);
   });
 
   it('hands the page `standing` only for a fill the app marked so', async () => {
@@ -580,5 +604,100 @@ describe('agent login: the page', () => {
     expect(makeFiller().handle({ type: 'fill', ...FILL })).toEqual({ username: true, password: true });
     expect(input('user').value).toBe('octocat');
     expect(declines).toEqual([]);
+  });
+
+  it('a standing fill declines a password box whose only text box does not look like a username', () => {
+    document.body.innerHTML = `<form><input id="confirm" name="confirm" placeholder="Type DELETE"><input id="pass" type="password">
+      <button id="go">Continue</button></form>`;
+    const sent = submits();
+    expect(makeFiller().handle(standingFill)).toEqual({ username: false, password: false, declined: 'password-only' });
+    expect(input('confirm').value).toBe('');
+    expect(input('pass').value).toBe('');
+    expect(sent).toEqual([]);
+  });
+
+  it('without standing, the same confirm form is filled as before', () => {
+    document.body.innerHTML = `<form><input id="confirm" name="confirm" placeholder="Type DELETE"><input id="pass" type="password">
+      <button id="go">Continue</button></form>`;
+    expect(makeFiller().handle(agentFill)).toEqual({ username: true, password: true, submitted: true });
+    expect(input('confirm').value).toBe('octocat');
+    expect(input('pass').value).toBe('s3cret');
+  });
+
+  it('a standing fill goes into a form whose text box is named like a username', () => {
+    document.body.innerHTML = `<form><input id="user" name="login"><input id="pass" type="password"><button id="go">Sign in</button></form>`;
+    const sent = submits();
+    expect(makeFiller().handle(standingFill)).toEqual({ username: true, password: true, submitted: true });
+    expect(input('user').value).toBe('octocat');
+    expect(sent).toEqual(['go']);
+  });
+
+  it('presses a sign-in button that is enabled a moment after the password went in, once, and says so', async () => {
+    document.body.innerHTML = `<form><input id="user" autocomplete="username"><input id="pass" type="password">
+      <button id="go" disabled>Sign in</button></form>`;
+    const sent = submits();
+    const requestSubmit = vi.spyOn(HTMLFormElement.prototype, 'requestSubmit');
+    try {
+      const page = makeFiller();
+      expect(page.handle(agentFill)).toEqual({ username: true, password: true, sending: true });
+      setTimeout(() => ((document.getElementById('go') as HTMLButtonElement).disabled = false), 300);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(sent).toEqual([]);
+      expect(late).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sent).toEqual(['go']);
+      expect(late).toEqual([true]);
+      expect(lateUnsent).toEqual([undefined]);
+      // The same login delivered again sends nothing more.
+      expect(page.handle(agentFill).submitted).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent).toEqual(['go']);
+      expect(late).toEqual([true]);
+      expect(requestSubmit).not.toHaveBeenCalled();
+    } finally {
+      requestSubmit.mockRestore();
+    }
+  });
+
+  it('a sign-in button still disabled after a second is not pressed, and the background hears why', async () => {
+    document.body.innerHTML = `<form><input id="user" autocomplete="username"><input id="pass" type="password">
+      <button id="go" disabled>Sign in</button></form>`;
+    const sent = submits();
+    const requestSubmit = vi.spyOn(HTMLFormElement.prototype, 'requestSubmit');
+    const submit = vi.spyOn(HTMLFormElement.prototype, 'submit');
+    try {
+      expect(makeFiller().handle(agentFill)).toEqual({ username: true, password: true, sending: true });
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(late).toEqual([false]);
+      expect(lateUnsent).toEqual(['no-sign-in-button']);
+      (document.getElementById('go') as HTMLButtonElement).disabled = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent).toEqual([]);
+      expect(late).toEqual([false]);
+      expect(requestSubmit).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+    } finally {
+      requestSubmit.mockRestore();
+      submit.mockRestore();
+    }
+  });
+
+  it('a password field that appears later waits for its disabled sign-in button too, and tells the background once', async () => {
+    document.body.innerHTML = `<form><input id="user" autocomplete="username"><button id="go" disabled>Sign in</button></form>`;
+    const sent = submits();
+    makeFiller().handle(agentFill);
+    const pass = document.createElement('input');
+    pass.type = 'password';
+    pass.id = 'pass';
+    document.querySelector('form')?.insertBefore(pass, document.getElementById('go'));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(pass.value).toBe('s3cret');
+    expect(late).toEqual([]);
+    (document.getElementById('go') as HTMLButtonElement).disabled = false;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sent).toEqual(['go']);
+    expect(late).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(late).toEqual([true]);
   });
 });

@@ -76,6 +76,11 @@ export interface FillResult {
   unsent?: UnsentReason;
   /** A fill with `standing`: the page is not an account's sign-in form, and nothing was filled. */
   declined?: DeclineReason;
+  /**
+   * A fill with `submit`: the password went in and the sign-in button is disabled for now. Whether it was pressed comes
+   * later, in a `filled` message.
+   */
+  sending?: boolean;
 }
 
 /** background → content script: look for a two-step code field for a while. Carries no secret. */
@@ -247,6 +252,7 @@ export function parseFillResult(value: unknown): FillResult | undefined {
   if (value.submitted === true) result.submitted = true;
   if (value.unsent === 'no-sign-in-button') result.unsent = value.unsent;
   if (isDeclineReason(value.declined)) result.declined = value.declined;
+  if (value.sending === true) result.sending = true;
   return result;
 }
 

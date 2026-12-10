@@ -36,11 +36,11 @@ function label(el: HTMLElement): string {
 }
 
 /** No form around the field (a page built from divs): a button near it that says sign in, next or the like. */
-function nearbyButton(field: HTMLInputElement, words: RegExp): HTMLElement | undefined {
+function nearbyButton(field: HTMLInputElement, words: RegExp, usable: (el: HTMLElement) => boolean): HTMLElement | undefined {
   let scope: Element | null = field.parentElement;
   for (let level = 0; scope && level < NEARBY_LEVELS; level += 1) {
     const found = [...scope.querySelectorAll<HTMLElement>('button, [role="button"], input[type="button"], input[type="submit"]')].find(
-      (el) => words.test(label(el)) && isShown(el) && enabled(el),
+      (el) => words.test(label(el)) && isShown(el) && usable(el),
     );
     if (found) return found;
     // The body is the last place looked: never the whole document's `<html>`.
@@ -55,15 +55,23 @@ function nearbyButton(field: HTMLInputElement, words: RegExp): HTMLElement | und
  * Log in (buttons outside the form that name it with `form="…"` belong to it too; only buttons, never a text box or a
  * checkbox); with no form, such a button near the field.
  */
-function signInButton(field: HTMLInputElement): HTMLElement | undefined {
+function signInButton(field: HTMLInputElement, usable: (el: HTMLElement) => boolean = enabled): HTMLElement | undefined {
   const form = field.form ?? field.closest('form');
-  if (!form) return nearbyButton(field, SIGN_IN_WORDS);
+  if (!form) return nearbyButton(field, SIGN_IN_WORDS, usable);
   const candidates = [...form.querySelectorAll<HTMLElement>(CONTROLS.join(', '))];
   if (form.id) {
     const named = `[form="${CSS.escape(form.id)}"]`;
     candidates.push(...form.ownerDocument.querySelectorAll<HTMLElement>(CONTROLS.map((c) => c + named).join(', ')));
   }
-  return candidates.find((el) => SIGN_IN_WORDS.test(label(el)) && isShown(el) && enabled(el));
+  return candidates.find((el) => SIGN_IN_WORDS.test(label(el)) && isShown(el) && usable(el));
+}
+
+/**
+ * Whether `field` has a sign-in button that shows but is disabled: many sites enable it only once their script has seen
+ * the input, a moment after the fill. Then it is worth waiting for.
+ */
+export function hasDisabledSignInButton(field: HTMLInputElement): boolean {
+  return signInButton(field, (el) => !enabled(el)) !== undefined;
 }
 
 /**

@@ -1,6 +1,6 @@
 import { ChangeWatch } from './change-watch';
-import { findChangeFields, findLoginFields } from './fields';
-import { pressNext, submitForm } from './form-submit';
+import { findChangeFields, findLoginFields, looksLikeUsername } from './fields';
+import { hasDisabledSignInButton, pressNext, submitForm } from './form-submit';
 import type { DeclineReason, FillMessage, FillResult, UnsentReason } from './protocol';
 
 export const WAIT_FOR_FIELDS_MS = 30_000;
@@ -10,6 +10,9 @@ export const POLL_MS = 250;
  * before pressing Next. The password then goes in on the next page, or when the same page shows its field.
  */
 export const USERNAME_SUBMIT_DELAY_MS = 800;
+/** An agent's login whose sign-in button shows but is disabled when the password goes in: how long, and how often, it is looked at again. */
+export const SIGN_IN_BUTTON_WAIT_MS = 1_000;
+export const SIGN_IN_BUTTON_POLL_MS = 100;
 
 export interface PageEnv {
   document: Document;
@@ -50,6 +53,9 @@ class Session {
   private unsent: UnsentReason | undefined;
   /** A fill with `standing`: the page is not an account's sign-in form. Nothing is filled from then on. */
   private declined: DeclineReason | undefined;
+  /** An agent's login: the password is in and its sign-in button is disabled; it is looked at again until this time. */
+  private buttonWaitUntil: number | undefined;
+  private buttonTimer: ReturnType<typeof setTimeout> | undefined;
   private usernameTimer: ReturnType<typeof setTimeout> | undefined;
   /** Change mode: the boxes already filled, so a later look does not write over what the person typed since. */
   private readonly filled = new Set<HTMLInputElement>();
@@ -84,6 +90,8 @@ class Session {
     const result: FillResult = { username: this.usernameEl !== null, password: this.passwordFilled };
     if (this.submitted) result.submitted = true;
     if (this.unsent !== undefined) result.unsent = this.unsent;
+    // Whether the form went is told later, as for a password that went in late.
+    if (this.buttonWaitUntil !== undefined) result.sending = true;
     // A fill with a new password keeps looking: a page may show or enable its confirm box only once the new one is filled.
     if (!this.passwordFilled || this.msg.newPassword !== undefined) this.watch();
     if (!this.passwordFilled) this.planUsernameSubmit();
@@ -105,8 +113,8 @@ class Session {
           return;
         }
         if (this.passwordFilled) {
-          this.stop();
-          this.env.notifyPasswordFilled(this.submitted, this.unsent);
+          this.stopWatching();
+          this.notifyFilled();
           return;
         }
       }
@@ -118,6 +126,13 @@ class Session {
   }
 
   stop(): void {
+    this.stopWatching();
+    if (this.buttonTimer !== undefined) clearTimeout(this.buttonTimer);
+    this.buttonTimer = undefined;
+  }
+
+  /** Stops looking for fields; a wait for a disabled sign-in button goes on. */
+  private stopWatching(): void {
     this.observer?.disconnect();
     this.observer = undefined;
     if (this.poll !== undefined) clearInterval(this.poll);
@@ -137,7 +152,8 @@ class Session {
     const { username, password } = findLoginFields(this.env.document);
     // A standing fill looks before it fills anything: only an account's sign-in form takes it.
     if (this.msg.standing === true) {
-      this.declined = this.declineReason(username, password);
+      // Only a box that says it is for a username counts: a text box next to a password may as well ask to type DELETE.
+      this.declined = this.declineReason(username && looksLikeUsername(username) ? username : null, password);
       if (this.declined !== undefined) return;
     }
     if (username && username !== this.usernameEl) {
@@ -151,9 +167,39 @@ class Session {
       if (this.msg.submit === true && !this.submitted && !this.sent.password) {
         this.submitted = submitForm(password);
         if (this.submitted) this.sent.password = true;
+        else if (hasDisabledSignInButton(password)) this.waitForButton(password);
         else this.unsent = 'no-sign-in-button';
       }
     }
+  }
+
+  /**
+   * The sign-in button shows but is disabled: look again every 100 ms for up to a second, within the fill's time, and
+   * press it once it is enabled. Never anything else: still disabled then, the form is not sent.
+   */
+  private waitForButton(password: HTMLInputElement): void {
+    this.buttonWaitUntil = Math.min(this.now() + SIGN_IN_BUTTON_WAIT_MS, this.deadline);
+    const look = (): void => {
+      this.buttonTimer = undefined;
+      if (!this.sent.password && password.isConnected && this.now() <= (this.buttonWaitUntil ?? 0)) {
+        if (submitForm(password)) {
+          this.submitted = true;
+          this.sent.password = true;
+        } else if (hasDisabledSignInButton(password)) {
+          this.buttonTimer = setTimeout(look, SIGN_IN_BUTTON_POLL_MS);
+          return;
+        }
+      }
+      if (!this.submitted) this.unsent = 'no-sign-in-button';
+      this.buttonWaitUntil = undefined;
+      this.env.notifyPasswordFilled(this.submitted, this.unsent);
+    };
+    this.buttonTimer = setTimeout(look, SIGN_IN_BUTTON_POLL_MS);
+  }
+
+  /** The password went in after the answer was sent: the background hears it now, or once the wait for the button ends. */
+  private notifyFilled(): void {
+    if (this.buttonWaitUntil === undefined) this.env.notifyPasswordFilled(this.submitted, this.unsent);
   }
 
   /**
@@ -235,8 +281,8 @@ class Session {
       // A username-only step that rendered after the fill arrived gets its Next too.
       if (!this.passwordFilled) this.planUsernameSubmit();
       if (this.passwordFilled && !before) {
-        if (!change) this.stop();
-        this.env.notifyPasswordFilled(this.submitted, this.unsent);
+        if (!change) this.stopWatching();
+        this.notifyFilled();
       }
     };
     // At most one scan per 100 ms however busy the page is. Only added and removed nodes wake it; a field shown by a

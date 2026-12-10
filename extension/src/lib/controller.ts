@@ -98,6 +98,8 @@ interface Entry extends Credentials {
   loginId?: string;
   /** An agent's login a standing permission let through: it goes only into an account's sign-in form. */
   standing: boolean;
+  /** The password is in and the page waits for its sign-in button; a `filled` message says how that ended. */
+  sending?: boolean;
 }
 
 /**
@@ -482,7 +484,7 @@ export class FillController {
     if (!entry) return;
     // An agent's login dropped before its password went in (it ran out, the tab closed, another fill replaced it) says
     // so, rather than leave the app to guess. After the password went in, `report` is already off.
-    if (entry.report) this.sendResult(entry, 'no-fields');
+    if (entry.report) this.sendResult(entry, entry.sending === true ? 'filled' : 'no-fields');
     this.timers.clearTimeout(entry.expiry);
     this.entries.delete(tabId);
   }
@@ -540,6 +542,11 @@ export class FillController {
         if (result?.declined !== undefined) {
           this.declined(entry, result.declined, frame.url);
         } else if (result?.password && this.entries.get(tabId) === entry) {
+          // The page waits a moment for a disabled sign-in button, and says how it went in a `filled` message.
+          if (result.sending === true) {
+            entry.sending = true;
+            return;
+          }
           this.passwordIn(entry, result.submitted === true, result.unsent);
           this.drop(tabId);
         }
