@@ -109,7 +109,7 @@ extension VaultBroker {
         // One window at a time per agent session, as for a use. The proposal is kept from here on, whatever happens.
         await acquire(caller.sessionKey)
         defer { release(caller.sessionKey) }
-        if Task.isCancelled || vault.agentVaultLocked || limiter.isBlocked(caller.sessionKey, now: clock()) { return pending() }
+        if Task.isCancelled || vault.agentVaultLocked || limiter.blocksPrompt(for: caller, now: clock()) { return pending() }
         let prompt = AgentApprovalPrompt(
             id: UUID(), kind: .save, raw: false, agent: caller.agentName, signature: caller.signatureText, agentPID: caller.agent?.pid,
             startedIn: Self.startedIn(caller), command: nil, program: nil, project: caller.project, reason: proposal.reason,
@@ -135,7 +135,7 @@ extension VaultBroker {
                 return pending()
             }
         case .deny:
-            limiter.recordDenial(caller.sessionKey, now: clock())
+            limiter.recordDenial(by: caller, now: clock())
             // Rejected, even if the write fails: the agent is told so, and the owner's list still offers Reject.
             _ = await saves.reject(proposal.id)
             log(request, caller: caller, outcome: .rejected, items: labels, delivery: delivery)

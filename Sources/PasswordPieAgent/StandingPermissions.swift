@@ -95,7 +95,7 @@ public final class StandingPermissions: AgentGrantStore {
 
     public func lastingChoice(for query: AgentGrantQuery) -> AgentLastingChoice {
         guard !query.raw else { return .notOffered }
-        if query.kind == .login, query.site != nil { return query.caller.agent == nil ? .sessionOnly : .offered }
+        if query.kind == .login, query.site != nil { return query.caller.holdsLongGrants ? .offered : .sessionOnly }
         guard query.kind == .use else { return .notOffered }
         switch program(for: query) {
         case .asksEveryTime(let why):
@@ -103,7 +103,7 @@ public final class StandingPermissions: AgentGrantStore {
         case .bound(let binding):
             if offered.count > 64 { offered.removeAll() }
             offered[query.id] = binding
-            return query.caller.agent == nil ? .sessionOnly : .offered
+            return query.caller.holdsLongGrants ? .offered : .sessionOnly
         }
     }
 
@@ -112,7 +112,7 @@ public final class StandingPermissions: AgentGrantStore {
         let shown = offered.removeValue(forKey: query.id)
         if query.kind == .login { return approvedLogin(query, decision: decision) }
         guard case .allowLasting(let selected, let length) = decision, !query.raw, query.kind == .use, hasPremium(),
-              length == .session || query.caller.agent != nil,
+              length == .session || query.caller.holdsLongGrants,
               // What the owner saw when the window opened, and the files are still the same now.
               let shown, case .bound(let binding) = program(for: query), binding.key == shown.key else { return nil }
         let chosen = query.secrets.enumerated().filter { selected.contains($0.offset) }.map(\.element)
@@ -130,7 +130,7 @@ public final class StandingPermissions: AgentGrantStore {
     /// A login grant: the item the owner picked, its site, this agent; no program and no project to bind.
     private func approvedLogin(_ query: AgentGrantQuery, decision: AgentApprovalDecision) -> String? {
         guard case .allowLasting(let selected, let length) = decision, !query.raw, hasPremium(), let site = query.site,
-              length == .session || query.caller.agent != nil else { return nil }
+              length == .session || query.caller.holdsLongGrants else { return nil }
         let chosen = query.secrets.enumerated().filter { selected.contains($0.offset) }.map(\.element)
         guard chosen.count == 1 else { return nil }
         let grant = AgentGrant(
@@ -161,7 +161,8 @@ public final class StandingPermissions: AgentGrantStore {
         change { $0.removeAll { _ in true } }
     }
 
-    /// Agent access was turned off: every "this agent session" grant ends. The others stay and do nothing while it is off.
+    /// Agent access was turned off: every "this agent session" grant of this Mac ends. The others stay and do nothing
+    /// while it is off. Another Mac's session grants are that Mac's: its own switch and its own agents end them.
     public func endSessions() {
         sessionsEndedAt = clock()
         pending.removeAll { $0.grant.session != nil }
@@ -169,14 +170,16 @@ public final class StandingPermissions: AgentGrantStore {
             endSessionsAtUnlock = true
             return
         }
-        change { $0.removeAll { $0.session != nil } }
+        let mac = mac
+        change { $0.removeAll { $0.mac == mac && $0.session != nil } }
     }
 
     /// The vault was unlocked: what had to wait for it is written now.
     public func unlocked() {
         guard endSessionsAtUnlock, read() != nil else { return }
         endSessionsAtUnlock = false
-        change { $0.removeAll { $0.session != nil } }
+        let mac = mac
+        change { $0.removeAll { $0.mac == mac && $0.session != nil } }
     }
 
     /// Applies `edit` after dropping what has ended: grants past their time, and this Mac's session grants whose agent quit.

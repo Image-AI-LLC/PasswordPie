@@ -129,10 +129,89 @@ final class VaultBrokerTests: XCTestCase {
         let fourth = await broker.handle(.use([env("pp://Agents/Token")]), from: Callers.make())
         XCTAssertEqual(fourth.errorCode, .tooManyRequests)
         XCTAssertEqual(approver.prompts.count, 3)
-        // Another agent session is not blocked.
+        // Another agent program is not blocked.
         approver.script = [.allow([0])]
-        let other = await broker.handle(.use([env("pp://Agents/Token")]), from: Callers.make(session: "agent:300:3"))
+        let other = await broker.handle(.use([env("pp://Agents/Token")]), from: Callers.make(session: "agent:300:3", agent: "codex"))
         XCTAssertNil(other.errorCode)
+    }
+
+    /// The denials count for the agent program as well: starting a new session of it does not start the count again.
+    /// Requests with no agent are one program.
+    func testDenialsCountForTheAgentProgramAcrossItsSessions() async {
+        let broker = broker()
+        approver.script = [.deny, .deny, .deny]
+        for index in 0..<3 {
+            let answer = await broker.handle(.use([env("pp://Agents/Token")]), from: Callers.make(session: "agent:\(300 + index):1"))
+            XCTAssertEqual(answer.errorCode, .denied)
+        }
+        let fresh = await broker.handle(.use([env("pp://Agents/Token")]), from: Callers.make(session: "agent:400:1"))
+        XCTAssertEqual(fresh.errorCode, .tooManyRequests, "a new session of the same program")
+        XCTAssertEqual(approver.prompts.count, 3)
+        XCTAssertEqual(activity.records.last?.outcome, .tooManyRequests)
+
+        func typed(_ session: Int) -> AgentCaller {
+            var caller = Callers.make(session: "session:\(session):1")
+            caller.agent = nil
+            return caller
+        }
+        approver.script = [.deny, .deny, .deny]
+        for index in 0..<3 {
+            let answer = await broker.handle(.use([env("pp://Agents/Token")]), from: typed(500 + index))
+            XCTAssertEqual(answer.errorCode, .denied)
+        }
+        let again = await broker.handle(.use([env("pp://Agents/Token")]), from: typed(600))
+        XCTAssertEqual(again.errorCode, .tooManyRequests, "a new POSIX session with no agent")
+        XCTAssertEqual(approver.prompts.count, 6)
+        approver.script = [.allow([0])]
+        let other = await broker.handle(.use([env("pp://Agents/Token")]), from: Callers.make(session: "agent:700:1", agent: "codex"))
+        XCTAssertNil(other.errorCode, "another program still asks")
+    }
+
+    /// A blocked program gets no window in any session; what a standing permission covers still goes through in a
+    /// session that is not itself blocked.
+    func testAProgramBlockStopsWindowsNotStandingPermissions() async {
+        let broker = broker(grants: GrantEverything())
+        approver.script = [.deny, .deny, .deny]
+        for index in 0..<3 { _ = await broker.handle(.read("pp://Agents/Token"), from: Callers.make(session: "agent:\(300 + index):1")) }
+        let raw = await broker.handle(.read("pp://Agents/Token"), from: Callers.make(session: "agent:400:1"))
+        XCTAssertEqual(raw.errorCode, .tooManyRequests)
+        let granted = await broker.handle(.use([env("pp://Agents/Token")]), from: Callers.make(session: "agent:400:1"))
+        XCTAssertNil(granted.errorCode)
+        XCTAssertEqual(granted.secrets?.first?.value, planted)
+        XCTAssertEqual(approver.prompts.count, 3)
+    }
+
+    /// At most three approval windows at once, whatever their sessions and agents: the rest wait their turn.
+    func testAtMostThreeWindowsAtOnce() async {
+        XCTAssertEqual(VaultBroker.maxWindows, 3)
+        let broker = broker()
+        let tasks = (0..<5).map { index in
+            Task { await broker.handle(.use([self.env("pp://Agents/Token")]), from: Callers.make(session: "agent:\(600 + index):1", agent: "agent\(index)")) }
+        }
+        let three = await eventually { self.approver.showing == 3 }
+        XCTAssertTrue(three)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(approver.showing, 3, "the fourth and fifth wait")
+        XCTAssertEqual(approver.prompts.count, 3)
+        for answered in 1...5 {
+            approver.answer(.allow([0]))
+            let expected = min(5, 3 + answered)
+            let next = await eventually { self.approver.prompts.count == expected && self.approver.showing == 5 - answered - (5 - expected) }
+            XCTAssertTrue(next, "after \(answered) answered: \(approver.prompts.count) shown in all, \(approver.showing) open")
+            XCTAssertLessThanOrEqual(approver.showing, 3)
+        }
+        for task in tasks {
+            let answer = await task.value
+            XCTAssertNil(answer.errorCode)
+        }
+        // The turns were all given back: three more open at once.
+        let more = (0..<3).map { index in
+            Task { await broker.handle(.use([self.env("pp://Agents/Token")]), from: Callers.make(session: "agent:\(700 + index):1", agent: "agent\(index)")) }
+        }
+        let again = await eventually { self.approver.showing == 3 }
+        XCTAssertTrue(again)
+        for _ in 0..<3 { approver.answer(.deny) }
+        for task in more { _ = await task.value }
     }
 
     func testTheBlockEndsAfterTenMinutes() async {
