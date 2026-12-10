@@ -378,7 +378,10 @@ What used to block a store build, and where each one stands:
    the folder holding the import is allowed when it is opened.
 3. **Fill by typing and the browser URL read** use `AXIsProcessTrusted`, `CGEventPost` and the Accessibility API. A
    sandboxed app can be granted Accessibility; not yet confirmed on a store build. If it does not work, the store build
-   hides Fill by typing; filling in Safari goes through the extension and needs no Accessibility.
+   hides Fill by typing; filling in Safari goes through the extension and needs no Accessibility. Return typing into an
+   app's password box (UX.md, "Return types into an app's password box") reads the focused element of the app in front
+   and types the same way, so it depends on the same answer; without Accessibility it is simply off, and Return copies
+   or opens the website as before.
 4. **Touch ID.** Works in the sandbox with the legacy keychain, as above. The data-protection keychain is not needed.
 5. **In-app purchase.** Built: see "Premium". What is left is in App Store Connect, under "Before Premium can be sold".
 6. **Site-ranking data.** The Majestic Million is CC BY 3.0, which allows commercial use with attribution; About and the

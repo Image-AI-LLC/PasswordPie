@@ -330,6 +330,10 @@ final class VaultSession: ObservableObject {
     /// (`BrowserBridge.signInPageCheck`). Nil when the app the fill is for is no browser in front. Otherwise a check to
     /// start once the panel has given the keyboard back; it answers on the main actor.
     var signInPageCheck: ((VaultEntry, String?) -> ((@escaping @MainActor (Bool) -> Void) -> Void)?)?
+    /// Return over an app whose password box had the caret as the panel opened: right before typing, whether that app
+    /// is still in front with its caret in a password box (`FocusedField.check`). Answers on the main actor. Nil means
+    /// never type there; tests replace it and never read Accessibility.
+    var passwordFieldCheck: ((PasswordFieldTarget, @escaping @MainActor (Bool) -> Void) -> Void)?
     /// Whether PasswordPie may type into other apps. Replaced in tests, which never ask for Accessibility.
     var canTypeKeystrokes: () -> Bool = { AXIsProcessTrusted() }
     /// Types into the app that has the keyboard. Replaced in tests, which never type.
@@ -1762,6 +1766,34 @@ final class VaultSession: ObservableObject {
         hidePanel?()
         guard mode != .open else { return }
         afterFillPause(delay) { [weak self] in self?.typeKeystrokes(keystrokes) }
+    }
+
+    /// Return on a login over an app whose password box had the caret as the panel opened: the panel closes, and once
+    /// the app has the keyboard back and still has its caret in a password box, only the password is typed there. No
+    /// username, no Tab, no Return, nothing on the clipboard. Anything else runs `usual`, what Return did before: at once
+    /// when this cannot type at all, after the check when the caret moved. Never asks for Accessibility.
+    /// See "Return types into an app's password box" in docs/UX.md.
+    func typePassword(_ id: UUID, into field: PasswordFieldTarget, otherwise usual: @escaping @MainActor () -> Void) {
+        guard let check = passwordFieldCheck, let entry = entry(id), !entry.password.isEmpty, canTypeKeystrokes() else {
+            usual()
+            return
+        }
+        hidePanel?()
+        afterFillPause(Self.focusPause) { [weak self] in
+            check(field) { stillThere in
+                guard let self else { return }
+                guard stillThere, let entry = self.entry(id), !entry.password.isEmpty else {
+                    usual()
+                    return
+                }
+                // Typed first: nothing (such as writing the usage file) may come between the check and the keys.
+                self.typeKeystrokes([.text(entry.password)])
+                self.onActivity?()
+                self.recordUse(id)
+                // The app the panel was over, not whatever is in front once it closed.
+                self.notePasswordUse(of: entry, in: field.app)
+            }
+        }
     }
 
     /// How long the panel takes to give the keyboard back to the app that was in front.
