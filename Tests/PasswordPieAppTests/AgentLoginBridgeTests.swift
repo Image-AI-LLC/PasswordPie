@@ -36,7 +36,7 @@ final class AgentLoginBridgeTests: XCTestCase {
         setenv("PASSWORDPIE_DB", directory.appendingPathComponent("test.kdbx").path, 1)
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
         // The switch is turned on by the test's database, not by the migration (AgentSwitchTests).
-        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.set(true, forKey: VaultSession.agentSwitchMigratedKey)
         session = VaultSession(writes: .inline)
         session.restore()
         session.passwordDraft = "pw"
@@ -61,8 +61,8 @@ final class AgentLoginBridgeTests: XCTestCase {
     override func tearDownWithError() throws {
         unsetenv("PASSWORDPIE_DB")
         unsetenv("PASSWORDPIE_USAGE")
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintsKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentHintsKey)
         try? FileManager.default.removeItem(at: directory)
     }
 

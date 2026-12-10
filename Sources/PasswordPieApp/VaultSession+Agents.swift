@@ -9,6 +9,21 @@ import PasswordPieCore
 /// Recycle Bin. Sharing and the switch are kept in each database's own custom data, so they move with the file, are under
 /// the master key, and cannot be widened by writing the app's preferences.
 extension VaultSession: AgentVault {
+    /// Where the agent preferences below are kept: the app's own preferences. A test process keeps them in a suite of its
+    /// own checkout instead, as every test process on a Mac shares one preferences domain and the hint is one preference
+    /// each session rewrites.
+    static let agentDefaults: UserDefaults = {
+        #if DEBUG
+        if ChromeSnapshotSource.inTestProcess {
+            // FNV-1a over this file's path: stable across runs, different for each checkout.
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            for byte in #filePath.utf8 { hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3 }
+            if let suite = UserDefaults(suiteName: "PasswordPieTests.agents." + String(hash, radix: 16)) { return suite }
+        }
+        #endif
+        return .standard
+    }()
+
     static let agentDatabaseKey = "agentDatabasePath"
     static let agentKeepUnlockedKey = "agentKeepUnlocked"
     /// Set once this Mac has decided which switches the version with the switch turns on (docs/ONE_COPY.md, "Default
@@ -24,7 +39,7 @@ extension VaultSession: AgentVault {
     func agentHint(_ path: String) -> Bool? { Self.storedAgentHints[path] }
 
     static var storedAgentHints: [String: Bool] {
-        (UserDefaults.standard.dictionary(forKey: agentHintsKey) ?? [:]).compactMapValues { $0 as? Bool }
+        (VaultSession.agentDefaults.dictionary(forKey: agentHintsKey) ?? [:]).compactMapValues { $0 as? Bool }
     }
 
     /// Drops the hint of a database that leaves the list.
@@ -36,9 +51,9 @@ extension VaultSession: AgentVault {
 
     private static func storeAgentHints(_ hints: [String: Bool]) {
         if hints.isEmpty {
-            UserDefaults.standard.removeObject(forKey: agentHintsKey)
+            VaultSession.agentDefaults.removeObject(forKey: agentHintsKey)
         } else {
-            UserDefaults.standard.set(hints, forKey: agentHintsKey)
+            VaultSession.agentDefaults.set(hints, forKey: agentHintsKey)
         }
     }
 
@@ -58,15 +73,15 @@ extension VaultSession: AgentVault {
         let choice: String? = path == databaseURL.path || !databasePaths.contains(path) ? nil : path
         agentDatabaseChoice = choice
         if let choice {
-            UserDefaults.standard.set(choice, forKey: Self.agentDatabaseKey)
+            VaultSession.agentDefaults.set(choice, forKey: Self.agentDatabaseKey)
         } else {
-            UserDefaults.standard.removeObject(forKey: Self.agentDatabaseKey)
+            VaultSession.agentDefaults.removeObject(forKey: Self.agentDatabaseKey)
         }
     }
 
     func setKeepAgentDatabaseUnlocked(_ on: Bool) {
         agentKeepUnlocked = on
-        UserDefaults.standard.set(on, forKey: Self.agentKeepUnlockedKey)
+        VaultSession.agentDefaults.set(on, forKey: Self.agentKeepUnlockedKey)
     }
 
     /// "Keep unlocked while this Mac is awake" is in force: the setting is on, agent access is on, exactly one database is
@@ -129,7 +144,7 @@ extension VaultSession: AgentVault {
     var agentLockedDatabasePaths: [String] {
         let open = Set(locked ? [] : openedFiles.map(\.url.path))
         let hints = Self.storedAgentHints
-        let migrated = UserDefaults.standard.bool(forKey: Self.agentSwitchMigratedKey)
+        let migrated = VaultSession.agentDefaults.bool(forKey: Self.agentSwitchMigratedKey)
         let fallback = migrated ? nil : agentDatabasePath
         return databasePaths.filter { path in (hints[path] == true || path == fallback) && !open.contains(path) }
     }
@@ -203,7 +218,7 @@ extension VaultSession: AgentVault {
     func publishAgentSwitches() {
         var switches: [String: Bool] = [:]
         let listed = Set(databasePaths)
-        let stored = UserDefaults.standard.dictionary(forKey: Self.agentHintsKey)
+        let stored = VaultSession.agentDefaults.dictionary(forKey: Self.agentHintsKey)
         var hints = Self.storedAgentHints.filter { listed.contains($0.key) }
         for file in openedFiles {
             let path = file.url.path
@@ -227,7 +242,7 @@ extension VaultSession: AgentVault {
     /// never writes from inside another write; one failed attempt per unlock.
     private func scheduleAgentSwitchWork() {
         guard !agentSwitchMigrating, agentSwitchMigrationFailed != catalogGeneration else { return }
-        if UserDefaults.standard.bool(forKey: Self.agentSwitchMigratedKey) {
+        if VaultSession.agentDefaults.bool(forKey: Self.agentSwitchMigratedKey) {
             let now = Date()
             guard openedFiles.contains(where: { Self.needsOffRecord($0.vault.customData, now: now) }) else { return }
         } else {
@@ -252,7 +267,7 @@ extension VaultSession: AgentVault {
     private func migrateAgentSwitches() {
         let generation = catalogGeneration
         let now = Date()
-        let migrated = UserDefaults.standard.bool(forKey: Self.agentSwitchMigratedKey)
+        let migrated = VaultSession.agentDefaults.bool(forKey: Self.agentSwitchMigratedKey)
         if migrated {
             // After this Mac's migration: only explicit off records, never on.
             let decisions: [(path: String, on: Bool)] = locked ? [] : openedFiles
@@ -284,7 +299,7 @@ extension VaultSession: AgentVault {
             guard let self else { return }
             self.agentSwitchMigrating = false
             if decided {
-                UserDefaults.standard.set(true, forKey: Self.agentSwitchMigratedKey)
+                VaultSession.agentDefaults.set(true, forKey: Self.agentSwitchMigratedKey)
             } else {
                 self.agentSwitchMigrationFailed = generation
             }

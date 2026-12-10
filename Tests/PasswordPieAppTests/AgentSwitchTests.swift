@@ -18,7 +18,7 @@ final class AgentSwitchTests: XCTestCase {
     private var cancellables: Set<AnyCancellable> = []
     private let agentsValue = "switch-agents-value-5521"
     private let personalValue = "switch-personal-value-6630"
-    private let defaults = UserDefaults.standard
+    private let defaults = VaultSession.agentDefaults
 
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-switch-\(UUID().uuidString)", isDirectory: true)

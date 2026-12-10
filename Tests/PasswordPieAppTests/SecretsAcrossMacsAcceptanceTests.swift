@@ -38,10 +38,10 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
         try FileManager.default.createDirectory(at: socketFolder, withIntermediateDirectories: true)
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
         for url in [macbookFile, m2File] { UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(url.path)") }
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentDatabaseKey)
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentDatabaseKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
         // The switch is turned on by the test's database, not by the migration (AgentSwitchTests).
-        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.set(true, forKey: VaultSession.agentSwitchMigratedKey)
         macbookPrompts = ScriptedMergePrompts()
         m2Prompts = ScriptedMergePrompts()
     }
@@ -58,10 +58,10 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
         for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("mergeSeenChanges.") || key.hasPrefix("mergeHandledCopies.") {
             UserDefaults.standard.removeObject(forKey: key)
         }
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentDatabaseKey)
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintsKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentDatabaseKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentHintsKey)
         if ProcessInfo.processInfo.environment["PASSWORDPIE_ACCEPTANCE_KEEP"] == nil {
             try? FileManager.default.removeItem(at: directory)
         }

@@ -29,7 +29,7 @@ final class AgentSavesTests: XCTestCase {
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
         UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(database.path)")
         // The switch is turned on by the test's database, not by the migration (AgentSwitchTests).
-        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.set(true, forKey: VaultSession.agentSwitchMigratedKey)
     }
 
     override func tearDownWithError() throws {
@@ -38,8 +38,8 @@ final class AgentSavesTests: XCTestCase {
         for key in ["touchIDDeclined", "touchIDEnabled", "touchIDUnlockedAt", "touchIDStale"] {
             UserDefaults.standard.removeObject(forKey: "\(key).\(database.path)")
         }
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintsKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentHintsKey)
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: socketFolder)
     }

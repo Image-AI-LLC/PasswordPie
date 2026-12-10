@@ -38,7 +38,7 @@ final class AgentsDatabaseTests: XCTestCase {
         for url in [personal!, agents!, copy!] { UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(url.path)") }
         clearPreferences()
         // The switches are turned by the tests, not by the migration (AgentSwitchTests).
-        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.set(true, forKey: VaultSession.agentSwitchMigratedKey)
     }
 
     override func tearDownWithError() throws {
@@ -57,7 +57,7 @@ final class AgentsDatabaseTests: XCTestCase {
 
     private func clearPreferences() {
         for key in [VaultSession.agentDatabaseKey, VaultSession.agentKeepUnlockedKey, VaultSession.agentSwitchMigratedKey, VaultSession.agentHintsKey] {
-            UserDefaults.standard.removeObject(forKey: key)
+            VaultSession.agentDefaults.removeObject(forKey: key)
         }
     }
 
@@ -169,7 +169,7 @@ final class AgentsDatabaseTests: XCTestCase {
     private func setHint(_ path: String, _ on: Bool) {
         var hints = VaultSession.storedAgentHints
         hints[path] = on
-        UserDefaults.standard.set(hints, forKey: VaultSession.agentHintsKey)
+        VaultSession.agentDefaults.set(hints, forKey: VaultSession.agentHintsKey)
     }
 
     // MARK: Two databases unlocked at once
@@ -197,6 +197,16 @@ final class AgentsDatabaseTests: XCTestCase {
         session.lock()
         XCTAssertEqual(session.openDatabasePaths, [])
         XCTAssertEqual(session.entries, [])
+    }
+
+    /// A test process keeps the agent preferences in a suite of its own checkout: a hint written through the session is
+    /// not in the shared preferences, where test runs of other checkouts would rewrite it.
+    func testATestProcessKeepsTheAgentPreferencesInASuiteOfItsOwn() async throws {
+        XCTAssertFalse(VaultSession.agentDefaults === UserDefaults.standard)
+        let session = twoDatabases()
+        await turn(session, personal.path, true)
+        XCTAssertEqual(session.agentHint(personal.path), true)
+        XCTAssertNil(UserDefaults.standard.dictionary(forKey: VaultSession.agentHintsKey)?[personal.path])
     }
 
     /// One database open: nothing names it, as before.
@@ -803,10 +813,10 @@ final class AgentsDatabaseTests: XCTestCase {
     func testChoosingTheCurrentDatabaseFollowsTheCurrentOne() {
         let session = twoDatabases()
         session.chooseAgentDatabase(agents.path)
-        XCTAssertEqual(UserDefaults.standard.string(forKey: VaultSession.agentDatabaseKey), agents.path, "a preference of this Mac")
+        XCTAssertEqual(VaultSession.agentDefaults.string(forKey: VaultSession.agentDatabaseKey), agents.path, "a preference of this Mac")
         session.chooseAgentDatabase(personal.path)
         XCTAssertNil(session.agentDatabaseChoice)
-        XCTAssertNil(UserDefaults.standard.string(forKey: VaultSession.agentDatabaseKey))
+        XCTAssertNil(VaultSession.agentDefaults.string(forKey: VaultSession.agentDatabaseKey))
         session.chooseAgentDatabase(agents.path)
         session.forgetDatabase(agents.path)
         XCTAssertEqual(session.agentDatabasePath, personal.path, "removed from the list: back to the current database")
@@ -843,7 +853,7 @@ final class AgentsDatabaseTests: XCTestCase {
         session.agentAccessOn = true
         session.chooseAgentDatabase(agents.path)
         session.setKeepAgentDatabaseUnlocked(true)
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: VaultSession.agentKeepUnlockedKey), "a preference of this Mac")
+        XCTAssertTrue(VaultSession.agentDefaults.bool(forKey: VaultSession.agentKeepUnlockedKey), "a preference of this Mac")
         XCTAssertFalse(session.keepsAgentDatabaseUnlocked, "Personal.kdbx alone, its switch off")
         await turn(session, personal.path, true)
         XCTAssertTrue(session.keepsAgentDatabaseUnlocked, "Personal.kdbx alone, its switch on, though saves go to Agents.kdbx")
