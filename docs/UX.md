@@ -2906,6 +2906,8 @@ approve the command before it runs:
   the list for you. So it does when, by the time the command ends, the place is no longer what you approved: a shared
   item now at the place of a new one, or a value now in what was a new field. The list then shows the place as it is.
   Since you approved the command, its key waits even when the limits on waiting saves are reached.
+  If PasswordPie is still locked a minute after the command ended, the key is dropped and the agent is told so: unlock
+  when the lock screen says an agent is waiting, or have the agent make the key again.
 - No standing permission covers it, and on a Mac that keeps the agents database unlocked the window still asks you. An
   agent working there alone pipes its command into `passwordpie save` instead.
 

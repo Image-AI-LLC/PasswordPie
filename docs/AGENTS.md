@@ -503,7 +503,8 @@ and the last is `password`, `username`, `url` or `notes`; else the last part is 
 its code. The names the owner decides on (a new item's folders and title, the field's name) may not hold a character
 that does not show as itself (`VaultBroker.showsAsItself`, the characters a command save's command is shown with
 spelled out: a zero-width space, a direction mark, a word joiner, a no-break space…): `usage`, "A name in the
-reference holds a character that does not show as itself."
+reference holds a character that does not show as itself." Combining marks and letters of another script that look
+like these are not told apart, in a name or in a command.
 
 **Applying it** (the app's `AgentSaveApply`, when the owner saves: in the window, `AgentSaveStore.saveNow`, which writes
 nothing at all when it fails; from the list, `save`):
@@ -607,7 +608,10 @@ ticket works once: the second request removes it, whatever the answer. It ends w
 another agent session or with another reference is refused (`usage`, "The approval for this command is no longer
 valid. Nothing was saved.", Activity **not understood**) and nothing is written; a wrong caller does not use up another
 caller's ticket. When the agents database locks between the two steps every ticket is voided: the value that then
-arrives is not written into the item but kept as a waiting proposal, and the agent hears `pending`. After waiting for
+arrives is not written into the item but kept as a waiting proposal, and the agent hears `pending`. That needs the
+database open again: the second request waits for an unlock as any request does, and when the database stays locked
+past that wait the agent hears `locked`, the value is dropped (a locked app keeps no value in memory) and the key has
+to be made again. After waiting for
 an unlock, the broker works out the place of the reference again (`savePlace`, the same as the first step): when it
 is another item, another field or another kind of change than the ticket holds (a shared item now at a new item's
 place, a value now in a new field), nothing is written and the value waits, the proposal describing the place as it is
@@ -922,7 +926,7 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | An agent uses `save` to delete, move or rename | It writes one field or attached file; the title, the two-step fields and PasswordPie's own fields cannot be named; no message deletes or moves | Overwriting a field's value, which the history keeps |
 | A save's value leaks | It travels only from the tool to the app; it is in no answer, log, activity line or window; until the owner answers it is only in the app's memory, and while waiting it is inside the encrypted database; saving or rejecting drops it from the proposal | The command that printed it (its own logs, a shell history if typed) |
 | An agent makes `passwordpie_save` run any command | Nothing runs until the owner approved it with Touch ID (Run and Save) in a window that shows the whole command (at most 400 characters), the program's path, the folder it runs in and where the output will be saved; rejected or unanswered, it does not run; no standing permission covers it and the window offers none; every step writes an Activity line | The approved command runs as the user, outside whatever sandbox the agent host applies to the agent, so the owner's reading of the command is the control; the window shows the command, not what a script or program it names does, and a script's content is not bound between the approval and the run; its standard error, with the value concealed, goes back to the agent |
-| Saves fill the owner's screen or the list | Nothing is kept until the owner answers, except Decide Later, a window nobody answers in 2 minutes, or a Mac that keeps the database unlocked; at most 5 waiting per agent, 5 kept waiting per agent per hour and 20 in all, refused before any window; one window per agent session; Reject All in one write | An agent can still make the owner see windows up to these limits. A save rejected, or whose tool hung up, is gone with its value: the agent must make the key again |
+| Saves fill the owner's screen or the list | Nothing is kept until the owner answers, except Decide Later, a window nobody answers in 2 minutes, or a Mac that keeps the database unlocked; at most 5 waiting per agent, 5 kept waiting per agent per hour and 20 in all, refused before any window; one window per agent session; Reject All in one write | An agent can still make the owner see windows up to these limits. A save rejected, or whose tool hung up, or a command's output that arrives while the database stays locked, is gone with its value: the agent must make the key again |
 
 What cannot be prevented: a command that receives a secret can do anything with it; code running as the same user can,
 with effort, read what a command was given; a raw value given to an agent stays in its transcript, and with a hosted
