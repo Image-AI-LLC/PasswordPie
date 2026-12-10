@@ -456,7 +456,8 @@ final class AgentLoginTests: XCTestCase {
         let grants = AgentGrants(customData: database.customData).all
 
         logins.ends = [.needsOwner(AgentLoginRecheck(reason: .passwordOnly, path: "/settings/delete"))]
-        approver.script = [.allow([0])]
+        // Even a lasting answer (the window offers none) records nothing for that page.
+        approver.script = [.allowLasting([0], .days30)]
         let answer = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
         XCTAssertEqual(answer.login?.outcome, .submitted)
         XCTAssertEqual(answer.by, "once")
