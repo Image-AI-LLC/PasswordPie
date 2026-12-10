@@ -110,10 +110,11 @@ Script text is dropped from the record when it is answered or expires. It is nev
 |---|---|---|
 | Script text of one request | 16 KiB | Recorded without the text; the dialog says the owner cannot see what will run |
 | One record without its texts, as JSON | 16 KiB | Not recorded |
-| Records in one database | 100 | The oldest answered one is dropped; when none can be, not recorded |
+| Records in one database | 100 | The oldest answered one that may be dropped (below) is dropped early; when none may be, not recorded |
 
-An answered record is kept for 30 days after its last change, and longer while the permission it made is in force or
-while its rejection still keeps the same request from being recorded. Then the next write of the record drops it.
+An answered record is kept for 30 days after its last change. It is never dropped while the permission it made is in
+force (the permission counts only while its record is there, "What counts") or while its rejection still keeps the same
+request from being recorded. After that the next write of the record drops it.
 
 ## 2. Merging
 
@@ -130,11 +131,13 @@ read as plain JSON as they are). Two copies of the database are merged record by
 - **Approved on one Mac and rejected on another is rejected.** An approval that meets an expiry is expired: it came too
   late.
 - **Two approvals that differ** (two Macs both allowed it): the one whose permission ends sooner counts; with the same
-  end, the one whose `answer` sorts first as text. The other Mac's permission stops counting ("What counts").
-- `first` is the earlier of the two and `asked` the later. `texts` and `withoutText` are kept only while the merged
-  state is waiting.
+  end, the one whose `answer` sorts first as text. The other Mac's permission stops counting ("What counts"). Two
+  rejections that differ: the `answer` that sorts first as text.
+- `first` is the earlier of the two and `asked` the later; `used` the earlier. `texts` and `withoutText` are kept only
+  while the merged state is waiting.
 - **Two copies of one record that differ in what was asked** (`ask`, or the texts while it waits) are not the same
-  request. The record is rejected, with the `ask` that sorts first as text.
+  request. The merged record keeps the `ask` that sorts first as text, and its state is rejected, or used when a copy
+  already said used: never waiting or approved.
 - A value this version cannot read is left as it is in the copy merged into, and ignored in the other, as for the
   other records.
 
@@ -147,8 +150,9 @@ agreeing:
 1. A Mac that shows the list, or is asked to approve, counts 48 hours from `asked` by its own clock. Past that it does
    not list the record and cannot approve it. Clocks that differ move this by the difference and nothing else.
 2. The state `expired` is written by one Mac only: the one that recorded the request, whose clock wrote `asked`. It
-   writes it one hour late, at `asked` plus 49 hours. An approval made in time on a Mac whose clock is less than an
-   hour off therefore never meets an expiry.
+   writes it one hour late, at `asked` plus 49 hours, and until then the record is still that request to it: a repeat
+   in that hour brings `asked` up to date and makes no second record. An approval made in time on a Mac whose clock is
+   less than an hour off therefore never meets an expiry.
 3. When the two do meet, the result is in the order above: expired. The job asks again and a new request is recorded.
    Nothing is ever approved after its expiry was written, and no record changes back and forth.
 
@@ -346,9 +350,11 @@ synced, replaced whole on each change:
 | Requests rejected: subject, when this Mac learned of it | The 7 days after a rejection |
 | When new records were made in the last 24 hours | The limit of 10 a day |
 
-Entries are dropped a day after the time they guard has passed. **When the file is missing or cannot be read, every
-one-use grant the database holds for this Mac counts as used**, and is written so: PasswordPie cannot tell a new
-installation from a lost file, and takes the reading that hands out nothing twice. The owner approves once more.
+Entries are dropped a day after the time they guard has passed. The file is made, empty, when this version first
+starts, so from then on a file that is missing or cannot be read is a lost one. **A lost file uses up every one-use
+grant for this Mac that was made before the loss was noticed**: the new file records that moment, and a one-use grant
+made before it counts as used, whether the database holds it now or an older copy brings it later. PasswordPie cannot
+know which of them were used, and takes the reading that hands out nothing twice. The owner approves once more.
 
 ## 7. Activity
 
@@ -414,8 +420,8 @@ Where the requirement left a choice, the one that hands out less was taken. The 
 6. A repeat brings `asked` up to date at most every 12 hours. (Every repeat writes the file: a job retrying each
    minute would rewrite the database each minute.)
 7. At most 10 new records a day per Mac. (Only the 5 waiting: each Reject All would then make room for 5 more at once.)
-8. Missing or unreadable local state uses up every one-use grant for this Mac. (Start empty: a lost file would then
-   let an older copy of the database bring a used grant back.)
+8. Lost or unreadable local state uses up every one-use grant for this Mac made before the loss was noticed. (Start
+   empty: a lost file would then let an older copy of the database bring a used grant back.)
 9. A one-use grant is a new length, `once`, which a build before this one cannot read and therefore never uses. (An
    existing length with a mark beside it: an older build would use it for 7 days.)
 10. The dialog's rows cannot be unticked. (As in the window: a permission for fewer secrets never covers the next run.)
@@ -428,8 +434,8 @@ Where the requirement left a choice, the one that hands out less was taken. The 
     titles: the dialog would then show a name the item may no longer have.)
 15. Script text is dropped once the record is answered. (Keep it for the grant's life: more of the project's files in
     the database for longer, for nothing the permission needs.)
-16. Local state is a file of this Mac's user, as Activity is. (The keychain: stronger against other programs of the
-    same user, at the price of a keychain prompt on a Mac nobody sits at.)
+16. Local state is a file of this Mac's user, as Activity is. (The keychain: harder for other programs of the same
+    user to change, and one more thing that can fail on a Mac nobody sits at. Not measured.)
 
 ## What remains
 
