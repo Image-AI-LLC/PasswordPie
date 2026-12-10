@@ -3,8 +3,8 @@ import Foundation
 import IOKit
 
 /// The broker's grant store: standing permissions kept in the open database's custom data. The app hands it how to read
-/// and change that custom data, and its own Premium check; nothing in a request says anything about Premium. "This agent
-/// session" is free; a grant that outlives the session is made and used only with Premium. See docs/AGENTS.md,
+/// and change that custom data, and its own Premium check; nothing in a request says anything about Premium. "This
+/// agent session" is free; a grant that outlives the session is made and used only with Premium. See docs/AGENTS.md,
 /// "Standing permissions".
 @MainActor
 public final class StandingPermissions: AgentGrantStore {

@@ -1,9 +1,10 @@
 import Foundation
 
-// Standing permissions ("do not ask me every time"; "this agent session" is free, longer is Premium). A grant covers a later request only when the items and
-// fields, the delivery, the agent, the project, the program and this Mac all match, and its time has not run out. Grants
-// are kept in the database's custom data (Decided 2), never in the app's preferences, so `defaults write` cannot add one.
-// Only the approval window, after Touch ID, creates one. See docs/AGENTS.md, "Standing permissions".
+// Standing permissions ("do not ask me every time"; "this agent session" is free, longer is Premium). A grant covers a
+// later request only when the items and fields, the delivery, the agent, the project, the program and this Mac all
+// match, and its time has not run out. Grants are kept in the database's custom data (Decided 2), never in the app's
+// preferences, so `defaults write` cannot add one. Only the approval window, after Touch ID, creates one. See
+// docs/AGENTS.md, "Standing permissions".
 
 /// How long a standing permission lasts. 30 days is the most.
 public enum AgentGrantLength: String, Codable, CaseIterable, Sendable {

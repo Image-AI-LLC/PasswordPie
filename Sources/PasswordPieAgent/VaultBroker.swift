@@ -179,7 +179,8 @@ public enum AgentApprovalDecision: Equatable, Sendable {
     case deny
     /// The rows the owner left ticked, by index. Confirmed with Touch ID or the login password.
     case allow(Set<Int>)
-    /// Allowed, and the same request needs no window for `length` (a standing permission; longer than the agent session is Premium). Confirmed the same.
+    /// Allowed, and the same request needs no window for `length` (a standing permission; longer than the agent session
+    /// is Premium). Confirmed the same.
     case allowLasting(Set<Int>, AgentGrantLength)
     /// The window went away without an answer: the broker withdrew it, or the vault locked.
     case dismissed

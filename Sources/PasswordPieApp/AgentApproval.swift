@@ -36,8 +36,8 @@ final class SystemOwnerConfirmation: OwnerConfirmation {
 }
 
 /// What the window needs to offer a standing permission: the app's own Premium check (for the lengths that outlive the
-/// agent session; the session is free), the Premium window, and the length chosen last time. Nothing in the request says
-/// anything about Premium.
+/// agent session; the session is free), the Premium window, and the length chosen last time. Nothing in the request
+/// says anything about Premium.
 @MainActor
 struct AgentLastingOptions {
     var hasPremium: () -> Bool
@@ -243,7 +243,7 @@ final class AgentApprovalModel: ObservableObject {
 
     /// Whether choosing `choice` opens the Premium window instead of approving: a length that outlives the session,
     /// without Premium.
-    func needsPremium(_ choice: AgentGrantLength) -> Bool { choice.needsPremium && !isPremium }
+    func opensPremiumWindow(_ choice: AgentGrantLength) -> Bool { choice.needsPremium && !isPremium }
 
     /// The lengths the menu offers: only "this agent session" when no agent was found, or the one found is neither a
     /// known agent nor a program signed by its developer.
@@ -262,7 +262,7 @@ final class AgentApprovalModel: ObservableObject {
 
     /// A length's line in the menu: "This agent session", "8 hours", and without Premium "8 hours — Premium".
     func lengthTitle(_ choice: AgentGrantLength) -> String {
-        needsPremium(choice) ? "\(choice.menuTitle) — Premium" : choice.menuTitle
+        opensPremiumWindow(choice) ? "\(choice.menuTitle) — Premium" : choice.menuTitle
     }
 
     /// The lasting button's help: why it is grey, why only the session is offered, or what it does.
@@ -353,7 +353,7 @@ final class AgentApprovalModel: ObservableObject {
     /// session or Deny.
     func allow(for choice: AgentGrantLength) {
         guard canAllowLasting, lengths.contains(choice) else { return }
-        guard !needsPremium(choice) else {
+        guard !opensPremiumWindow(choice) else {
             lasting.showPremium()
             return
         }
