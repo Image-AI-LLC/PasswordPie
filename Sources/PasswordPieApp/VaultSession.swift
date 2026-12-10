@@ -300,10 +300,10 @@ final class VaultSession: ObservableObject {
     /// The other databases in the list are still being opened from their saved unlocks after an unlock.
     @Published private(set) var openingOthers = false
     #if PP_DIRECT
-    /// Preferences > Agents > Agents database: the path chosen on this Mac, or nil for the current database. A preference
-    /// of this Mac, never of the file (`VaultSession+Agents.swift`).
+    /// Preferences > Agents > "New items agents save go to": the path chosen on this Mac, or nil for the current
+    /// database. A preference of this Mac, never of the file (`VaultSession+Agents.swift`).
     @Published var agentDatabaseChoice: String? = UserDefaults.standard.string(forKey: VaultSession.agentDatabaseKey)
-    /// "Keep unlocked while this Mac is awake", for the agents database. Off by default.
+    /// "Keep unlocked while this Mac is awake", for one open database agents may use. Off by default.
     @Published var agentKeepUnlocked: Bool = UserDefaults.standard.bool(forKey: VaultSession.agentKeepUnlockedKey)
     /// Each open database's switch "Agents may use this database", by path, as agents count it. Published so agent access
     /// hears when one turns (`publishAgentSwitches`).

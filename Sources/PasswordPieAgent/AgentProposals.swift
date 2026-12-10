@@ -1,9 +1,9 @@
 import Foundation
 
-// Saves an agent proposed (`passwordpie save`), kept in the agents database until the owner saves or rejects them. See
-// docs/AGENTS.md, "Saving a secret". In the database's custom data, so a proposal waits through a restart on a Mac
-// nobody sits at and comes with the file to the Mac the owner is at; the value stays under the master key, and is not an
-// item: nothing lists, searches, fills or hands it out.
+// Saves an agent proposed (`passwordpie save`), kept in the database they change until the owner saves or rejects
+// them. See docs/AGENTS.md, "Saving a secret". In the database's custom data, so a proposal waits through a restart on
+// a Mac nobody sits at and comes with the file to the Mac the owner is at; the value stays under the master key, and is
+// not an item: nothing lists, searches, fills or hands it out.
 
 /// One save an agent proposed.
 public struct AgentProposal: Codable, Equatable, Sendable, Identifiable {
@@ -220,7 +220,7 @@ public enum AgentProposeResult: Equatable, Sendable {
     case agentFull
     /// `AgentProposals.maxKeptPerHour` of this agent were kept to wait in the last hour: nothing was kept.
     case tooFast
-    /// The agents database could not be written.
+    /// The database could not be written.
     case notWritten
 }
 

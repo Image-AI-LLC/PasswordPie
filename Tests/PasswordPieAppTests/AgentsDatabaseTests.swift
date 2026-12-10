@@ -344,6 +344,8 @@ final class AgentsDatabaseTests: XCTestCase {
     /// Token, and sharing it wrote Personal.kdbx and nothing else.
     func testAnItemSharedInASecondDatabaseIsFoundUsedAndListedAndSharingWroteOnlyItsFile() async throws {
         let session = try await bothOpen(shareBank: false)
+        // New items go to Agents.kdbx: sharing Bank must still land in Personal.kdbx, which holds it.
+        session.chooseAgentDatabase(agents.path)
         await session.savesSettled()
         let agentsBytes = try Data(contentsOf: agents)
         let agentsModified = try FileManager.default.attributesOfItem(atPath: agents.path)[.modificationDate] as? Date

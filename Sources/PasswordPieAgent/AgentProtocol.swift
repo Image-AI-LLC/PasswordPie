@@ -325,7 +325,7 @@ public enum AgentSaveOutcome: String, Codable, Sendable {
     case pending
 }
 
-/// How a save changes the agents database.
+/// How a save changes the database.
 public enum AgentSaveChange: String, Codable, Sendable {
     case newItem = "new item"
     /// An item that is there gets a field or attached file it did not have.
