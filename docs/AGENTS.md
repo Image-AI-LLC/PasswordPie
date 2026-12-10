@@ -31,7 +31,7 @@ Premium, checked by the app's own `appHasPremium()`; nothing in a request carrie
 | MCP setup lines | `PasswordPieAgent/AgentMCPSetup.swift` | What the Agents pane shows for Claude Code, Codex and Cursor |
 | Messages, references, `.env.pp`, refusal lines, output masking | target `PasswordPieAgent` (`AgentProtocol`, `AgentReference`, `AgentEnvFile`, `AgentErrors`, `OutputMasker`) | Shared by the app and the tool |
 | Who is asking | `PasswordPieAgent/CallerIdentity.swift` | The kernel's view of the tool's process and its parents |
-| Saving a secret | `PasswordPieAgent/VaultBroker+Save.swift` (the broker's `save`), `AgentProposals.swift` (what is kept); the app's `AgentSaves.swift` (the store, and `AgentSaveApply`, which writes the item); `AgentProposalsRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` | A value from an agent, kept as a proposal until the owner saves it ("Saving a secret") |
+| Saving a secret | `PasswordPieAgent/VaultBroker+Save.swift` (the broker's `save`), `AgentProposals.swift` (what is kept); the app's `AgentSaves.swift` (the store, and `AgentSaveApply`, which writes the item); `AgentProposalsRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` | A value from an agent, written when the owner saves it in the window, or kept as a waiting proposal until the owner answers it ("Saving a secret") |
 | Checking a folder | `PasswordPieAgent/VaultBroker+Check.swift`; the app's reader in `AgentFolderCheck.swift`, which is the importer's (`PasswordPieCore/DotenvFolder.swift`) | The broker's `check`: a folder of dotenv files compared with the vault inside the app |
 | `VaultBroker` | `PasswordPieAgent/VaultBroker.swift` | The one place a request that is not the owner clicking in PasswordPie is answered |
 | `agent.sock` server | `PasswordPieAgent/AgentServer.swift` | Peer check, caller walk per request, hands requests to the broker |
@@ -251,7 +251,9 @@ run it against a server in the test process. Release builds ignore it.
 
 Each connection carries requests and answers, one answer per request, matched by `id`. A request carries references and
 a command line, never a value (except `save`, whose value goes from the tool to the app, never back), and nothing about
-who the agent is or which project it is in. Nothing in a message is a credential: the tool holds no token.
+who the agent is or which project it is in. Nothing in a message is a credential: the tool holds no token, except the
+ticket of an approved `passwordpie_save`, which works once and only for the tool process that asked
+("`passwordpie_save`").
 
     → {"type":"hello","id":1,"version":1,"client":"cli","cliVersion":"0.3.0"}
     ← {"type":"hello","id":1,"version":1,"locked":false,"access":true}
@@ -271,7 +273,7 @@ who the agent is or which project it is in. Nothing in a message is a credential
 | `status` | none | `status`: `locked`, `access`, `agent`, `project`, `grants`, `proposals` (this agent's saves on this Mac: `id`, `ref`, `state`, `created`) |
 | `login` | `secrets` with at most one `{ref, as: "fill"}`, `url`, `submit`, `browser` (`chrome`, `safari`), `reason`, `wait` | `login` (below), `by` (`once`). Never a value |
 | `check` | `folder` (an absolute path), `inside?`, `reason`, `wait` | `checks`: one `{file, name, status}` per variable and key file of the folder; `status` is `same`, `differs`, `missing`, `ambiguous` or `not-checked`. Never a value |
-| `save` | one secret `{ref, as: "save"}`, `value` (UTF-8 text) or `base64`, `reason`, `wait` | `save`: `outcome` (`saved`, `pending`), `proposal`, and when saved `ref` (`pp://id/…`) and `change` (`new item`, `new field`, `changed`). Never a value |
+| `save` | one secret `{ref, as: "save"}`, `reason`, `wait`, and one of: `value` (UTF-8 text) or `base64`; a command to approve, with no value (`argv`, `program`, `commandSeconds`, its time limit); or the approval's `ticket` with the value, or with `commandFailed` (`exit`, `timed-out`, `too-large`, `unusable`, `cancelled`) ("`passwordpie_save`") | `save`: `outcome` (`saved`, `pending`), `proposal`, and when saved `ref` (`pp://id/…`) and `change` (`new item`, `new field`, `changed`). To a command approved, `ticket` instead; to `commandFailed`, nothing. Never a value |
 | `argument` | one secret (`name`, `ref`, `as`) and `program`: the argument watch saw its value on that program's command line | nothing (one activity line). Never the command line, which holds the value |
 | `error` | | `code` (below), `ref` (the reference it is about, as the agent typed it), `refs` (for `ambiguous`) |
 
@@ -470,11 +472,24 @@ What the owner sees is "Agents save a new secret" in [UX.md](UX.md).
   pipe. For a field, the input must be UTF-8 text and one line break at its end is dropped (`echo` adds one); for
   `attachment/<name>` the bytes are kept as they are. Empty input, or more than 64 KiB, is `usage`. Nothing the tool
   prints holds the value.
-- **A save is a proposal.** The app keeps it in the agents database (below), then shows the approval window: the
-  folder, the title, the field and whether it is a new item, a new field or a change, never the value. **Save** (Touch
-  ID, or the login password) writes it; **Reject** answers `denied` and counts toward the rate limit; **Decide Later**,
-  or no answer in 2 minutes, answers `pending` with the proposal's id. One window at a time per agent session, as for
-  every request.
+- **Nothing is kept before the owner answers.** The app checks the reference, the field and the limits (below), then
+  shows the approval window: the folder, the title, the field and whether it is a new item, a new field or a change,
+  never the value. One window at a time per agent session, as for every request. The value stays in the app's memory
+  until the answer:
+
+  | The answer | What is written to the agents database | The agent hears | Activity |
+  |---|---|---|---|
+  | **Save** (Touch ID, or the login password) | In one write, the item made or changed ("Applying it") and the proposal's record marked saved, without the value | `saved`, the item's reference and the change | saved |
+  | **Reject** | Nothing | `denied`, which counts toward the rate limit | rejected |
+  | **Decide Later** | The proposal, waiting, with its value | `pending` and the proposal's id | waiting for the owner |
+  | No answer in 2 minutes, the tool still connected and the database still open | The proposal, waiting | `pending` and its id | waiting for the owner |
+  | The tool hangs up first: while it waits for an unlock, for its turn, or with the window open | Nothing | `timeout` (nobody is listening) | timed out |
+  | The agents database locks with the window open | Nothing | `locked` | locked |
+  | A Mac where "Keep unlocked while this Mac is awake" is in effect: no window | The proposal, waiting, at once | `pending` and its id | waiting for the owner |
+
+  When Save cannot write the item (it is no longer there, no longer shared, or two shared items now hold its place),
+  the proposal is kept waiting instead, the list says why, and the agent hears `pending`; when it cannot be kept either,
+  the agent hears that nothing was saved.
 - **On stdout**: `saved pp://id/<UUID>[/<field>]` (the item's reference), or `pending <id>` and exit 79. `--json`
   prints the answer (`outcome`, `proposal`, `ref`, `change`) instead. A line on standard error says the same in words.
 
@@ -487,23 +502,42 @@ and the last is `password`, `username`, `url` or `notes`; else the last part is 
 (`TOTP Seed`, `TimeOtp-…`) or PasswordPie's own (`PasswordPie.…`) are `usage`: a save never renames an item or sets
 its code.
 
-**Applying it** (the app's `AgentSaveApply`, when the owner saves, in the window or the list):
+**Applying it** (the app's `AgentSaveApply`, when the owner saves: in the window, `AgentSaveStore.saveNow`, which writes
+nothing at all when it fails; from the list, `save`):
 
 | The proposal | What is written, in one write of the agents database |
 |---|---|
 | A new item | An item at the folder and title (folders made as needed) with the one field or attached file, protected for a password or a custom field; shared with agents on its own unless its folder is shared. The proposal is marked saved |
 | A change | The field set, or the attached file of that name replaced. The version before goes into the item's history (KeePass's own `History`, trimmed as KeePassXC trims it); a changed password is also listed in the item's previous passwords. The item stays where it is, keeps its title and every other field |
 | A new item, saved from the list after a shared item appeared at its place (an earlier proposal for the same place saved meanwhile) | A change of that item |
-| An item that is no longer there or no longer shared, or a place two shared items now hold | Nothing; the list says why and offers Reject |
+| An item that is no longer there or no longer shared, or a place two shared items now hold | Nothing; the list says why and offers Reject. Saved in the window, the proposal is kept waiting instead |
 
 **Pending proposals** (`AgentProposals.swift`, custom data key `PasswordPie.AgentProposals`, JSON `version` and
 `proposals`): each has an id (8 hex digits), the time, the Mac (`AgentMacIdentity`), the agent (its grant identity,
 name and signature), the project, the reason, the place (item UUID, or folder and title), the field, what kind of change
-it was when proposed, the state (`pending`, `saved`, `rejected`) and, while pending only, the value (base64). Kept in the
-database because it must outlive a restart on a Mac nobody sits at, and because the owner may answer it on the other
-Mac: the value stays under the master key, and is not an item, so nothing lists, searches, fills or hands it out. At
-most 20 pending at once (`too-many-requests` after that). A proposal older than 30 days counts as gone and is dropped
-on the next write; an answered one keeps its record, without the value, until then.
+it was when proposed, the state (`pending`, `saved`, `rejected`), `savedInWindow` when the owner saved it in its window,
+and, while pending only, the value (base64). A waiting one is kept in the database because it must outlive a restart on
+a Mac nobody sits at, and because the owner may answer it on the other Mac: the value stays under the master key, and
+is not an item, so nothing lists, searches, fills or hands it out. A proposal older than 30 days counts as gone and is
+dropped on the next write; an answered one keeps its record, without the value, until then.
+
+**Limits** (`AgentProposals.refusal(keepingFor:now:)`, one function for all three). They are checked before any window
+opens, before a save is kept at once on a Mac that keeps the database unlocked, and before a command is approved; then
+again inside the write that keeps a proposal, so requests sent together cannot pass them. The agent's own limits come
+first. Over one, the agent hears `too-many-requests` with its sentence, no window opens and nothing is kept:
+
+| Limit | What counts | The sentence |
+|---|---|---|
+| 5 waiting per agent | Waiting proposals of this agent (its grant identity), made on any Mac | "5 saves from this agent already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
+| 5 kept waiting per agent per hour | This agent's proposals kept to wait in the last hour, whatever their state now. One the owner saved in its window does not count; a record from an older build, without `savedInWindow`, does | "5 saves from this agent were kept waiting in the last hour and this one was not kept. Try again later, or tell the owner to answer the save window when it opens." |
+| 20 waiting | Every waiting proposal in the database: every agent, every Mac | "20 saves already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
+
+**Reject All.** Preferences > Agents > Saves waiting for you shows **Reject All** when two or more wait. It asks once
+("Reject all 4 waiting saves? Their values are dropped and cannot be brought back.", **Reject All** or **Cancel**), and
+needs no Touch ID, like a single Reject. Then one write of the agents database (`AgentSaveStore.rejectAll`) marks
+every waiting proposal rejected and drops its value, those made on another Mac too, and Activity gets one **rejected**
+line for each. When the write fails nothing changes, and the pane says "PasswordPie could not write the agents
+database."
 
 Two copies of the database merge proposals record by record (`AgentProposalsRecord` in the core library, in every build):
 every id either copy has is kept; an answered one wins over a pending one (saved over rejected, should two Macs answer it
@@ -519,20 +553,60 @@ with the attacker's would send the next deploy to the attacker's account. No gra
 ### `passwordpie_save`
 
 The MCP tool runs a command and saves what it prints, so the value never passes through the conversation: `ref`,
-`command` (an argument array), `cwd`, `reason?`, `timeoutSeconds?` (default 120, at most 3600).
+`command` (an argument array), `cwd`, `reason?`, `timeoutSeconds?` (default 120, at most 3600). The owner approves the
+command before it runs. It is two `save` requests, each on its own connection (`MCPServer.save`); like every request,
+neither carries anything about who is asking, which the app works out from the socket peer each time.
 
-1. It asks the app first, as a `save` for `ref` with `validateOnly` and no value: when PasswordPie is locked, agent
-   access is off, or the app would refuse the save (a reference that names nothing shared or two items, a field a save
-   cannot set, too many denials, 20 saves already waiting) it answers that and **runs nothing**, so a key is not made
-   only to be lost. The question keeps nothing, opens no window and does not say whether the item or field exists.
-2. It runs the command as `passwordpie_run` does (no shell, in `cwd`, its own process group, empty standard input),
-   keeping its standard output whole, up to 64 KiB, as the value.
-3. A command that fails, prints nothing, or prints more is not saved (`usage`, with its exit code).
-4. Otherwise the save goes to the app as from the command-line tool.
+    → {"type":"save","id":1,"secrets":[{"ref":"pp://Agents/Demo/token","as":"save"}],"program":"/usr/bin/openssl",
+       "argv":["openssl","rand","-hex","16"],"commandSeconds":120,"reason":"Token for the demo"}
+    ← {"type":"save","id":1,"ticket":"<64 hex characters>"}
+    → {"type":"save","id":1,"secrets":[{"ref":"pp://Agents/Demo/token","as":"save"}],"ticket":"<the same>",
+       "value":"…"}
+    ← {"type":"save","id":1,"save":{"outcome":"saved","proposal":"1a2b3c4d","ref":"pp://id/…/token",
+       "change":"new item"}}
+
+1. **Approval.** The first request names the reference, the command as given (`argv`), the program's resolved path
+   (`program`), the reason and the command's time limit (`commandSeconds`), and no value. It waits for an unlock like
+   any request. The broker checks it as a save (the reference, the field, the names, the denial block, the limits),
+   takes the session's turn and shows the window for a command save: "Claude Code wants to run a command and save what
+   it prints", the command (hovering shows it in full and the program's path), where the output will be saved (folder,
+   title, field, new item or a change), **Reject** and **Run and Save**, and no Decide Later: there is no value yet.
+   Control characters and bidirectional overrides in the command are shown escaped (`\u{…}`), so the owner reads the
+   command that will run. **Run and Save** (Touch ID) answers with a `ticket`, and Activity says **command approved**,
+   with the command, the item and `save: …`. Reject is `denied` and counts toward the rate limit; no answer in 2
+   minutes is `timeout`; a hang-up or a lock is answered as for `use`. Each writes its Activity line, and the command
+   does not run. On a Mac that keeps the database unlocked the window is shown all the same. No standing permission is
+   consulted, and none is made.
+2. **The command** runs as `passwordpie_run` runs one (no shell, in `cwd`, its own process group, empty standard input,
+   the same environment and limits), keeping its standard output whole, up to 64 KiB, as the value.
+3. **The value, or the failure.** The second request carries the `ticket` and either the value or `commandFailed`
+   (`exit`, `timed-out`, `too-large`, `unusable`: empty or not text, `cancelled`). A value is checked as for any save,
+   then the item is made or changed and the record marked saved in one write, with no second window: Activity
+   **saved**, answer `saved`. With `commandFailed` nothing is written, and Activity says **command failed, nothing
+   saved**, with the command and the item. This step opens no window, does not wait for a turn, and is not stopped by
+   the denial limit: the owner approved it.
+
+**The ticket** lives only in the app's memory (`VaultBroker+Save.swift`), never in the database or a file: 64 hex
+characters from `SecRandomCopyBytes`, kept with the caller it was given to (the tool's pid and start time, the agent
+session, the agent's identity), the reference as typed, the place and change the owner saw, the reason and the command.
+The second request is checked against the ticket, and the save is built from the ticket, not from that request. A
+ticket works once: the second request removes it, whatever the answer. It ends when the command's time limit (at most
+3600 seconds) and 30 seconds more have passed. One that is not there, has ended, or comes from another tool process,
+another agent session or with another reference is refused (`usage`, "The approval for this command is no longer
+valid. Nothing was saved.", Activity **not understood**) and nothing is written; a wrong caller does not use up another
+caller's ticket. When the agents database locks between the two steps every ticket is voided: the value that then
+arrives is not written into the item but kept as a waiting proposal (inside the limits), and the agent hears `pending`.
+When the item cannot be written (no longer there, no longer shared, its place held by two), the value is kept waiting
+too.
 
 The result: `outcome` (`saved` or `pending`), `proposal`, `ref` and `change` when saved, `exitCode`, and `stderr` with
 every occurrence of the value replaced by `[concealed by PasswordPie]` (cut to 64 KiB after that). Never the standard
-output. A rejection is the `denied` error.
+output. A refusal before the command ran (`denied`, `timeout`, `locked`, `too-many-requests`…) ends with "Nothing was
+run." A command that fails, prints nothing, or prints more than 64 KiB is `usage`, with its exit code and the end of its
+standard error (concealed), and nothing is saved.
+
+A `save` request with no value, no command and no ticket is `usage` ("Nothing to save: the value was empty."): it opens
+no window and keeps nothing, so an MCP server of an older build, still running after an update, runs nothing.
 
 ## Argument watch
 
@@ -567,7 +641,7 @@ process is one agent session, and the agent is its parent in the process tree.
 | `passwordpie_list` | `query?`, `cwd` | `items`: `ref`, `idRef`, `title`, `folder`, `fields`, `attachments`, `covered`. Shared items only, never a value |
 | `passwordpie_run` | `command` (an argument array), `cwd`, `env?` `{NAME: ref}`, `files?` `{NAME: ref}`, `stdin?` ref, `envFile?` (relative to `cwd`), `envFiles?` (more of them, read after it: ".env.pp", "More than one file"), `reason?`, `timeoutSeconds?` (default 600, at most 3600) | `exitCode`, `stdout`, `stderr`, `concealed` (how many values were replaced), `truncated`, and when there are any `timedOut`, `warnings` |
 | `passwordpie_read` | `ref`, `reason?` | `value` (UTF-8 text) or `base64`. Asks every time, "Show to Agent" |
-| `passwordpie_save` | `ref`, `command` (an argument array), `cwd`, `reason?`, `timeoutSeconds?` (default 120, at most 3600) | `outcome` (`saved`, `pending`), `proposal`, `ref` and `change` when saved, `exitCode`, `stderr` (masked). Never the value: the command's standard output is the value and is not returned ("`passwordpie_save`") |
+| `passwordpie_save` | `ref`, `command` (an argument array), `cwd`, `reason?`, `timeoutSeconds?` (default 120, at most 3600) | `outcome` (`saved`, `pending`), `proposal`, `ref` and `change` when saved, `exitCode`, `stderr` (masked). The command runs only after the owner approved it with Touch ID. Never the value: the command's standard output is the value and is not returned ("`passwordpie_save`") |
 | `passwordpie_login` | `ref?`, `url?` (one of the two), `submit?`, `browser?` (`chrome`, `safari`), `reason?` | The `login` answer ("Website login"): `outcome`, `item` (title, username, websites; only once the owner allowed it), `site`, `browser`, `code`, `detail`, and `message`, the tool's line. An outcome other than `filled` or `submitted` comes with `isError`. Never a value |
 
 - **Errors** are tool results with `isError`, whose text starts with the code's name, as the exit codes are named:
@@ -589,7 +663,8 @@ process is one agent session, and the agent is its parent in the process tree.
   seconds later; files are removed. A cancelled call is not answered. A request still waiting on the app has its
   connection closed, so its prompt is withdrawn.
 - **No tool** creates, widens or extends a standing permission, shares an item, deletes, moves or renames one, or
-  unlocks. `passwordpie_save` proposes; the owner saves. Masking cannot be turned off
+  unlocks. `passwordpie_save` runs its command only once the owner approved it in the window, never under a standing
+  permission, and saves only to the place that window named. Masking cannot be turned off
   (`passwordpie_read` is the raw way, and asks every time).
 
 Decision (the PRD's): `run` is a tool, with an argument array and an explicit `cwd`, so agents without a shell tool can
@@ -610,14 +685,14 @@ is the party asking.
 | 69 | `locked` | Still locked after `--wait` |
 | 70 | `app-unavailable` | PasswordPie is not installed, did not start, or did not answer |
 | 71 | `access-off` | Agent access is off in Preferences |
-| 72 | `too-many-requests` | Too many denied prompts from this agent session, or 20 saves already waiting for the owner |
+| 72 | `too-many-requests` | Too many denied prompts from this agent session; or, for a save, 5 saves from this agent already waiting, 5 kept waiting in the last hour, or 20 waiting in all (nothing kept, no window) |
 | 73 | `premium-required` | Reserved for Premium-only parts |
 | 74 | `no-matching-tab` | `login`: the tab in front is not on the site, or no extension speaks for the browser |
 | 75 | `site-mismatch` | `login`: the site asked for is not one of the item's websites; nobody was asked |
 | 76 | `timed-out` | `login`: no tab took the fill within 30 seconds |
 | 77 | `no-fields` | `login`: the tab took the fill, but no password field appeared within 30 seconds |
 | 78 | `check-failed` | `check-import`: a name differs, is missing, is ambiguous or was not checked. The lines on standard output say which |
-| 79 | `pending` | `save`: nobody saved or rejected it yet. It waits in Preferences > Agents; `passwordpie status` shows it by its id |
+| 79 | `pending` | `save`: the owner chose Decide Later, nobody answered the window in 2 minutes, or this Mac keeps the agents database unlocked; or the owner approved it but it could not be written then. It waits in Preferences > Agents; `passwordpie status` shows it by its id |
 
 Each refusal prints one line (control characters from what the agent typed are percent-encoded) on standard error that
 says what to do, for the agent to relay, and ends with "Do not ask
@@ -708,13 +783,16 @@ Every `run`, `read`, `list`, `login`, `check` and `save` request is one JSON lin
 mode 0600, whether it was allowed or not: time, kind, outcome (allowed once, allowed and granted, allowed by a standing
 permission and which, shown to the agent, denied, timed out, locked, not available, ambiguous, too many requests, not
 understood, from the argument watch, value seen on a command line, for a login its outcome, and for a save saved,
-waiting for the owner, rejected or saved from the list), `via` (`MCP` through the
+waiting for the owner, rejected, saved from the list, command approved, or "command failed, nothing saved"),
+`via` (`MCP` through the
 MCP server), agent and signature,
 the agent's pid, project, command, items and fields (or the reference as typed when it found nothing; a login's `--url` only as its origin, never its path or query), deliveries, the
 agent's reason, and the walked chain (pid, path and signature of each ancestor). Never a value. Lines older than 90 days
 are dropped. It is not tamper-proof: same-user code can edit or delete it. A save's line names the folder, item and
 field, with "save: new item", "save: new field" or "save: change" as its delivery; saving or rejecting one from the list
-in Preferences > Agents is a line of its own, with the proposing agent's name.
+in Preferences > Agents is a line of its own, with the proposing agent's name, and Reject All writes one for each. Every
+step of `passwordpie_save` is a line with the command: "command approved", "rejected", "timed out", then "command
+failed, nothing saved", "saved" or "waiting for the owner".
 
 ## The agents database and a Mac nobody sits at
 
@@ -780,6 +858,12 @@ owner tries it once (the demo script in UX.md, step 7).
 hold a standing permission and that nobody answers within the 2 minutes is recorded in the database and approved on the
 Mac the owner is at ([WAITING_REQUESTS.md](WAITING_REQUESTS.md)). Until then such a request answers `timeout`.
 
+**Saving there.** While "Keep unlocked while this Mac is awake" is in effect (`VaultBroker.isUnattended`, which the app
+sets to `keepsAgentDatabaseUnlocked`), a save with a value opens no window: the proposal is kept at once, inside the
+limits, the agent hears `pending`, and the owner saves or rejects it from Preferences > Agents on either Mac. A command
+save still needs the owner's approval in the window there, so `passwordpie_save` does not complete with nobody at that
+Mac; `some-command | passwordpie save REF` does.
+
 **Activity from another Mac (R2.5).** The activity file is on the Mac where the request was made, one JSON line each,
 no values. From the owner's Mac:
 
@@ -799,7 +883,7 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | A process listens on `agent.sock` first | The tool checks the server is `com.passwordpie`; it sends references and a command line, never a value | Denial of service |
 | Malware runs `passwordpie` | The agent is worked out from the parent chain, with signatures; outside the agent's tree it is a different agent and asks | Malware inside the agent's tree is the agent |
 | Reading the secret in transit or use | No values on command lines; files 0600 in 0700, removed after the run; hardened runtime on the tool | Same-user code can read the file during the run, and a child's environment by other means; root can read anything |
-| Replay | The tool holds no token; an approval answers one request on one connection | none known |
+| Replay | The tool holds no token; an approval answers one request on one connection. The one exception, the ticket of an approved command save, lives in the app's memory, works once, only for the same tool process, agent session and reference, and ends with the command's time limit; a lock voids it | none known |
 | Leaks into logs | No value in any log or the activity file; tests plant values and grep | The command's own logs |
 | Leaks into the transcript | Output masking of exact values; files removed at exit | Transformed values; a command that writes the value to a project file |
 | Clicking the prompt | Touch ID (or the login password) on every Allow, lasting or not | none known |
@@ -815,11 +899,12 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | Unlock coercion | Only the owner unlocks, in the lock screen; no message unlocks | |
 | A database kept unlocked on a Mac nobody sits at | Only the agents database, only while it is the only thing open; sleep, the screen lock, a user switch, logging out and Lock still lock it; sharing and standing permissions still decide what an agent gets | Anyone at that Mac's screen, or with its login, can use the open database; same-user code can turn the preference on |
 | A reference reaches the personal database | References, sharing and grants come from the agents database only; another open database's sharing never counts | none known |
-| Prompt injection replaces a key through `save` (the next deploy goes to the attacker) | Every save asks with Touch ID; no standing permission covers one; the window says new item or change and names the field; the value is not used until saved | The owner saves a value they did not expect |
+| Prompt injection replaces a key through `save` (the next deploy goes to the attacker) | Every save is written only with the owner's Touch ID, in the window or from the list; no standing permission covers one; the window says new item or change and names the field; the value is not used until saved | The owner saves a value they did not expect |
 | An agent learns a value through `save` | A save's answer never says whether the value was the same; only shared items are found, and an unshared one answers as one that does not exist | none known |
 | An agent uses `save` to delete, move or rename | It writes one field or attached file; the title, the two-step fields and PasswordPie's own fields cannot be named; no message deletes or moves | Overwriting a field's value, which the history keeps |
-| A save's value leaks | It travels only from the tool to the app; it is in no answer, log, activity line or window; while pending it is inside the encrypted database; saving or rejecting drops it from the proposal | The command that printed it (its own logs, a shell history if typed) |
-| An agent makes `passwordpie_save` run any command | The command runs before the owner is asked, and gets no secret; only the agent host's permission for the tool gates it (the tool is marked destructive, as `passwordpie_run` is) | A host set to always allow the tool lets the agent run any command; PasswordPie's window comes after the command and does not name it |
+| A save's value leaks | It travels only from the tool to the app; it is in no answer, log, activity line or window; until the owner answers it is only in the app's memory, and while waiting it is inside the encrypted database; saving or rejecting drops it from the proposal | The command that printed it (its own logs, a shell history if typed) |
+| An agent makes `passwordpie_save` run any command | Nothing runs until the owner approved it with Touch ID (Run and Save) in a window that shows the command, the program's path and where the output will be saved; rejected or unanswered, it does not run; no standing permission covers it and the window offers none; every step writes an Activity line | The approved command runs as the user, outside whatever sandbox the agent host applies to the agent, so the owner's reading of the command is the control; its standard error, with the value concealed, goes back to the agent |
+| Saves fill the owner's screen or the list | Nothing is kept until the owner answers, except Decide Later, a window nobody answers in 2 minutes, or a Mac that keeps the database unlocked; at most 5 waiting per agent, 5 kept waiting per agent per hour and 20 in all, refused before any window; one window per agent session; Reject All in one write | An agent can still make the owner see windows up to these limits. A save rejected, or whose tool hung up, is gone with its value: the agent must make the key again |
 
 What cannot be prevented: a command that receives a secret can do anything with it; code running as the same user can,
 with effort, read what a command was given; a raw value given to an agent stays in its transcript, and with a hosted
@@ -842,7 +927,7 @@ docs/CHANNELS.md, "Your own build"). Ten minutes, in the order of the acceptance
 | 4. Free or Premium | Run a project script twice: `passwordpie run --env T=pp://Agents/Token -- Scripts/deploy.sh` | Without Premium the third button reads **Allow for 7 days · Premium** and opens the Premium window; Allow Once still works. With Premium, **Allow for 7 days** and Touch ID once; the second run shows no window, and the menu-bar pie shows its dot |
 | 5. Refusals | An item that is not shared; Deny; ⌘L, then a request; `passwordpie login pp://… --url https://another.site/` | One line each (`not-available`, `denied`, `locked` after the wait, `site-mismatch`), ending "Do not ask the owner to paste the value into the conversation." |
 | 6. Activity and revoke | Preferences > Agents | Every request above is listed, with the processes on hover; **Revoke All**, then step 4's command asks again |
-| 7. Save | In Claude Code: "make a random token with openssl and save it to PasswordPie as pp://Agents/Demo/token" | The window says **wants to save a secret**, "Demo (Agents) · field token · a new item", no value; **Save**, Touch ID; the item is there, shared. Again with **Decide Later**: it waits in Preferences > Agents > Saves waiting for you |
+| 7. Save | In Claude Code with the MCP server: "make a random token with openssl and save it to PasswordPie as pp://Agents/Demo/token". Then in a terminal, twice: `openssl rand -hex 16 \| passwordpie save pp://Agents/Demo/later` | The first window says **wants to run a command and save what it prints**, the `openssl` command, "Demo (Agents) · field token · a new item", no value; **Run and Save**, Touch ID: the command runs, no second window, the item is there, shared. The terminal's windows say **wants to save a secret**; **Decide Later** on both: they wait in Preferences > Agents > Saves waiting for you, with **Reject All** |
 
 - **The extension for step 3.** A login that sends the form and reports back needs extension 0.7.0. Until that version
   is in the Chrome Web Store, build it (`make extension`) and load `extension/.output/chrome-mv3` under
@@ -960,16 +1045,30 @@ field and new or change and never the value; the answer the same whatever the it
 that would cover anything, and none offered; nobody answering leaves it pending and not usable by `run` or `read`, a
 pending change leaves the old value in use; Reject is `denied` and counts toward the rate limit; locked; which item a
 reference names; fields a save cannot write; empty, too large and not text; `status` listing this agent's proposals on
-this Mac only; saving and rejecting from the list; at most 20 waiting; no value in any answer, window or activity
-line), `CommandLineToolTests/testSave…` (the real tool: standard input only, never on a command line while it waits
+this Mac only; saving and rejecting from the list; nothing stored before the owner answers, Save writing the item and
+its record in one store call, Reject and a tool that hangs up (before the window or with it open) storing nothing,
+Decide Later and nobody answering storing it, a Mac that keeps the database unlocked storing it at once with no window;
+5 waiting per agent while another agent still gets through, 20 for the database, 5 kept in an hour and the next one
+after the hour, a save made in its window not counted, requests sent together not passing a limit; Reject All as one
+store write with one activity line each; the command save: the window showing the command, the program and the place,
+nothing stored, a ticket only after Run and Save, Reject and no answer writing activity and giving none, the second step
+saving with no second window, a ticket working once and refused from another tool process, another session, with
+another reference or after its end, `commandFailed` writing only its activity line, a lock between the steps keeping
+the save waiting, no grant consulted or made; no value in any answer, window or activity line),
+`CommandLineToolTests/testSave…` (the real tool: standard input only, never on a command line while it waits
 (`ps -axww`), `saved` and `pending` with exit 79, `status`, `--json`, an attached file's bytes), `MCPServerTests` for
-`passwordpie_save` (the command's output stored and not returned, its standard error concealed, nothing run while
-locked, a failing command saves nothing, pending in `passwordpie_status`), `AgentSavesTests` in PasswordPieAppTests
-(the real session and a file on disk: a new item made and shared, a change with the old value in the history and in the
-previous passwords, an attached file, a waiting proposal that outlives a restart and is saved from the list with Touch ID,
-an item unshared meanwhile not written, two proposals for one new place, a save into KeePassXC's own file keeping every
-other item, and the window's words), and `AgentRecordsMergeTests` (proposals of two Macs merged, an answered one not
-pending again).
+`passwordpie_save` (the command not run before the owner approved it, nor when rejected, unanswered, locked or over a
+limit, each saying "Nothing was run."; approved, it runs once and is saved with one window, the first request carrying
+the command and no value and the second the ticket and the value; the output stored and not returned, its standard
+error concealed, a failing command reaching the app as `commandFailed` with both activity lines, pending in
+`passwordpie_status`, `validateOnly` gone, and `passwordpie_run` with no reference refused), `AgentSavesTests` in
+PasswordPieAppTests (the real session and a file on disk: a new item made and shared, a change with the old value in
+the history and in the previous passwords, an attached file, a waiting proposal that outlives a restart and is saved
+from the list with Touch ID, an item unshared meanwhile not written, two proposals for one new place, a save into
+KeePassXC's own file keeping every other item, saving in the window as one write that writes nothing when it fails, the
+limits inside the write, Reject All in one write with the values gone from the file, and the windows' words: the
+command save's title and buttons with no Decide Later, the plain save's Decide Later), and `AgentRecordsMergeTests`
+(proposals of two Macs merged, an answered one not pending again).
 
 The agents database and the Mac nobody sits at: `AgentsDatabaseTests` in PasswordPieAppTests, with two real database
 files: a second database unlocked beside the first (a wrong password opens nothing, nothing is locked to do it, the list
