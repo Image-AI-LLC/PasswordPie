@@ -519,7 +519,7 @@ public enum AgentProgramRule {
 
         /// The rest of the command after `env` or `uv run`, from its first word. A bare name would be looked up later on a
         /// PATH this file does not see, so only a path is read.
-        private func next(_ binding: AgentProgramBinding, launcher: String, rest: [String], depth: Int) -> AgentProgramVerdict {
+        private func next(_ binding: AgentProgramBinding, launcher: String, bound launcherBound: [String], rest: [String], depth: Int) -> AgentProgramVerdict {
             guard let word = rest.first, !word.isEmpty else { return .asksEveryTime("There is no command to bind it to.") }
             guard word.contains("/") else { return .asksEveryTime("\(launcher) \(word) finds \(word) on a PATH PasswordPie does not read.") }
             let typed = absolute(word, cwd: cwd)
@@ -531,7 +531,8 @@ public enum AgentProgramRule {
             combined.targets += found.targets
             combined.contents.merge(found.contents) { $1 }
             combined.display = "\(launcher) \(found.display)"
-            combined.scope = found.scope
+            // The launcher comes first in the line, with what of it is in the key; the inner command's words are its own.
+            combined.scope = found.scope.map { AgentProgramScope(bound: launcherBound + $0.bound, notBound: $0.notBound) }
             return .bound(combined)
         }
 
@@ -557,7 +558,7 @@ public enum AgentProgramRule {
             // The variables env sets are part of the command.
             var bound = binding
             bound.targets.append("env:" + arguments.prefix(index).joined(separator: "\u{0}"))
-            return next(bound, launcher: "env", rest: Array(arguments.dropFirst(index)), depth: depth)
+            return next(bound, launcher: "env", bound: ["env", "its options and the variables it sets"], rest: Array(arguments.dropFirst(index)), depth: depth)
         }
 
         private func xcrun(_ binding: AgentProgramBinding, _ arguments: [String], depth: Int) -> AgentProgramVerdict {
@@ -578,7 +579,7 @@ public enum AgentProgramRule {
             }
             guard index < arguments.count else { return .asksEveryTime("There is no command to bind it to.") }
             let tool = arguments[index]
-            guard !tool.contains("/") else { return next(binding, launcher: "xcrun", rest: Array(arguments.dropFirst(index)), depth: depth) }
+            guard !tool.contains("/") else { return next(binding, launcher: "xcrun", bound: ["xcrun"], rest: Array(arguments.dropFirst(index)), depth: depth) }
             let family = AgentProgramRule.family(tool)
             if shells.contains(family) || interpreters.contains(family) || unknownLaunchers.contains(family) {
                 return .asksEveryTime("xcrun \(tool) runs other code in ways PasswordPie does not read.")
@@ -718,7 +719,7 @@ public enum AgentProgramRule {
                     bound: ["uv", "the content of \(shown(file.path))"], notBound: "its arguments and the files it imports or runs"
                 ))
             }
-            return next(binding, launcher: "uv run", rest: rest, depth: depth)
+            return next(binding, launcher: "uv run", bound: ["uv"], rest: rest, depth: depth)
         }
     }
 }
