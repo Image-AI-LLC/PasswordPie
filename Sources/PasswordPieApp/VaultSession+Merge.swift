@@ -109,6 +109,9 @@ struct ChangedOnBothItem: Identifiable, Equatable {
     var username: String
     /// In the Recycle Bin now: the other Mac moved it there after this Mac's change.
     var trashed = false
+    /// In the Recycle Bin because it was moved to another database and a change made after that came back through a
+    /// merge (docs/ONE_COPY.md, section 8). `older` is then the time of the move.
+    var movedAway = false
     var kept: Date
     var older: Date
     /// Newest first.
@@ -248,6 +251,7 @@ extension VaultSession {
         guard let file = currentFile else { return [] }
         var items: [ChangedOnBothItem] = []
         var listed = Set<UUID>()
+        let moved = MovedAway(customData: file.vault.customData)
         for record in changeRecords().reversed() where listed.insert(record.item).inserted {
             // Among everything the database holds, the Recycle Bin included.
             guard let listID = listID(forStored: record.item), let entry = entries.first(where: { $0.id == listID }) else { continue }
@@ -261,7 +265,7 @@ extension VaultSession {
             }
             items.append(ChangedOnBothItem(
                 id: record.id, listID: listID, title: entry.title, username: entry.username, trashed: entry.trashed,
-                kept: record.keptDate, older: record.olderDate, versions: Array(versions)
+                movedAway: entry.trashed && moved.isAway(record.item), kept: record.keptDate, older: record.olderDate, versions: Array(versions)
             ))
         }
         return items

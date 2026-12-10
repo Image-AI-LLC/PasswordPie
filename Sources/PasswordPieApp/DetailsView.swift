@@ -816,7 +816,16 @@ struct DetailsView: View {
                 // With more than one database open, which one the item is in ("Two databases at once" in docs/UX.md).
                 if let database = model.session.databaseName(of: model.entryID) {
                     DetailChrome(label: "database") {
-                        Text(database).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+                        HStack(spacing: 8) {
+                            Text(database).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 0)
+                            // "Move an item to another database" in docs/UX.md.
+                            if model.session.canMoveToAnotherDatabase(model.entryID) {
+                                Button(MoveWording.actionTitle) { AppDelegate.shared?.showMoveToDatabase(model.entryID) }
+                                    .controlSize(.small)
+                                    .accessibilityIdentifier("details.moveToDatabase")
+                            }
+                        }
                     }
                 }
                 #if PP_DIRECT
