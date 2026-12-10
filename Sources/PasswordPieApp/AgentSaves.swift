@@ -41,6 +41,13 @@ final class AgentSaves: AgentSaveStore {
         }
     }
 
+    static let duplicateText = "Another database agents may use holds the same item, so it is unclear which copy to change. Remove one of them from the list first. Nothing was saved."
+
+    /// Whether more than one database open to agents holds `item`: which copy a save changes is then unclear.
+    private func duplicated(_ item: UUID) -> Bool {
+        Set((session?.agentSharedItems() ?? []).filter { $0.id == item }.map(\.database)).count > 1
+    }
+
     /// `database`, or for nil the default database for agent saves.
     private func place(_ database: String?) -> String? {
         database ?? session?.agentDatabasePath
@@ -73,6 +80,8 @@ final class AgentSaves: AgentSaveStore {
         guard holders.count == 1, let path = holders.first else {
             return .failed(holders.isEmpty ? "It is no longer waiting." : "It waits in two databases that hold the same items. Remove one of them from the list first.")
         }
+        // A copy of the item it changes may have opened since it was proposed: which copy is meant is then unclear.
+        if let item = proposals(in: path)?.first(where: { $0.id == id })?.item, duplicated(item) { return .failed(Self.duplicateText) }
         let now = clock()
         var result = AgentSaveResult.failed("It is no longer waiting.")
         let written = await change(in: path) { vault in
@@ -87,6 +96,8 @@ final class AgentSaves: AgentSaveStore {
     func saveNow(_ proposal: AgentProposal, in database: String?) async -> AgentSaveResult {
         let notWritten = AgentSaveResult.failed("PasswordPie could not write the database. Nothing was saved.")
         guard let path = place(database) else { return notWritten }
+        // A copy of the item opened while the window was up: it waits in the list, which says why.
+        if let item = proposal.item, duplicated(item) { return .failed(Self.duplicateText) }
         let now = clock()
         var result = notWritten
         let written = await change(in: path) { vault in

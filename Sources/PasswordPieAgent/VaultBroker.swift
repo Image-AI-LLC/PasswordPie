@@ -580,7 +580,10 @@ public final class VaultBroker {
         let open = Set(vault.agentOpenDatabases)
         let away = items.filter { !open.contains($0.database) }
         if away.contains(where: { !vault.agentDatabaseIsOpen($0.database) }) { return .locked }
-        return away.isEmpty ? nil : .notAvailable
+        if !away.isEmpty { return .notAvailable }
+        // A second database holding the same item may have joined while the owner was asked.
+        let shared = vault.agentSharedItems()
+        return items.contains(where: { AgentResolver.isDuplicate($0, in: shared) }) ? .duplicate : nil
     }
 
     /// The activity line's outcome for an answer that hands nothing out.

@@ -424,6 +424,61 @@ final class AgentsDatabaseTests: XCTestCase {
         XCTAssertEqual(byPath.secrets?.first?.value, agentsValue)
     }
 
+    /// A byte-for-byte copy of Agents.kdbx, current and the only one open; Agents.kdbx in the list, closed.
+    private func copyAlone() async throws -> VaultSession {
+        let session = twoDatabases()
+        session.lock()
+        try FileManager.default.copyItem(at: agents, to: copy)
+        session.databaseURL = copy
+        session.lock()
+        session.passwordDraft = "agents-pw"
+        session.unlock()
+        try await until({ !session.locked && !session.unlocking && !session.openingOthers }, "the copy unlocks")
+        XCTAssertEqual(session.agentOpenDatabases, [copy.path])
+        return session
+    }
+
+    /// The other copy of the item's file opens while the window is up: allowing then answers `duplicate`, and nothing is
+    /// delivered.
+    func testACopyThatOpensWhileTheWindowIsUpMakesItDuplicate() async throws {
+        let session = try await copyAlone()
+        let (access, windows) = try access(session) { _ in }
+        access.broker.approvalSeconds = 20
+        let asking = Task { await access.broker.handle(try self.use("pp://Agents/Token"), from: self.caller) }
+        try await until({ windows.shown == 1 }, "the window is up")
+        let opened = await unlockAlongside(session, agents.path, "agents-pw")
+        XCTAssertNil(opened)
+        XCTAssertEqual(Set(session.agentOpenDatabases), [agents.path, copy.path])
+        XCTAssertEqual(windows.closed, 0, "a database joining withdraws nothing")
+        windows.models.last?.allow()
+        let answer = try await asking.value
+        XCTAssertNil(answer.secrets?.first?.value)
+        XCTAssertEqual(answer.code, AgentErrorCode.duplicate.rawValue)
+    }
+
+    /// The same for a save into the item: allowed after the other copy opened, it is written into neither copy, and the
+    /// list says why.
+    func testASaveAllowedAfterACopyOpenedIsNotWritten() async throws {
+        let session = try await copyAlone()
+        let (access, windows) = try access(session) { _ in }
+        access.broker.approvalSeconds = 20
+        let saving = Task { await access.broker.handle(self.save("pp://Agents/Token/API key"), from: self.caller) }
+        try await until({ windows.shown == 1 }, "the save's window is up")
+        _ = await unlockAlongside(session, agents.path, "agents-pw")
+        XCTAssertEqual(Set(session.agentOpenDatabases), [agents.path, copy.path])
+        windows.models.last?.allow()
+        let saved = await saving.value
+        XCTAssertEqual(saved.save?.outcome, .pending, "kept in the list, not saved")
+        await session.savesSettled()
+        for file in [agents!, copy!] {
+            let token = try XCTUnwrap(try onDisk(file, "agents-pw").entries.first { $0.title == "Token" })
+            XCTAssertNotEqual(token.value(for: "API key"), "PLANTED-save-value-2207", "nothing written into \(file.lastPathComponent)")
+        }
+        let id = try XCTUnwrap(saved.save?.proposal)
+        guard case .failed(let why) = await access.broker.saveProposal(id) else { return XCTFail("saved from the list") }
+        XCTAssertFalse(why.isEmpty)
+    }
+
     // MARK: e, f, g. Waiting for an unlock
 
     /// Everything found in what is open: no wait, whatever else is closed.
@@ -755,6 +810,29 @@ final class AgentsDatabaseTests: XCTestCase {
         session.chooseAgentDatabase(agents.path)
         session.forgetDatabase(agents.path)
         XCTAssertEqual(session.agentDatabasePath, personal.path, "removed from the list: back to the current database")
+    }
+
+    /// Agent access turned off while locked ends this Mac's session permissions; the database that keeps them opens later
+    /// than the unlock, from Preferences > Agents, and they are removed from its file then.
+    func testSessionPermissionsEndInTheDefaultDatabaseWhenItOpensAfterTheUnlock() async throws {
+        let session = try await bothOpen()
+        session.chooseAgentDatabase(agents.path)
+        let (access, _) = try access(session) { $0.allow(for: .session) }
+        let first = await access.broker.handle(try use("pp://Agents/Token"), from: caller)
+        XCTAssertEqual(first.secrets?.first?.value, agentsValue)
+        await session.savesSettled()
+        func sessionGrants() throws -> Int {
+            AgentGrants(customData: try onDisk(agents, "agents-pw").customData).all.filter { $0.mac == "test-mac" && $0.session != nil }.count
+        }
+        XCTAssertEqual(try sessionGrants(), 1, "a session permission kept in Agents.kdbx")
+        session.lock()
+        access.setEnabled(false)
+        try await reopenPersonal(session)
+        await session.savesSettled()
+        XCTAssertEqual(try sessionGrants(), 1, "Agents.kdbx is not open yet")
+        let opened = await unlockAlongside(session, agents.path, "agents-pw")
+        XCTAssertNil(opened)
+        try await until({ (try? sessionGrants()) == 0 }, "removed once Agents.kdbx opens", seconds: 5)
     }
 
     // MARK: k. Keep unlocked

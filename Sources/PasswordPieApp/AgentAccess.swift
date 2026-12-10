@@ -206,12 +206,13 @@ final class AgentAccess: ObservableObject {
         let keptIn = session.agentDatabasePath
         guard now != served || keptIn != grantsKeptIn else { return }
         let left = !served.open.isSubset(of: now.open)
-        let opened = served.open.isEmpty && !now.open.isEmpty
+        // A database joined: the one that keeps the grants may be it, so what waited for it is written now (idempotent).
+        let joined = !now.open.isSubset(of: served.open)
         let moved = keptIn != grantsKeptIn
         served = now
         grantsKeptIn = keptIn
         if left { approver.withdrawAll() }
-        if opened { grants.unlocked() }
+        if joined { grants.unlocked() }
         broker.vaultStateChanged(voidingApprovals: left || moved)
         refreshStanding()
     }
