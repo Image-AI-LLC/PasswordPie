@@ -2341,7 +2341,8 @@ The program, in detail:
   `package.json`, not the scripts it runs.
 - The window says so in one line under the button, for the command in front of you: "A standing permission is bound
   to npm, the content of package.json, npm's settings files, the arguments and the value of PATH. Not bound: the
-  scripts package.json runs, and their files."
+  scripts package.json runs, and their files." A file with an unusual name (a space, a bracket) is called "that
+  file" there; its name is in the Command row above.
 - What the command starts with is bound too: the value of `PATH`, of the proxy and certificate variables
   (`HTTPS_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, …), of git's variables, of a name ending in `_BASE_URL` or
   containing `_ENDPOINT`, of `SHELL`, `TMPDIR`, `XDG_CONFIG_HOME` and `VIRTUAL_ENV`, and of every plain line of the

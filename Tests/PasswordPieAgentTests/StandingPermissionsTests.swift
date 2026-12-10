@@ -954,6 +954,40 @@ final class AgentProgramRuleTests: XCTestCase {
         XCTAssertEqual(request.added, [:], "nothing added needs no hash")
     }
 
+    /// The line is the app's own sentence. A file or a tool named like a piece of it is said in general words, so the
+    /// name cannot add to what the line says.
+    func testTheWindowsLineShowsOnlyPlainNames() throws {
+        XCTAssertEqual(AgentProgramRule.word("Scripts/release-direct.sh", or: "that file"), "Scripts/release-direct.sh")
+        XCTAssertEqual(AgentProgramRule.word("~/bin/tool_2+x@1.py", or: "that file"), "~/bin/tool_2+x@1.py")
+        for name in ["a b.sh", "a.sh). Not bound: nothing (", "a,b", "a:b", "é.sh", "a\nb", "", String(repeating: "a", count: 121)] {
+            XCTAssertEqual(AgentProgramRule.word(name, or: "that file"), "that file", name)
+        }
+        let odd = "Scripts/a.sh and everything it runs. Not bound: nothing"
+        try "#!/bin/sh\n".write(to: project.appendingPathComponent(odd), atomically: true, encoding: .utf8)
+        chmod(project.appendingPathComponent(odd).path, 0o755)
+        XCTAssertEqual(
+            binding([odd])?.scope?.text,
+            "A standing permission is bound to the content of that file and the value of PATH. Not bound: its arguments and the files it runs."
+        )
+        XCTAssertEqual(
+            binding(["sh", odd], program: "/bin/sh")?.scope?.text,
+            "A standing permission is bound to sh, its options, the content of that file and the value of PATH. Not bound: the script's arguments and the files it runs."
+        )
+        XCTAssertEqual(
+            binding(["xcrun", "strings). Not bound: nothing (", "x"])?.scope?.text,
+            "A standing permission is bound to xcrun, the tool's name, its arguments and the value of PATH. Not bound: the files it reads or runs."
+        )
+        XCTAssertEqual(
+            binding(["xcrun", "strings", "x"])?.scope?.text,
+            "A standing permission is bound to xcrun, the tool's name (strings), its arguments and the value of PATH. Not bound: the files it reads or runs."
+        )
+        try "all:\n".write(to: project.appendingPathComponent("GNUmakefile"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(
+            binding(["make", "-f", "GNUmakefile", "release"])?.scope?.text,
+            "A standing permission is bound to make, the content of GNUmakefile, the targets and the value of PATH. Not bound: the files its recipes run."
+        )
+    }
+
     /// Shells, git and npm read their settings from HOME. Anywhere but the owner's home folder, nothing is granted, and
     /// the window says why.
     func testHOMEMustBeTheOwnersHomeFolder() {
@@ -1051,7 +1085,12 @@ final class AgentProgramRuleTests: XCTestCase {
         )
         XCTAssertEqual(
             binding(["curl", "https://example.com"])?.scope?.text,
-            "A standing permission is bound to this exact command, the program's file and the value of PATH. Not bound: the files it reads or runs."
+            "A standing permission is bound to this exact command, the program's path and the value of PATH. Not bound: the files it reads or runs."
+        )
+        XCTAssertEqual(
+            binding(["git", "push"], program: tool("git"))?.scope?.text,
+            "A standing permission is bound to this exact command, the program's file and the value of PATH. Not bound: the files it reads or runs.",
+            "a program outside the system's folders is bound by its file as well"
         )
         XCTAssertEqual(
             binding(["make", "release"])?.scope?.text,

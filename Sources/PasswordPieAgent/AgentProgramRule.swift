@@ -269,6 +269,15 @@ public enum AgentProgramRule {
         return .bound(binding)
     }
 
+    /// A name as the window's line may show it: one word of ordinary file-name characters. Any other name (a space, a
+    /// bracket, a colon…) is said in general words, so that no file or tool name can read as part of the sentence.
+    static func word(_ name: String, or general: String) -> String {
+        let ordinary = name.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "._/~+@-".unicodeScalars.contains(scalar))
+        }
+        return !name.isEmpty && name.count <= 120 && ordinary ? name : general
+    }
+
     /// "the value of PATH", "the values of PATH and 3 more variables": HOME is not counted, it is always the same.
     static func variablesText(inherited: [String: String], added: [String: String]) -> String? {
         let others = Set(inherited.keys).union(added.keys).subtracting(["PATH", "HOME"]).count
@@ -391,10 +400,13 @@ public enum AgentProgramRule {
             // The project's own script may be given other arguments: its content is bound. Anything else is bound with
             // its arguments, so it covers that command and nothing else.
             if isProjectScript(path) {
-                return .bound(scoped(binding, bound: ["the content of \(shown(path))"], notBound: "its arguments and the files it runs"))
+                return .bound(scoped(binding, bound: [content(path)], notBound: "its arguments and the files it runs"))
             }
-            return .bound(scoped(withArguments(binding, arguments), bound: ["this exact command", "the program's file"], notBound: "the files it reads or runs"))
+            return .bound(scoped(withArguments(binding, arguments), bound: ["this exact command", binding.contents[path] == nil ? "the program's path" : "the program's file"], notBound: "the files it reads or runs"))
         }
+
+        /// "the content of Scripts/a.sh", for the window's line.
+        private func content(_ path: String) -> String { "the content of " + AgentProgramRule.word(shown(path), or: "that file") }
 
         /// Says what `binding` covers and what it leaves out. The variables are added to `bound` at the end.
         private func scoped(_ binding: AgentProgramBinding, bound: [String], notBound: String) -> AgentProgramBinding {
@@ -472,7 +484,7 @@ public enum AgentProgramRule {
             var bound = adding(binding, target: file.path, display: "\(name) \(shown(file.path))", file: file)
             // The options are part of the command: `sh -e a.sh` is not `sh a.sh`.
             bound.targets.append("options:" + options.sorted().joined(separator: "\u{0}"))
-            return .bound(scoped(bound, bound: [name, "its options", "the content of \(shown(file.path))"], notBound: "the script's arguments and the files it runs"))
+            return .bound(scoped(bound, bound: [name, "its options", content(file.path)], notBound: "the script's arguments and the files it runs"))
         }
 
         private func interpreter(_ name: String, _ binding: AgentProgramBinding, _ arguments: [String]) -> AgentProgramVerdict {
@@ -501,7 +513,7 @@ public enum AgentProgramRule {
                         return .asksEveryTime("python -m \(module) runs a module PasswordPie cannot bind by its content.")
                     }
                     let bound = adding(binding, target: "-m \(module)", display: "\(shownName) -m \(module)", file: file)
-                    return .bound(scoped(bound, bound: [shownName, "the content of \(shown(file.path))"], notBound: "its arguments and the files it imports or runs"))
+                    return .bound(scoped(bound, bound: [AgentProgramRule.word(shownName, or: "the interpreter"), content(file.path)], notBound: "its arguments and the files it imports or runs"))
                 }
                 guard (harmless[name] ?? []).contains(argument) else { return .asksEveryTime("\(name) \(argument) is not read by PasswordPie.") }
                 index += 1
@@ -512,9 +524,9 @@ public enum AgentProgramRule {
             // A script from other people's code (node_modules…) is bound with its arguments, as an unknown program is.
             if inProject(file.path), !isProjectScript(file.path) {
                 bound = withArguments(bound, Array(arguments.dropFirst(index + 1)))
-                return .bound(scoped(bound, bound: [shownName, "the content of \(shown(file.path))", "its arguments"], notBound: "the files it imports or runs"))
+                return .bound(scoped(bound, bound: [AgentProgramRule.word(shownName, or: "the interpreter"), content(file.path), "its arguments"], notBound: "the files it imports or runs"))
             }
-            return .bound(scoped(bound, bound: [shownName, "the content of \(shown(file.path))"], notBound: "its arguments and the files it imports or runs"))
+            return .bound(scoped(bound, bound: [AgentProgramRule.word(shownName, or: "the interpreter"), content(file.path)], notBound: "its arguments and the files it imports or runs"))
         }
 
         /// The rest of the command after `env` or `uv run`, from its first word. A bare name would be looked up later on a
@@ -585,11 +597,12 @@ public enum AgentProgramRule {
                 return .asksEveryTime("xcrun \(tool) runs other code in ways PasswordPie does not read.")
             }
             let bound = adding(binding, target: "tool:\(tool) sdk:\(sdk ?? "")", display: "xcrun \(tool)")
+            let named = AgentProgramRule.word(tool, or: "").isEmpty ? "the tool's name" : "the tool's name (\(tool))"
             // Apple's release tools take a different file each time; any other tool is bound with its arguments.
             if xcrunTools.contains(tool) {
-                return .bound(scoped(bound, bound: ["xcrun", "the tool's name (\(tool))"], notBound: "its arguments and the files they name"))
+                return .bound(scoped(bound, bound: ["xcrun", named], notBound: "its arguments and the files they name"))
             }
-            return .bound(scoped(withArguments(bound, Array(arguments.dropFirst(index + 1))), bound: ["xcrun", "the tool's name (\(tool))", "its arguments"], notBound: "the files it reads or runs"))
+            return .bound(scoped(withArguments(bound, Array(arguments.dropFirst(index + 1))), bound: ["xcrun", named, "its arguments"], notBound: "the files it reads or runs"))
         }
 
         private func make(_ binding: AgentProgramBinding, _ arguments: [String]) -> AgentProgramVerdict {
@@ -645,8 +658,9 @@ public enum AgentProgramRule {
             }
             bound.targets.append("targets:" + targets.joined(separator: " "))
             bound.display = "make" + (targets.isEmpty ? "" : " " + targets.joined(separator: " "))
-            let names = files.map { shown($0.path) }.joined(separator: ", ")
-            return .bound(scoped(bound, bound: ["make", "the content of \(names)", "the targets"], notBound: "the files its recipes run"))
+            let names = files.map { AgentProgramRule.word(shown($0.path), or: "") }
+            let shownFiles = names.contains("") ? "the content of its makefiles" : "the content of " + names.joined(separator: ", ")
+            return .bound(scoped(bound, bound: ["make", shownFiles, "the targets"], notBound: "the files its recipes run"))
         }
 
         /// The package manager's settings files in the working folder, the project and the home folder, bound present or
@@ -669,7 +683,7 @@ public enum AgentProgramRule {
             func bunScript(_ file: (path: String, hash: String), display: String) -> AgentProgramVerdict {
                 .bound(scoped(
                     adding(binding, target: file.path, display: display, file: file),
-                    bound: ["bun", "the content of \(shown(file.path))"], notBound: "its arguments and the files it imports or runs"
+                    bound: ["bun", content(file.path)], notBound: "its arguments and the files it imports or runs"
                 ))
             }
             if manager == "bun", let first = arguments.first, !first.hasPrefix("-"), first != "run", let file = script(first) {
@@ -716,7 +730,7 @@ public enum AgentProgramRule {
             if rest[0].hasSuffix(".py"), let file = script(rest[0]) {
                 return .bound(scoped(
                     adding(binding, target: file.path, display: "uv run \(shown(file.path))", file: file),
-                    bound: ["uv", "the content of \(shown(file.path))"], notBound: "its arguments and the files it imports or runs"
+                    bound: ["uv", content(file.path)], notBound: "its arguments and the files it imports or runs"
                 ))
             }
             return next(binding, launcher: "uv run", bound: ["uv"], rest: rest, depth: depth)
