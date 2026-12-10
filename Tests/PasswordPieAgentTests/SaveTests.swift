@@ -796,6 +796,20 @@ final class SaveTests: XCTestCase {
         XCTAssertEqual(saves.kept.first?.change, .changed, "the place as it is now")
     }
 
+    /// Approved as a change of one item, another item holds the place by then, with the same kind of change: it is
+    /// another item, so it waits.
+    func testOutputForAnItemReplacedByAnotherAtItsPlaceWaitsInstead() async throws {
+        let broker = broker()
+        let ticket = try await approve(broker, "pp://Agents/Stripe/API key")
+        vault.shared.remove(stripe.id)
+        let other = vault.add("Stripe", password: "", fields: ["API key": "PLANTED-other-key"])
+        let answer = await broker.handle(.saveOutput("pp://Agents/Stripe/API key", ticket: ticket, value: value), from: Callers.make())
+        XCTAssertEqual(answer.save?.outcome, .pending, answer.detail ?? "")
+        XCTAssertEqual(saves.writes, ["propose"])
+        XCTAssertEqual(saves.kept.first?.item, other.id, "the place as it is now")
+        XCTAssertEqual(vault.values[other.id]?[.custom("API key")], Data("PLANTED-other-key".utf8))
+    }
+
     /// The reference names no single place any more: it waits with the place the owner approved.
     func testOutputWhosePlaceCannotBeWorkedOutWaitsWithTheApprovedPlace() async throws {
         let broker = broker()
