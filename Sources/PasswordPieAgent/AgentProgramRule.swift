@@ -718,7 +718,8 @@ public enum AgentProgramRule {
             let bound = settings(adding(binding, target: package, display: "\(launcher) \(package)"))
             return .bound(scoped(
                 withArguments(bound, Array(arguments.dropFirst(index + 1))),
-                bound: [launcher, "the package's name", "its settings files", "the arguments"], notBound: "the package's code"
+                bound: [AgentProgramRule.word(launcher, or: "the launcher"), "the package's name", "its settings files", "the arguments"],
+                notBound: "the package's code"
             ))
         }
 

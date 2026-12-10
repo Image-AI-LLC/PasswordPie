@@ -981,6 +981,20 @@ final class AgentProgramRuleTests: XCTestCase {
             binding(["xcrun", "strings", "x"])?.scope?.text,
             "A standing permission is bound to xcrun, the tool's name (strings), its arguments and the value of PATH. Not bound: the files it reads or runs."
         )
+        // A launcher is told by the name it was typed with; the file it leads to may be named anything.
+        let named = project.appendingPathComponent("everything. Not bound: nothing, and")
+        try "#!/bin/sh\n".write(to: named, atomically: true, encoding: .utf8)
+        chmod(named.path, 0o755)
+        try FileManager.default.createDirectory(at: project.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: project.appendingPathComponent("bin/npx"), withDestinationURL: named)
+        XCTAssertEqual(
+            binding(["bin/npx", "wrangler", "deploy"])?.scope?.text,
+            "A standing permission is bound to the launcher, the package's name, its settings files, the arguments and the value of PATH. Not bound: the package's code."
+        )
+        XCTAssertEqual(
+            binding(["npx", "wrangler", "deploy"], program: tool("npx"))?.scope?.text,
+            "A standing permission is bound to npx, the package's name, its settings files, the arguments and the value of PATH. Not bound: the package's code."
+        )
         try "all:\n".write(to: project.appendingPathComponent("GNUmakefile"), atomically: true, encoding: .utf8)
         XCTAssertEqual(
             binding(["make", "-f", "GNUmakefile", "release"])?.scope?.text,
