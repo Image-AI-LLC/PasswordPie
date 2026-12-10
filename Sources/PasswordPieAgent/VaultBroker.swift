@@ -199,7 +199,12 @@ public struct AgentWaiting: Equatable, Sendable {
     }
 }
 
-/// After 3 denials in 10 minutes, one agent session gets `too-many-requests` without a prompt for 10 minutes.
+/// After 3 denials in 10 minutes, one agent session gets `too-many-requests` without a prompt for 10 minutes. The same
+/// count is kept for the agent program across its sessions: a new session of a blocked program gets no window either.
+/// A session is a process the agent can start again, and so is a path: the count is kept under what a new copy cannot
+/// change. That is the signature of a program that has one of its own, and the name of a known agent that has none
+/// or runs on an interpreter, wherever it runs from. Every other caller (no agent, a program that is not signed, an
+/// interpreter running anything but a known agent's script) is counted as one program.
 public struct DenialLimiter: Sendable {
     public static let denials = 3
     public static let window: TimeInterval = 600
@@ -213,6 +218,24 @@ public struct DenialLimiter: Sendable {
     public func isBlocked(_ session: String, now: Date) -> Bool {
         guard let until = blockedUntil[session] else { return false }
         return now < until
+    }
+
+    /// The key the agent program's denials are counted under. A session key starts with "agent:" or "session:".
+    static func programKey(_ caller: AgentCaller) -> String {
+        guard let agent = caller.agent, agent.holdsLongGrants else { return "program, not told apart" }
+        if agent.isSigned, agent.interpreter == nil { return "program:\(agent.identity)" }
+        return "program named:\(agent.name)"
+    }
+
+    /// No window for this caller: its session is blocked, or its agent program is.
+    public func blocksPrompt(for caller: AgentCaller, now: Date) -> Bool {
+        isBlocked(caller.sessionKey, now: now) || isBlocked(Self.programKey(caller), now: now)
+    }
+
+    /// A denial counts for the session and for the agent program.
+    public mutating func recordDenial(by caller: AgentCaller, now: Date) {
+        recordDenial(caller.sessionKey, now: now)
+        recordDenial(Self.programKey(caller), now: now)
     }
 
     public mutating func recordDenial(_ session: String, now: Date) {
@@ -265,6 +288,11 @@ public final class VaultBroker {
     private var stateWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var busySessions: Set<String> = []
     private var sessionQueues: [String: [CheckedContinuation<Void, Never>]] = [:]
+    /// Approval windows are open for at most this many requests at once, whatever their sessions: the rest wait their
+    /// turn in the order they came.
+    public static let maxWindows = 3
+    private var windowTurns = 0
+    private var windowQueue: [CheckedContinuation<Void, Never>] = []
 
     public init(vault: AgentVault, approver: AgentApprover, grants: AgentGrantStore, activity: AgentActivityLogging, isEnabled: @escaping () -> Bool) {
         self.vault = vault
@@ -405,7 +433,7 @@ public final class VaultBroker {
             return deliver(request, caller: caller, resolved: resolved, selected: Set(resolved.indices), outcome: .allowedByGrant, grant: grant)
         }
 
-        // One prompt at a time per agent session; a second request waits behind it.
+        // One prompt at a time per agent session, and a few at once in all; a request past that waits its turn.
         await acquire(caller.sessionKey)
         defer { release(caller.sessionKey) }
         // The tool hung up while this waited its turn: nobody would get the answer.
@@ -413,7 +441,7 @@ public final class VaultBroker {
             log(request, caller: caller, outcome: .timedOut, items: resolved.map(\.logLabel), delivery: [])
             return .error(.timeout, id: request.id)
         }
-        if limiter.isBlocked(caller.sessionKey, now: clock()) {
+        if limiter.blocksPrompt(for: caller, now: clock()) {
             log(request, caller: caller, outcome: .tooManyRequests, items: resolved.map(\.logLabel), delivery: [])
             return .error(.tooManyRequests, id: request.id)
         }
@@ -436,7 +464,7 @@ public final class VaultBroker {
             return .error(locked ? .locked : .timeout, id: request.id)
         }
         if allowed.isEmpty {
-            limiter.recordDenial(caller.sessionKey, now: clock())
+            limiter.recordDenial(by: caller, now: clock())
             log(request, caller: caller, outcome: .denied, items: resolved.map(\.logLabel), delivery: resolved.map(\.deliveryLabel))
             return .error(.denied, id: request.id)
         }
@@ -607,17 +635,30 @@ public final class VaultBroker {
         return true
     }
 
+    /// The session's turn to ask, then one of the `maxWindows` turns there are in all. Held until `release`, so a
+    /// session waiting for a window keeps its own later requests behind it.
     func acquire(_ session: String) async {
-        guard busySessions.contains(session) else {
+        if busySessions.contains(session) {
+            await withCheckedContinuation { continuation in
+                sessionQueues[session, default: []].append(continuation)
+            }
+        } else {
             busySessions.insert(session)
+        }
+        guard windowTurns >= Self.maxWindows else {
+            windowTurns += 1
             return
         }
-        await withCheckedContinuation { continuation in
-            sessionQueues[session, default: []].append(continuation)
-        }
+        // The turn is handed over by `release`, which leaves the count as it is.
+        await withCheckedContinuation { windowQueue.append($0) }
     }
 
     func release(_ session: String) {
+        if windowQueue.isEmpty {
+            windowTurns -= 1
+        } else {
+            windowQueue.removeFirst().resume()
+        }
         if var queue = sessionQueues[session], !queue.isEmpty {
             let next = queue.removeFirst()
             sessionQueues[session] = queue.isEmpty ? nil : queue

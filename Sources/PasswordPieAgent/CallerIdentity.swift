@@ -20,8 +20,22 @@ public struct AgentProcess: Codable, Equatable, Sendable {
     public var identifier: String?
     /// The organisation named in the signing certificate ("Anthropic PBC"), or "Apple" for a platform binary.
     public var signer: String?
+    /// For a program that runs another program's code (`node`, `python3`, `osascript`): the executable's own name. Its
+    /// signature says who built the interpreter, not what it runs, so it is never shown or counted as the agent's.
+    public var interpreter: String?
+    /// An interpreter's main script, every link followed. Nil when the app could not tell what the interpreter runs: a
+    /// word before the script that is not on the short list of options that load no code, a variable in its
+    /// environment that loads code, no script, one named by a relative path, or a file that is not there.
+    public var script: String?
+    /// On the list of known agent hosts (`AgentHosts`). An interpreter is one only through its script.
+    public var isKnownHost: Bool
 
-    public init(pid: Int32, startTime: UInt64, path: String, name: String, team: String? = nil, identifier: String? = nil, signer: String? = nil) {
+    /// `isKnownHost` left out: worked out from the signing identifier and the executable's name, which never makes an
+    /// interpreter one.
+    public init(
+        pid: Int32, startTime: UInt64, path: String, name: String, team: String? = nil, identifier: String? = nil, signer: String? = nil,
+        interpreter: String? = nil, script: String? = nil, isKnownHost: Bool? = nil
+    ) {
         self.pid = pid
         self.startTime = startTime
         self.path = path
@@ -29,22 +43,37 @@ public struct AgentProcess: Codable, Equatable, Sendable {
         self.team = team
         self.identifier = identifier
         self.signer = signer
+        self.interpreter = interpreter
+        self.script = script
+        self.isKnownHost = isKnownHost ?? (interpreter == nil && AgentHosts.knownProgram(identifier: identifier, path: path) != nil)
     }
 
     public var isSigned: Bool { identifier != nil && (team != nil || signer == "Apple") }
 
-    /// "signed by Anthropic PBC", or "not signed: /opt/homebrew/bin/node" when the app cannot tell one program from another.
+    /// "signed by Anthropic PBC"; "not signed: /usr/local/bin/mytool" when the app cannot tell one program from another;
+    /// for an interpreter "runs on node: /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js", never the
+    /// interpreter's own signature.
     public var signatureText: String {
+        if let interpreter { return script.map { "runs on \(interpreter): \($0)" } ?? "runs on \(interpreter), script not known" }
         if isSigned, let signer { return "signed by \(signer)" }
         if isSigned, let team { return "signed by team \(team)" }
         return "not signed: \(path)"
     }
 
-    /// What a standing permission binds to: the signing team and identifier, or the executable path when unsigned.
+    /// What a standing permission binds to: the signing team and identifier, or the executable path when unsigned; for
+    /// an interpreter, that and its script's path, so another script on the same interpreter is another agent. Not the
+    /// script's content: an agent's own update keeps its permissions.
     public var identity: String {
-        if isSigned, let identifier { return "\(team ?? "apple"):\(identifier)" }
-        return "path:\(path)"
+        let program: String
+        if isSigned, let identifier { program = "\(team ?? "apple"):\(identifier)" } else { program = "path:\(path)" }
+        guard interpreter != nil else { return program }
+        return "\(program) script:\(script ?? "")"
     }
+
+    /// Whether a permission that outlives the agent session can be bound to this program: a known agent host, or a
+    /// program with a valid signature of its own (Developer ID, App Store or Apple's). An unsigned or ad hoc signed
+    /// program is one path among many, and an interpreter's signature is not its script's.
+    public var holdsLongGrants: Bool { isKnownHost || (isSigned && interpreter == nil) }
 }
 
 public struct AgentCaller: Equatable, Sendable {
@@ -52,7 +81,7 @@ public struct AgentCaller: Equatable, Sendable {
     public var cli: AgentProcess
     /// Its parents, nearest first, up to launchd.
     public var chain: [AgentProcess]
-    /// The agent: the nearest known agent host in the chain, else the first that is not a shell or terminal.
+    /// The agent: the nearest known agent host in the chain, else the first that is not a shell, terminal or launcher.
     public var agent: AgentProcess?
     /// What one prompt at a time, the rate limit and session-long permissions count by: the agent process (pid and start
     /// time), or when no known agent host is in the chain, the tool's POSIX session.
@@ -91,6 +120,10 @@ public struct AgentCaller: Equatable, Sendable {
     }
 
     public var signatureText: String { agent?.signatureText ?? "no agent found" }
+
+    /// Whether a standing permission longer than the session may be offered to this caller, and used by it. Without an
+    /// agent it could not be bound to one; see `AgentProcess.holdsLongGrants`.
+    public var holdsLongGrants: Bool { agent?.holdsLongGrants ?? false }
 }
 
 /// Agent programs the app knows by name, and what is not an agent (shells, terminals, multiplexers).
@@ -127,8 +160,37 @@ public enum AgentHosts {
         "openhands": "OpenHands",
     ]
 
-    /// Programs that run the next program's code: an agent on one of them is named by its script.
-    public static let interpreters: Set<String> = ["node", "bun", "deno", "python", "python3", "ruby", "perl"]
+    /// Programs that run another program's code, by family ("python3.12" is "python"). An agent on one is told by its
+    /// script; the interpreter's own path and signature are the same for everything that runs on it.
+    public static let interpreters = [
+        "node", "bun", "deno", "python", "pypy", "ruby", "perl", "php", "lua", "osascript", "tclsh", "rscript", "java", "swift-frontend", "swift",
+    ]
+
+    /// The options an interpreter may be started with and still be told by its script: they load no code and take no
+    /// value. Anything else before the script (a preload, inline code, a module, an option not listed) and the app does
+    /// not say what the interpreter runs.
+    static let harmlessOptions: [String: Set<String>] = [
+        "node": ["--no-warnings", "--no-deprecation", "--trace-warnings", "--trace-deprecation", "--enable-source-maps"],
+        "bun": ["--smol", "--bun"],
+        "python": ["-u", "-B", "-E", "-s", "-S", "-I", "-O", "-OO", "-q", "-P"],
+        "ruby": ["-w", "--yjit", "--jit"],
+        "perl": ["-w", "-W", "-X", "-t", "-T"],
+    ]
+
+    /// Options that take a number, written `--name=123`. As two words the interpreter itself does not read the second
+    /// as the option's value, so neither does the app.
+    static let harmlessNumberOptions: [String: Set<String>] = [
+        "node": ["--max-old-space-size", "--max-semi-space-size"],
+    ]
+
+    /// Variables that make an interpreter load other code beside its script. An interpreter started with one is not told
+    /// by its script.
+    static let interpreterVariables: Set<String> = [
+        "NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS",
+        "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PYTHONINSPECT", "PYTHONUSERBASE",
+        "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB",
+        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+    ]
 
     /// Not agents: they only pass a command on.
     public static let passThrough: Set<String> = [
@@ -141,35 +203,84 @@ public enum AgentHosts {
     public static let terminals: Set<String> = [
         "com.apple.Terminal", "com.googlecode.iterm2", "net.kovidgoyal.kitty", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
         "io.alacritty", "org.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "com.raphaelamorim.rio",
+        "com.stablyai.orca", "orca-terminal-host",
     ]
 
-    /// The known agent's name for a process, if any.
-    public static func knownName(identifier: String?, path: String, arguments: [String]) -> String? {
+    /// What a terminal is called when its executable's name is not it ("A command in Orca").
+    static let terminalNames: [String: String] = ["com.stablyai.orca": "Orca", "orca-terminal-host": "Orca"]
+
+    /// The known agent's name for a program that is not an interpreter: by its signing identifier, else by its
+    /// executable's name.
+    public static func knownProgram(identifier: String?, path: String) -> String? {
         if let identifier, let name = byIdentifier[identifier] { return name }
-        let executable = (path as NSString).lastPathComponent.lowercased()
-        if let name = byName[executable] { return name }
-        if interpreters.contains(executable) || interpreters.contains(where: { executable.hasPrefix($0) }) {
-            for argument in arguments.dropFirst() where !argument.hasPrefix("-") {
-                var script = (argument as NSString).lastPathComponent.lowercased()
-                for suffix in [".js", ".mjs", ".cjs", ".py", ".ts"] where script.hasSuffix(suffix) { script = String(script.dropLast(suffix.count)) }
-                // The npm packages' entry points are named for the tool: @openai/codex/bin/codex.js, gemini-cli/bundle/gemini.js.
-                return byName[script]
-            }
+        return byName[(path as NSString).lastPathComponent.lowercased()]
+    }
+
+    /// The known agent's name for a process of the chain, if any. An interpreter is one only when the app could tell
+    /// its script (`AgentProcess.script`) and the script is named for a known agent, as typed or where its link leads:
+    /// the npm packages' entry points are named for the tool (@openai/codex/bin/codex.js, gemini-cli/bundle/gemini.js).
+    public static func knownName(_ process: AgentProcess, typedScript: String?) -> String? {
+        guard process.interpreter != nil else { return knownProgram(identifier: process.identifier, path: process.path) }
+        guard let script = process.script else { return nil }
+        return typedScript.flatMap { byName[scriptName($0)] } ?? byName[scriptName(script)]
+    }
+
+    /// "python3.12" → "python", "python3-intel64" → "python"; nil for a name that only starts like an interpreter's
+    /// ("rubymine", "swift-build").
+    static func interpreterFamily(_ name: String) -> String? {
+        let lower = name.lowercased()
+        return interpreters.first { family in
+            guard lower.hasPrefix(family) else { return false }
+            guard let next = lower.dropFirst(family.count).first else { return true }
+            return next.isNumber || next == "."
+        }
+    }
+
+    /// The interpreter family of a program: by its executable's name, or by the last part of its signing identifier
+    /// ("org.python.python", "com.apple.osascript", "node"), so a copy of a signed interpreter under another name is
+    /// still one.
+    public static func interpreterFamily(path: String, identifier: String?) -> String? {
+        if let family = interpreterFamily((path as NSString).lastPathComponent) { return family }
+        return identifier.flatMap { $0.split(separator: ".").last }.flatMap { interpreterFamily(String($0)) }
+    }
+
+    /// The script an interpreter's command line names: its first word that is not an option, when every word before it
+    /// is on the short lists above. Nil otherwise.
+    public static func scriptArgument(family: String, arguments: [String]) -> String? {
+        let flags = harmlessOptions[family] ?? []
+        let numbers = harmlessNumberOptions[family] ?? []
+        for argument in arguments.dropFirst() {
+            guard argument.hasPrefix("-") else { return argument.isEmpty ? nil : argument }
+            if flags.contains(argument) { continue }
+            guard let equals = argument.firstIndex(of: "="), numbers.contains(String(argument[..<equals])) else { return nil }
+            let value = argument[argument.index(after: equals)...]
+            guard !value.isEmpty, value.allSatisfy({ ("0"..."9").contains($0) }) else { return nil }
         }
         return nil
     }
 
-    /// Folders macOS protects (System Integrity Protection): a program there is what it says it is.
-    static let systemFolders = ["/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/System/"]
+    /// True for a variable that makes an interpreter load other code beside its script.
+    public static func loadsCodeIntoInterpreter(_ name: String) -> Bool {
+        interpreterVariables.contains(name) || name.hasPrefix("DYLD_") || name.hasPrefix("LD_") || name.hasPrefix("LUA_INIT")
+    }
 
-    /// A terminal (by its signature), or a shell or launcher that is Apple's own or in a protected system folder. By name
-    /// alone it would not count: any program can be called `zsh` and so hide what started it.
-    public static func isPassThrough(_ process: AgentProcess) -> Bool {
+    /// "/opt/homebrew/bin/codex" → "codex", "gemini.js" → "gemini".
+    static func scriptName(_ path: String) -> String {
+        var name = (path as NSString).lastPathComponent.lowercased()
+        for suffix in [".js", ".mjs", ".cjs", ".py", ".ts"] where name.hasSuffix(suffix) { name = String(name.dropLast(suffix.count)) }
+        return name
+    }
+
+    /// A terminal (by its signature), or a shell, multiplexer or launcher by its name, wherever it is installed and
+    /// whoever signed it: Homebrew's `fish` and `tmux` are not Apple's. A package manager that is a script
+    /// (`node …/bin/npm`) counts by the script's name. Being passed over gains a program nothing: a request with no
+    /// agent, or with an agent that is not signed, gets no more than "this agent session".
+    public static func isPassThrough(_ process: AgentProcess, typedScript: String? = nil) -> Bool {
         if process.pid <= 1 { return true }
         if let identifier = process.identifier, terminals.contains(identifier) { return true }
         let name = (process.path as NSString).lastPathComponent.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        guard passThrough.contains(name) else { return false }
-        return process.signer == "Apple" || systemFolders.contains { process.path.hasPrefix($0) }
+        if passThrough.contains(name) { return true }
+        return process.interpreter != nil && typedScript.map { passThrough.contains(scriptName($0)) } ?? false
     }
 }
 
@@ -181,13 +292,21 @@ public protocol ProcessFacts: Sendable {
     func sessionID(_ pid: Int32) -> Int32?
     func signature(_ pid: Int32) -> (team: String?, identifier: String?, signer: String?)
     /// The names of the variables in the process's environment as it started. Names only, never values. Nil when they
-    /// could not be read.
+    /// could not be read; empty for a program of Apple's, whose environment the kernel keeps to itself.
     func environmentNames(_ pid: Int32) -> [String]?
+    /// `path` with every link followed, or nil when nothing is there. For the script an interpreter runs.
+    func canonicalPath(_ path: String) -> String?
 }
 
 public extension ProcessFacts {
-    /// Not read: no standing permission is used (fail closed).
+    /// Not read: no standing permission is used, and no interpreter is told by its script (fail closed).
     func environmentNames(_ pid: Int32) -> [String]? { nil }
+
+    func canonicalPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
 }
 
 public struct ProcessRecord: Equatable, Sendable {
@@ -208,7 +327,7 @@ public enum CallerInspector {
     /// The caller behind the `passwordpie` process `pid`. Nil when the process is gone.
     public static func identify(pid: Int32, facts: ProcessFacts = LiveProcessFacts.shared) -> AgentCaller? {
         guard let cliRecord = facts.info(pid) else { return nil }
-        let cli = process(cliRecord, facts: facts, arguments: [])
+        let cli = process(cliRecord, facts: facts, arguments: []).entry
         var chain: [AgentProcess] = []
         var agent: AgentProcess?
         var firstOther: AgentProcess?
@@ -221,11 +340,11 @@ public enum CallerInspector {
             guard parent.startTime <= child.startTime else { break }
             seen.insert(parentPID)
             let arguments = facts.arguments(parentPID)
-            var entry = process(parent, facts: facts, arguments: arguments)
-            if agent == nil, let known = AgentHosts.knownName(identifier: entry.identifier, path: entry.path, arguments: arguments) {
+            var (entry, typedScript) = process(parent, facts: facts, arguments: arguments)
+            if agent == nil, let known = AgentHosts.knownName(entry, typedScript: typedScript) {
                 entry.name = known
                 agent = entry
-            } else if firstOther == nil, !AgentHosts.isPassThrough(entry) {
+            } else if firstOther == nil, !AgentHosts.isPassThrough(entry, typedScript: typedScript) {
                 firstOther = entry
             }
             chain.append(entry)
@@ -260,22 +379,39 @@ public enum CallerInspector {
         }
     }
 
-    private static func process(_ record: ProcessRecord, facts: ProcessFacts, arguments: [String]) -> AgentProcess {
+    /// One process of the chain, and for an interpreter whose script the app could tell, the script as its command
+    /// line spells it.
+    private static func process(_ record: ProcessRecord, facts: ProcessFacts, arguments: [String]) -> (entry: AgentProcess, typedScript: String?) {
         let signature = facts.signature(record.pid)
-        var name = (record.path as NSString).lastPathComponent
-        if AgentHosts.interpreters.contains(name.lowercased()),
-           let script = arguments.dropFirst().first(where: { !$0.hasPrefix("-") }) {
-            name = "\(name) \((script as NSString).lastPathComponent)"
-        }
-        return AgentProcess(
+        let executable = (record.path as NSString).lastPathComponent
+        var entry = AgentProcess(
             pid: record.pid,
             startTime: record.startTime,
             path: record.path,
-            name: name,
+            name: executable,
             team: signature.team,
             identifier: signature.identifier,
-            signer: signature.signer
+            signer: signature.signer,
+            isKnownHost: false
         )
+        var typedScript: String?
+        if let family = AgentHosts.interpreterFamily(path: record.path, identifier: signature.identifier) {
+            entry.interpreter = executable
+            // What it runs is its script only when nothing else was loaded with it: no option that is not on the short
+            // list, and no variable of its own that loads code. An environment that cannot be read counts as one, and
+            // so does one that reads as empty: the kernel hands out no environment for Apple's own programs
+            // (`/usr/bin/perl`, `/usr/bin/osascript`), and a real one is never empty (the loader's own strings follow it).
+            if let typed = AgentHosts.scriptArgument(family: family, arguments: arguments),
+               let names = facts.environmentNames(record.pid), !names.isEmpty, !names.contains(where: AgentHosts.loadsCodeIntoInterpreter) {
+                typedScript = typed
+                entry.name = "\(executable) \((typed as NSString).lastPathComponent)"
+                // A relative path is not followed: the interpreter's working folder now need not be the one it started in.
+                if typed.hasPrefix("/") { entry.script = facts.canonicalPath(typed) }
+            }
+        }
+        entry.isKnownHost = AgentHosts.knownName(entry, typedScript: typedScript) != nil
+        if let shown = signature.identifier.flatMap({ AgentHosts.terminalNames[$0] }) { entry.name = shown }
+        return (entry, typedScript)
     }
 }
 
@@ -314,7 +450,7 @@ public final class LiveProcessFacts: ProcessFacts, @unchecked Sendable {
         return path.isEmpty ? nil : path
     }
 
-    /// The process's arguments (`KERN_PROCARGS2`). Used only to name an agent that runs on an interpreter; never logged.
+    /// The process's arguments (`KERN_PROCARGS2`), the first eight. Used only to tell what an interpreter runs; never logged.
     public func arguments(_ pid: Int32) -> [String] {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0

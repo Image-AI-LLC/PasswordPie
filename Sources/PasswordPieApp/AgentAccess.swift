@@ -109,7 +109,7 @@ final class AgentAccess: ObservableObject {
         saves.onChange = { [weak self] in self?.refreshSaves() }
         activity = log.records().reversed()
         session.agentAccessOn = enabled
-        servedPath = session.agentVaultLocked ? nil : session.agentDatabasePath
+        servedPath = Self.served(session)
         refreshStanding()
         // A copy of the file merged in from another Mac can bring proposals made there.
         watching = session.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.refreshSaves() }
@@ -178,20 +178,26 @@ final class AgentAccess: ObservableObject {
         refreshStanding()
     }
 
-    /// The agents database that served the last request, or nil while it is not open.
+    /// The agents database that served the last request, or nil while it is not open or its switch is off.
     private var servedPath: String?
+
+    private static func served(_ session: VaultSession) -> String? {
+        let path = session.agentDatabasePath
+        return session.agentVaultLocked || !session.agentsMayUse(path) ? nil : path
+    }
     /// The agents database needed its password the last time anything changed.
     private var neededUnlock = false
 
     /// Something agents depend on changed: PasswordPie locked or unlocked, a database opened or closed, the list changed,
-    /// or another agents database was chosen. A database closing is a lock to agents; another one taking its place
-    /// withdraws the windows open for the first. A request waiting when the agents database turns out not to open with
+    /// another agents database was chosen, or a switch "Agents may use this database" turned. A database closing, or its
+    /// switch turning off, is a lock to agents: the windows open for it are withdrawn. Another one taking its place
+    /// withdraws them too. A request waiting when the agents database turns out not to open with
     /// this unlock asks for its password (`onNeedsUnlock`).
     func agentStateChanged() {
         let needs = session.agentDatabaseNeedsUnlock
         defer { neededUnlock = needs }
         if needs, !neededUnlock, session.agentWaitingLine != nil { onNeedsUnlock?() }
-        let path = session.agentVaultLocked ? nil : session.agentDatabasePath
+        let path = Self.served(session)
         guard path != servedPath else { return }
         let switched = servedPath != nil && path != nil
         servedPath = path

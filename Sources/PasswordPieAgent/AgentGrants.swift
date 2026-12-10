@@ -48,8 +48,9 @@ public enum AgentLastingChoice: Equatable, Sendable {
     /// Shown greyed, with why (inline code, an unknown launcher…).
     case unavailable(String)
     case offered
-    /// Only "this agent session": no agent was found in the processes that started the tool, so a longer one could
-    /// not be bound to one (it would cover whatever else ends up with no agent in its chain).
+    /// Only "this agent session": no agent was found in the processes that started the tool, or the one found is
+    /// neither a known agent host nor a program with a valid signature of its own (`AgentCaller.holdsLongGrants`). A
+    /// longer one could not be bound to it: it would cover whatever else has no agent, or runs from the same path.
     case sessionOnly
 }
 
@@ -84,7 +85,8 @@ public struct AgentGrant: Codable, Equatable, Identifiable, Sendable {
     public var session: String?
     /// `run` (`use`), or `login`.
     public var kind: AgentRequestKind
-    /// The agent program's identity (`AgentProcess.identity`), or "none" with no agent in the chain.
+    /// The agent program's identity (`AgentProcess.identity`: for an interpreter, with its script), or "none" with no
+    /// agent in the chain.
     public var agent: String
     public var agentName: String
     public var project: String
@@ -122,9 +124,17 @@ public struct AgentGrant: Codable, Equatable, Identifiable, Sendable {
     }
 
     public func isInForce(at now: Date) -> Bool { now < ends }
+
+    /// A session grant is this agent session's. A longer one counts only for a caller that would be offered one now: a
+    /// grant an earlier version recorded for a program that is not signed, or for an interpreter whatever it ran, is
+    /// kept until its time and never used.
+    public func isUsable(by caller: AgentCaller) -> Bool {
+        if let session { return session == caller.sessionKey }
+        return caller.holdsLongGrants
+    }
 }
 
-/// The agent a grant is bound to: its signing identity, or with no agent in the chain, "none".
+/// The agent a grant is bound to: its identity (`AgentProcess.identity`), or with no agent in the chain, "none".
 public extension AgentCaller {
     var grantIdentity: String { agent?.identity ?? "none" }
 }
@@ -201,8 +211,7 @@ public struct AgentGrants: Equatable, Sendable {
         guard !query.raw, !query.secrets.isEmpty else { return nil }
         let asked = Set(query.secrets.map(AgentGrantSecret.init))
         return grants.first { grant in
-            guard grant.kind == query.kind, grant.agent == query.caller.grantIdentity,
-                  grant.session == nil || grant.session == query.caller.sessionKey,
+            guard grant.kind == query.kind, grant.agent == query.caller.grantIdentity, grant.isUsable(by: query.caller),
                   asked.isSubset(of: Set(grant.secrets)) else { return false }
             if query.kind == .login {
                 // The item, the site and the agent: a login runs no command, and the same browser serves every project.
@@ -216,8 +225,7 @@ public struct AgentGrants: Equatable, Sendable {
     /// The grants for this agent in this project.
     public static func applying(to caller: AgentCaller, in grants: [AgentGrant]) -> [AgentGrant] {
         grants.filter { grant in
-            grant.agent == caller.grantIdentity && (grant.kind == .login || grant.project == caller.project)
-                && (grant.session == nil || grant.session == caller.sessionKey)
+            grant.agent == caller.grantIdentity && (grant.kind == .login || grant.project == caller.project) && grant.isUsable(by: caller)
         }
     }
 

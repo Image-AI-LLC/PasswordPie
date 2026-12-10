@@ -52,11 +52,14 @@ extension VaultBroker {
             let detail = "The command is longer than \(limit) characters, so the owner could not read all of it in the window. Put it in a script file and run that."
             return refuse(.usage, .usage, detail: detail, ref: ref, items: [ref])
         }
-        if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: [ref]) }
+        if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: [ref]) }
         guard await waitForUnlock(request, caller: caller, count: 1) else {
             // The tool hung up while it waited: nothing is kept, and the line says so as for a use.
             return Task.isCancelled ? refuse(.timeout, .timedOut, items: [ref]) : refuse(.locked, .locked, items: [ref])
         }
+        // Open, and the store keeps nothing there: agents may not use the database (its switch is off). As if nothing were
+        // shared, before anything is proposed or any window opens.
+        guard saves.proposals != nil else { return refuse(.notAvailable, .notAvailable, ref: ref, items: [ref]) }
 
         let place: SavePlace
         switch savePlace(reference) {
@@ -101,7 +104,7 @@ extension VaultBroker {
         await acquire(caller.sessionKey)
         defer { release(caller.sessionKey) }
         if Task.isCancelled { return refuse(.timeout, .timedOut, items: labels) }
-        if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: labels) }
+        if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: labels) }
         if vault.agentVaultLocked { return refuse(.locked, .locked, items: labels) }
         if let over = overLimit() { return over }
         var prompt = AgentApprovalPrompt(
@@ -140,7 +143,7 @@ extension VaultBroker {
                 return await keep(proposal)
             }
         case .deny:
-            limiter.recordDenial(caller.sessionKey, now: clock())
+            limiter.recordDenial(by: caller, now: clock())
             logSave(request, caller: caller, outcome: .rejected, command: shownCommand, items: labels, delivery: delivery)
             return .error(.denied, id: request.id)
         case .dismissed, .later:

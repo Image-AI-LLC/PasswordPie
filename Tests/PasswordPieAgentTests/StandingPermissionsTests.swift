@@ -365,6 +365,114 @@ final class StandingPermissionsTests: XCTestCase {
         XCTAssertEqual(store.inForce.first?.agent, "none")
     }
 
+    /// A program that is not signed and is no known agent host (a tool of your own, Homebrew's tmux) is offered "this
+    /// agent session" only, for a run and for a login: its path is all the app knows of it.
+    func testAnUnsignedUnknownProgramGetsOnlyASessionGrant() async {
+        let tool = Callers.make(agent: "mytool", project: project.path)
+        XCTAssertEqual(tool.agent?.identity, "path:/usr/local/bin/mytool")
+        _ = await grant(run(["Scripts/a.sh"]), from: tool, length: .days30)
+        XCTAssertEqual(approver.prompts.last?.lasting, .sessionOnly)
+        XCTAssertEqual(store.inForce, [], "30 days was refused")
+        _ = await grant(run(["Scripts/a.sh"]), from: tool, length: .hours8)
+        XCTAssertEqual(store.inForce, [], "8 hours too")
+        _ = await grant(run(["Scripts/a.sh"]), from: tool, length: .session)
+        XCTAssertEqual(store.inForce.map(\.length), [.session])
+        var login = AgentGrantQuery(caller: tool, kind: .login, raw: false, program: nil, argv: [], secrets: [])
+        login.site = "github.com"
+        XCTAssertEqual(store.lastingChoice(for: login), .sessionOnly)
+        login.caller = caller
+        XCTAssertEqual(store.lastingChoice(for: login), .offered)
+    }
+
+    /// A longer grant an earlier version recorded for such a program is still in the file. It is never used.
+    func testALongGrantIsNotUsedByACallerThatWouldNotBeOfferedOne() async throws {
+        let tool = Callers.make(agent: "mytool", project: project.path)
+        _ = await grant(run(["Scripts/a.sh"]), from: tool, length: .session)
+        let made = try XCTUnwrap(store.inForce.first)
+        let old = AgentGrant(
+            mac: made.mac, created: now, length: .days30, session: nil, kind: .use, agent: made.agent, agentName: made.agentName,
+            project: made.project, program: made.program, secrets: made.secrets, labels: made.labels
+        )
+        database.customData = [:]
+        AgentGrants([old]).write(into: &database.customData)
+        store = makeStore(mac: "this-mac")
+        XCTAssertEqual(store.inForce.map(\.id), [old.id], "kept until its time")
+        approver.script = [.allow([0])]
+        _ = await broker().handle(run(["Scripts/a.sh"]), from: tool)
+        XCTAssertEqual(approver.prompts.count, 2, "it asks")
+        XCTAssertEqual(activity.records.last?.outcome, .allowedOnce)
+        XCTAssertEqual(store.grants(for: tool), [])
+        XCTAssertFalse(store.covers(vault.items[0], for: tool))
+        // The same grant, for a caller that is offered long ones, counts: only the caller differs.
+        var known = tool
+        known.agent?.isKnownHost = true
+        _ = await broker().handle(run(["Scripts/a.sh"]), from: known)
+        XCTAssertEqual(approver.prompts.count, 2)
+        XCTAssertEqual(activity.records.last?.outcome, .allowedByGrant)
+    }
+
+    /// An agent on an interpreter is the interpreter and its script: a grant to it is not used by another program on
+    /// the same interpreter, known agent or not.
+    func testAGrantToAnAgentOnAnInterpreterIsNotAnotherScripts() async {
+        func onNode(_ script: String?, name: String?, pid: Int32) -> AgentCaller {
+            let agent = AgentProcess(
+                pid: pid, startTime: 1, path: "/opt/homebrew/bin/node", name: name ?? "node", interpreter: "node", script: script, isKnownHost: name != nil
+            )
+            var caller = Callers.make(session: "agent:\(pid):1", project: project.path)
+            caller.agent = agent
+            caller.chain = [agent]
+            return caller
+        }
+        let codex = "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js"
+        _ = await grant(run(["Scripts/a.sh"]), from: onNode(codex, name: "Codex", pid: 100))
+        XCTAssertEqual(store.inForce.map(\.agent), ["path:/opt/homebrew/bin/node script:\(codex)"])
+        _ = await broker().handle(run(["Scripts/a.sh"]), from: onNode(codex, name: "Codex", pid: 101))
+        XCTAssertEqual(approver.prompts.count, 1, "a later run of the same agent is let through")
+        let others = [
+            onNode("/opt/homebrew/lib/node_modules/@google/gemini-cli/bundle/gemini.js", name: "Gemini CLI", pid: 102),
+            onNode("/Users/me/project/build.js", name: nil, pid: 103),
+            onNode(nil, name: nil, pid: 104),
+        ]
+        for (index, other) in others.enumerated() {
+            approver.script = [.allow([0])]
+            _ = await broker().handle(run(["Scripts/a.sh"]), from: other)
+            XCTAssertEqual(approver.prompts.count, 2 + index, "\(other.signatureText) asks")
+        }
+        XCTAssertEqual(approver.prompts.last?.lasting, .sessionOnly)
+    }
+
+    /// Turning agent access off on this Mac ends this Mac's session grants. Another Mac's, in the same file, are that
+    /// Mac's: they stay, and are not listed as taken away.
+    func testEndingSessionsLeavesAnotherMacsSessionGrants() async throws {
+        let other = AgentGrant(
+            mac: "other-mac", created: now, length: .session, session: "agent:7:7", kind: .use, agent: "path:/usr/local/bin/claude",
+            agentName: "Claude Code", project: "/p", program: nil, secrets: [], labels: []
+        )
+        func addOther() throws {
+            var grants = try XCTUnwrap(database.read())
+            grants.add(other)
+            grants.write(into: &database.customData)
+        }
+        _ = await grant(run(["Scripts/a.sh"]), length: .session)
+        try addOther()
+        XCTAssertEqual(database.read()?.all.count, 2)
+        now = now.addingTimeInterval(1)
+        store.endSessions()
+        XCTAssertEqual(database.read()?.all.map(\.id), [other.id])
+        XCTAssertEqual(database.read()?.revoked.map(\.id).contains(other.id), false)
+        // Turned off while locked: the same at the next unlock.
+        now = now.addingTimeInterval(1)
+        _ = await grant(run(["Scripts/a.sh"]), length: .session)
+        XCTAssertEqual(database.read()?.all.count, 2)
+        database.locked = true
+        now = now.addingTimeInterval(1)
+        store.endSessions()
+        database.locked = false
+        store.unlocked()
+        XCTAssertEqual(database.read()?.all.map(\.id), [other.id])
+        XCTAssertEqual(database.read()?.revoked.map(\.id).contains(other.id), false)
+    }
+
     /// The grant records what the window showed: a script edited while the window was open makes none.
     func testAScriptEditedWhileTheWindowIsOpenMakesNoGrant() async throws {
         approver.onPresent = { [unowned self] _ in try? self.script("Scripts/a.sh", "echo changed while asking") }

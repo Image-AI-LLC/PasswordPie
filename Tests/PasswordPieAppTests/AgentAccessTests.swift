@@ -23,21 +23,28 @@ final class AgentAccessTests: XCTestCase {
         try FileManager.default.createDirectory(at: socketFolder, withIntermediateDirectories: true)
         setenv("PASSWORDPIE_DB", directory.appendingPathComponent("test.kdbx").path, 1)
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
+        // The switch is turned on by each test's database, not by the migration (AgentSwitchTests).
+        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
     }
 
     override func tearDownWithError() throws {
         unsetenv("PASSWORDPIE_DB")
         unsetenv("PASSWORDPIE_USAGE")
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintsKey)
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: socketFolder)
     }
 
+    /// Unlocked, with "Agents may use this database" turned on.
     private func unlockedSession() -> VaultSession {
         let session = VaultSession(writes: .inline)
         session.restore()
         session.passwordDraft = "pw"
         session.confirmDraft = "pw"
         session.unlock()
+        session.setAgentsMayUse(session.databaseURL.path, true)
+        XCTAssertTrue(session.agentsMayUse(session.databaseURL.path))
         return session
     }
 
@@ -496,6 +503,8 @@ final class AgentAccessTests: XCTestCase {
         let model = AgentApprovalModel(prompt: Self.lastingPrompt(.sessionOnly), confirmation: Confirms(true), lasting: probe.options) { decisions.append($0) }
         XCTAssertEqual(model.lengths, [.session])
         XCTAssertEqual(model.lastingTitle, "Allow for This Agent Session")
+        XCTAssertEqual(model.sessionOnlyReason?.hasPrefix("Only for this agent session"), true, "the button's help says why")
+        XCTAssertNil(AgentApprovalModel(prompt: Self.lastingPrompt(), confirmation: Confirms(true), lasting: probe.options) { _ in }.sessionOnlyReason)
         model.allow(for: .days30)
         for _ in 0..<20 { await Task.yield() }
         XCTAssertTrue(decisions.isEmpty)
