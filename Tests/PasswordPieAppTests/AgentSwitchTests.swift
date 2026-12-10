@@ -685,6 +685,15 @@ final class AgentSwitchTests: XCTestCase {
         let written = await access.broker.handle(output, from: caller(in: project))
         XCTAssertNil(written.code, written.detail ?? "")
         XCTAssertEqual(written.save?.outcome, .pending, "the approval did not outlive the switch")
+
+        // Agent access turned off and on again: the same.
+        let again = await save(command: true, "pp://Agents/Token/API key")
+        output.ticket = try XCTUnwrap(again.ticket, again.detail ?? "approved again")
+        access.setEnabled(false)
+        access.setEnabled(true)
+        let afterOff = await access.broker.handle(output, from: caller(in: project))
+        XCTAssertNil(afterOff.code, afterOff.detail ?? "")
+        XCTAssertEqual(afterOff.save?.outcome, .pending, "the approval did not outlive agent access turned off")
     }
 
     /// Another agents database chosen while both stay open is a lock to agents for the one before: a command approved for

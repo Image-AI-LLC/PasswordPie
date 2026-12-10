@@ -731,10 +731,9 @@ final class SaveTests: XCTestCase {
     func testAToolThatHangsUpAsTheCommandIsApprovedGetsNoTicket() async throws {
         let broker = broker()
         let task = Task { @MainActor in await broker.handle(.saveCommand("pp://Agents/Stripe/API key"), from: Callers.make()) }
-        approver.onPresent = { [unowned self] _ in
-            self.approver.answer(.allow([0]))
-            task.cancel()
-        }
+        // The window answers Run and Save, and the tool is gone by then: `ask` returns the answer, not a dismissal.
+        approver.script = [.allow([0])]
+        approver.onPresent = { _ in task.cancel() }
         let answer = await task.value
         XCTAssertNil(answer.ticket)
         XCTAssertEqual(answer.errorCode, .timeout)

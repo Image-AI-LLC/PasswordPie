@@ -166,6 +166,8 @@ final class AgentAccess: ObservableObject {
             problem = nil
             // "This agent session" permissions end; the others stay and do nothing until it is on again.
             grants.endSessions()
+            // An approved command's output that arrives after access is on again waits for the owner's Save.
+            broker.vaultStateChanged(voidingApprovals: true)
         }
     }
 

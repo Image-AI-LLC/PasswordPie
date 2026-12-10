@@ -648,7 +648,7 @@ ticket works once: the second request removes it, whatever the answer. It ends w
 another agent session or with another reference is refused (`usage`, "The approval for this command is no longer
 valid. Nothing was saved.", Activity **not understood**) and nothing is written; a wrong caller does not use up another
 caller's ticket. When the agents database locks between the two steps, or goes away from agents while it stays open
-(its switch turned off, another agents database chosen), every ticket is voided: the value that then
+(its switch turned off, another agents database chosen), or agent access is turned off, every ticket is voided: the value that then
 arrives is not written into the item but kept as a waiting proposal, and the agent hears `pending`. That needs the
 database open again: the second request waits for an unlock as any request does, and when the database stays locked
 past that wait the agent hears `locked`, the value is dropped (a locked app keeps no value in memory) and the key has
