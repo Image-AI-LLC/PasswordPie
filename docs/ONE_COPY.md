@@ -1,7 +1,7 @@
 # One copy of each secret: technical design
 
-Status: design, 2026-12-11. Nothing in this file is built yet. It is built in four stages, each a pull request of its
-own ("Stages"). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) stay the as-built references and change with each stage; when
+Status: design, 2026-12-11. Stage 1 (section 1, the switch) is built; the rest is not yet. It is built in four
+stages, each a pull request of its own ("Stages"). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) stay the as-built references and change with each stage; when
 the last stage has merged, this file is kept as the record of why the pieces are the way they are.
 
 Direct download only, like the rest of agent access, except the two merge rules ("In the core library"), which every
