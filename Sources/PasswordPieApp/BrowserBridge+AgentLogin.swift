@@ -11,8 +11,12 @@ final class AgentLoginWait {
     let token: UUID
     let code: AgentLoginCodePlan
     let submit: Bool
+    /// A standing permission let it through: the extension checks the page, and may decline it.
+    let standing: Bool
     private(set) var taken = false
     private(set) var result: AgentFillResult?
+    /// Why the form was not sent, said with `filled`.
+    private var resultDetail: String?
     /// The code request came before the result did.
     private(set) var codeFilled: Bool?
     private(set) var end: AgentLoginEnd?
@@ -21,10 +25,11 @@ final class AgentLoginWait {
     /// Called once, when it ends.
     var onEnd: (() -> Void)?
 
-    init(token: UUID, code: AgentLoginCodePlan, submit: Bool) {
+    init(token: UUID, code: AgentLoginCodePlan, submit: Bool, standing: Bool = false) {
         self.token = token
         self.code = code
         self.submit = submit
+        self.standing = standing
     }
 
     func wait() async -> AgentLoginEnd {
@@ -57,18 +62,19 @@ final class AgentLoginWait {
         taken = true
     }
 
-    /// The tab said how it went. Nil when the answer waits for the two-step code.
-    func received(_ result: AgentFillResult) -> AgentLoginEnd? {
+    /// The tab said how it went (`detail`: why the form was not sent). Nil when the answer waits for the two-step code.
+    func received(_ result: AgentFillResult, detail: String? = nil) -> AgentLoginEnd? {
         self.result = result
+        resultDetail = detail == "no-sign-in-button" ? AgentLoginAnswer.noSignInButton : nil
         let outcome = Self.outcome(result)
-        guard result != .noFields else { return .finished(outcome, code: nil, detail: nil) }
+        guard result != .noFields, result != .declined else { return .finished(outcome, code: nil, detail: nil) }
         switch code {
-        case .none: return .finished(outcome, code: AgentLoginCode.none, detail: nil)
-        case .needsPremium: return .finished(outcome, code: .premiumRequired, detail: nil)
+        case .none: return .finished(outcome, code: AgentLoginCode.none, detail: resultDetail)
+        case .needsPremium: return .finished(outcome, code: .premiumRequired, detail: resultDetail)
         case .fill:
-            if let codeFilled { return .finished(outcome, code: codeFilled ? .filled : .premiumRequired, detail: nil) }
+            if let codeFilled { return .finished(outcome, code: codeFilled ? .filled : .premiumRequired, detail: resultDetail) }
             // Without the form sent, the code page comes when the agent presses the button: it goes in then.
-            return result == .submitted ? nil : .finished(outcome, code: .waiting, detail: nil)
+            return result == .submitted ? nil : .finished(outcome, code: .waiting, detail: resultDetail)
         }
     }
 
@@ -76,7 +82,15 @@ final class AgentLoginWait {
     func receivedCode(filled: Bool) -> AgentLoginEnd? {
         codeFilled = filled
         guard let result else { return nil }
-        return .finished(Self.outcome(result), code: filled ? .filled : .premiumRequired, detail: nil)
+        return .finished(Self.outcome(result), code: filled ? .filled : .premiumRequired, detail: resultDetail)
+    }
+
+    /// The page or the extension did not take a standing fill: the password did not go in. One the owner allowed is never
+    /// checked, so word of it is taken as no fields.
+    func declined(reason: String?, path: String?) -> AgentLoginEnd {
+        guard standing else { return .finished(.noFields, code: nil, detail: nil) }
+        let known = reason.flatMap(AgentLoginRecheck.Reason.init(rawValue:)) ?? .unrecognized
+        return .needsOwner(AgentLoginRecheck(reason: known, path: known == .oldExtension ? nil : path))
     }
 
     /// What is known of the code without waiting longer: none, needs Premium, or how the code request went (nil when
@@ -93,7 +107,7 @@ final class AgentLoginWait {
         switch result {
         case .filled: return .filled
         case .submitted: return .submitted
-        case .noFields: return .noFields
+        case .noFields, .declined: return .noFields
         }
     }
 }
@@ -155,11 +169,11 @@ extension BrowserBridge {
         guard var fill = PendingFill(entryID: entryID, browser: browser, website: plan.website, created: now(), link: plan.target.link) else {
             return .finished(.siteMismatch, code: nil, detail: nil)
         }
-        fill.agent = AgentFillTicket(token: token, submit: plan.submit)
+        fill.agent = AgentFillTicket(token: token, submit: plan.submit, standing: plan.standing)
         // A newer login replaces one still waiting, as a new pick replaces the old. One a tab already took ends with
         // what is known of it, not as if no tab had answered.
         if let older = agentLogin { endEarly(older, untaken: "A newer fill replaced it.") }
-        let wait = AgentLoginWait(token: token, code: plan.code, submit: plan.submit)
+        let wait = AgentLoginWait(token: token, code: plan.code, submit: plan.submit, standing: plan.standing)
         wait.onEnd = { [weak self, weak wait] in
             guard let self, let wait, self.agentLogin === wait else { return }
             self.agentLogin = nil
@@ -244,9 +258,12 @@ extension BrowserBridge {
             guard token == wait.token else { return }
             // The site of the owner's tab is not named: the agent learns only that it is not the one asked for.
             wait.finish(.finished(.noMatchingTab, code: nil, detail: site == nil ? "The tab in front is not a website." : "The tab in front is on another site."))
-        case .result(let token, let raw):
+        case .declined(let token, let reason, let path):
+            guard token == wait.token else { return }
+            wait.finish(wait.declined(reason: reason, path: path))
+        case .result(let token, let raw, let detail):
             guard token == wait.token, let result = AgentFillResult(rawValue: raw) else { return }
-            if let end = wait.received(result) {
+            if let end = wait.received(result, detail: detail) {
                 wait.finish(end)
             } else {
                 wait.schedule(after: agentCodeLifetime) { [weak self] in self?.agentLoginExpired(token) }

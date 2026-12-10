@@ -1,4 +1,4 @@
-import { messageId, type LoginResult, type TabReason } from './protocol';
+import { messageId, type DeclineReason, type LoginResult, type TabReason, type UnsentReason } from './protocol';
 import { Backoff, systemTimers, type TimerHandle, type Timers } from './timers';
 
 export const REQUEST_TIMEOUT_MS = 5_000;
@@ -12,9 +12,11 @@ export type Request =
    * The active tab. `focused` says whether a window of this profile has the focus (Chrome only): the app goes by the
    * profile in front, and another profile's tab is never the page (docs/BROWSER_EXTENSION.md, "Chrome profiles").
    * `signIn` says whether the page shows a sign-in form (from 0.8.0): yes or no, nothing about the field. Left out when
-   * the page could not be asked. An app from before it ignores the word.
+   * the page could not be asked. An app from before it ignores the word. `checksForms` (from 0.9.0, always true) says this
+   * extension applies a standing fill's checks and says why a submit did not happen: the app hands a standing fill to no
+   * other.
    */
-  | { type: 'tab'; url: string; reason: TabReason; focused?: boolean; signIn?: boolean }
+  | { type: 'tab'; url: string; reason: TabReason; focused?: boolean; signIn?: boolean; checksForms?: boolean }
   /** This profile's windows gained or lost the focus. Sent at once; an app from before it answers with an error. */
   | { type: 'focus'; focused: boolean }
   | { type: 'show' }
@@ -32,9 +34,10 @@ export type Request =
   | { type: 'changed'; url: string }
   /**
    * How an agent's login went on this page (docs/BROWSER_EXTENSION.md, "`login-result`"). Sent once, only after a fill the
-   * app marked `report`. Carries no credential. An app from before it answers with an error.
+   * app marked `report`. Carries no credential. An app from before it answers with an error. `detail` says why (a `filled`
+   * that was not sent, a `declined`); `path` is the page's path, only with `declined`, for the owner's window.
    */
-  | { type: 'login-result'; url: string; result: LoginResult; loginId: string };
+  | { type: 'login-result'; url: string; result: LoginResult; loginId: string; detail?: UnsentReason | DeclineReason; path?: string };
 
 export interface ChannelEvents {
   /** The channel can carry requests now (Chrome: the port (re)connected; Safari: start). */

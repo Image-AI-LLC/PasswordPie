@@ -416,7 +416,7 @@ private struct StandingRow: View {
                 }
                 if grant.kind == .login {
                     // A login grant counts in every project: its site is what it is bound to.
-                    Text("Log in on \(grant.site ?? "its site"), any project").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(AgentAccess.loginScope(grant)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 } else {
                     Text(AgentAccess.tilde(grant.project)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }

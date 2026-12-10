@@ -381,6 +381,138 @@ final class AgentLoginTests: XCTestCase {
         XCTAssertFalse(store.covers(github, for: Callers.make()))
     }
 
+    // MARK: What a login permission covers (submit, the page)
+
+    /// A permission made for filling does not cover sending the form: `--submit` asks again. One made with `--submit`
+    /// covers filling only.
+    func testALoginGrantBindsSubmit() async {
+        let (store, database) = grantStore(premium: true)
+        let broker = broker(grants: store)
+        logins.target?.page = .url("https://github.com/")
+        approver.script = [.allowLasting([0], .days7), .deny]
+        _ = await broker.handle(.login("pp://Web/GitHub", submit: false), from: Callers.make())
+        XCTAssertEqual(AgentGrants(customData: database.customData).all.map(\.submit), [false])
+        let fillAgain = await broker.handle(.login("pp://Web/GitHub", submit: false), from: Callers.make())
+        XCTAssertEqual(fillAgain.by, "7 days, github.com")
+        XCTAssertEqual(approver.prompts.count, 1)
+        let send = await broker.handle(.login("pp://Web/GitHub", submit: true), from: Callers.make())
+        XCTAssertEqual(send.errorCode, .denied)
+        XCTAssertEqual(approver.prompts.count, 2, "a permission for filling does not cover sending the form")
+        XCTAssertEqual(logins.plans.map(\.submit), [false, false])
+
+        let (sendStore, sendDatabase) = grantStore(premium: true)
+        let sendBroker = self.broker(grants: sendStore)
+        approver.script = [.allowLasting([0], .days7)]
+        _ = await sendBroker.handle(.login("pp://Web/GitHub", submit: true), from: Callers.make())
+        XCTAssertEqual(AgentGrants(customData: sendDatabase.customData).all.map(\.submit), [true])
+        let both = [
+            await sendBroker.handle(.login("pp://Web/GitHub", submit: true), from: Callers.make()),
+            await sendBroker.handle(.login("pp://Web/GitHub", submit: false), from: Callers.make()),
+        ]
+        XCTAssertEqual(both.map(\.by), ["7 days, github.com", "7 days, github.com"])
+        XCTAssertEqual(approver.prompts.count, 3)
+    }
+
+    /// A login permission an earlier version recorded says nothing about the form: it covers filling, never sending.
+    func testALoginGrantFromBeforeSubmitWasBoundCoversFillingOnly() async throws {
+        let (store, database) = grantStore(premium: true)
+        let broker = broker(grants: store)
+        logins.target?.page = .url("https://github.com/")
+        approver.script = [.allowLasting([0], .days7)]
+        _ = await broker.handle(.login("pp://Web/GitHub", submit: true), from: Callers.make())
+        // The same permission as an earlier version wrote it: no `submit` key.
+        let key = AgentGrants.customDataKey
+        let text = try XCTUnwrap(database.customData[key])
+        database.customData[key] = text.replacingOccurrences(of: #","submit":true"#, with: "")
+        XCTAssertFalse(try XCTUnwrap(database.customData[key]).contains("submit"))
+        XCTAssertEqual(AgentGrants(customData: database.customData).all.first?.submit, nil)
+        approver.script = [.deny]
+        let send = await broker.handle(.login("pp://Web/GitHub", submit: true), from: Callers.make())
+        XCTAssertEqual(send.errorCode, .denied)
+        let fill = await broker.handle(.login("pp://Web/GitHub", submit: false), from: Callers.make())
+        XCTAssertEqual(fill.by, "7 days, github.com")
+        XCTAssertEqual(approver.prompts.count, 2)
+    }
+
+    /// A fill under a standing permission is marked so the page is checked; one the owner allowed in the window is not.
+    func testOnlyAFillUnderAStandingPermissionIsMarkedStanding() async {
+        let (store, _) = grantStore(premium: true)
+        let broker = broker(grants: store)
+        logins.target?.page = .url("https://github.com/")
+        approver.script = [.allowLasting([0], .days7)]
+        _ = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        _ = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        XCTAssertEqual(logins.plans.map(\.standing), [false, true])
+    }
+
+    /// The page under a standing permission asks only for a password: nothing was filled, and the owner is asked, with
+    /// the page's path and why, and no lasting choice (none would cover that page). Allowed, it is filled as asked.
+    func testAPasswordOnlyPageUnderAStandingPermissionAsksTheOwnerWithThePage() async {
+        let (store, database) = grantStore(premium: true)
+        let broker = broker(grants: store)
+        logins.target?.page = .url("https://github.com/")
+        approver.script = [.allowLasting([0], .days7)]
+        _ = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        let grants = AgentGrants(customData: database.customData).all
+
+        logins.ends = [.needsOwner(AgentLoginRecheck(reason: .passwordOnly, path: "/settings/delete"))]
+        // Even a lasting answer (the window offers none) records nothing for that page.
+        approver.script = [.allowLasting([0], .days30)]
+        let answer = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        XCTAssertEqual(answer.login?.outcome, .submitted)
+        XCTAssertEqual(answer.by, "once")
+        XCTAssertEqual(approver.prompts.count, 2)
+        let prompt = approver.prompts[1]
+        XCTAssertEqual(prompt.page, "/settings/delete")
+        XCTAssertEqual(prompt.pageNote, AgentLoginRecheck.Reason.passwordOnly.note)
+        XCTAssertEqual(prompt.lasting, .notOffered, "no permission could cover that page")
+        XCTAssertEqual(logins.plans.map(\.standing), [false, true, false])
+        XCTAssertEqual(AgentGrants(customData: database.customData).all, grants, "nothing recorded")
+        XCTAssertEqual(activity.records.last?.ranUnderGrant, false, "the owner saw it")
+        XCTAssertEqual(activity.records.last?.outcome, .submitted)
+    }
+
+    /// Denied on that page: nothing more is filled.
+    func testDenyingThePasswordOnlyPageFillsNothing() async {
+        let (store, _) = grantStore(premium: true)
+        let broker = broker(grants: store)
+        logins.target?.page = .url("https://github.com/")
+        approver.script = [.allowLasting([0], .days7), .deny]
+        _ = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        logins.ends = [.needsOwner(AgentLoginRecheck(reason: .passwordOnly, path: "/sudo"))]
+        let answer = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        XCTAssertEqual(answer.errorCode, .denied)
+        XCTAssertEqual(logins.plans.count, 2, "only the standing try, which filled nothing")
+        XCTAssertEqual(activity.records.last?.outcome, .denied)
+    }
+
+    /// Another username on the page, or an extension that does not check pages: asked too, each with its own line.
+    func testAnotherUsernameOrAnUncheckedPageAsksTheOwner() async {
+        let (store, _) = grantStore(premium: true)
+        let broker = broker(grants: store)
+        logins.target?.page = .url("https://github.com/")
+        approver.script = [.allowLasting([0], .days7), .allow([0]), .allow([0])]
+        _ = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        logins.ends = [.needsOwner(AgentLoginRecheck(reason: .otherUsername, path: "/login"))]
+        _ = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        logins.ends = [.needsOwner(AgentLoginRecheck(reason: .oldExtension, path: nil))]
+        _ = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        XCTAssertEqual(approver.prompts.map(\.pageNote), [nil, AgentLoginRecheck.Reason.otherUsername.note, AgentLoginRecheck.Reason.oldExtension.note])
+        XCTAssertEqual(approver.prompts.map(\.page), [nil, "/login", nil])
+        XCTAssertEqual(Set(AgentLoginRecheck.Reason.allCases.map(\.note)).count, AgentLoginRecheck.Reason.allCases.count)
+    }
+
+    /// The tool's line says why the form was not sent.
+    func testFilledWithoutASignInButtonSaysWhy() async {
+        logins.target?.page = .url("https://github.com/")
+        logins.end = .finished(.filled, code: AgentLoginCode.none, detail: AgentLoginAnswer.noSignInButton)
+        approver.script = [.allow([0])]
+        let answer = await broker().handle(.login("pp://Web/GitHub"), from: Callers.make())
+        XCTAssertEqual(answer.login?.outcome, .filled)
+        XCTAssertEqual(answer.login?.detail, AgentLoginAnswer.noSignInButton)
+        XCTAssertTrue(answer.login?.line.contains(AgentLoginAnswer.noSignInButton) == true)
+    }
+
     func testOutcomeLinesNeverCarryTheValueAndEndWithThePasteWarningOnFailure() {
         let item = AgentLoginOverview(title: "GitHub", username: "octocat", websites: ["https://github.com/"])
         for outcome in AgentLoginOutcome.allCases {

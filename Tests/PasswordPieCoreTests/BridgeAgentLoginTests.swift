@@ -29,19 +29,20 @@ final class BridgeAgentLoginTests: XCTestCase {
         return String(decoding: try! encoder.encode(response), as: UTF8.self)
     }
 
-    private func tab(_ url: String, focused: Bool? = nil) -> BridgeRequest {
+    private func tab(_ url: String, focused: Bool? = nil, checksForms: Bool = false) -> BridgeRequest {
         let focus = focused.map { #","focused":\#($0)"# } ?? ""
-        return request(#"{"type":"tab","id":7,"url":"\#(url)","reason":"poke"\#(focus)}"#)
+        let checks = checksForms ? #","checksForms":true"# : ""
+        return request(#"{"type":"tab","id":7,"url":"\#(url)","reason":"poke"\#(focus)\#(checks)}"#)
     }
 
-    private func result(_ result: String, url: String = "https://github.com/", loginId: UUID? = nil) -> BridgeRequest {
-        request(#"{"type":"login-result","id":8,"url":"\#(url)","result":"\#(result)","loginId":"\#((loginId ?? token).uuidString)"}"#)
+    private func result(_ result: String, url: String = "https://github.com/", loginId: UUID? = nil, extra: String = "") -> BridgeRequest {
+        request(#"{"type":"login-result","id":8,"url":"\#(url)","result":"\#(result)","loginId":"\#((loginId ?? token).uuidString)"\#(extra)}"#)
     }
 
-    private func armed(_ entry: VaultEntry, submit: Bool = true, link: Int? = 2, browser: BridgeBrowser = .chrome) -> BridgeState {
+    private func armed(_ entry: VaultEntry, submit: Bool = true, standing: Bool = false, link: Int? = 2, browser: BridgeBrowser = .chrome) -> BridgeState {
         var state = BridgeState()
         var fill = PendingFill(entryID: entry.id, browser: browser, website: entry.url, created: start, link: link)!
-        fill.agent = AgentFillTicket(token: token, submit: submit)
+        fill.agent = AgentFillTicket(token: token, submit: submit, standing: standing)
         state.pending.set(fill)
         return state
     }
@@ -198,6 +199,83 @@ final class BridgeAgentLoginTests: XCTestCase {
         XCTAssertFalse(json(answer).contains("submit"))
         XCTAssertTrue(events.isEmpty)
         XCTAssertNil(state.pending.agentResult)
+    }
+
+    /// A fill a standing permission let through tells the extension to check the form first (`standing`). A fill the
+    /// owner approved in the window does not: the exact answer in `testTheFillCarriesSubmitAndReportAndIsTakenOnItsSite`.
+    func testAStandingFillTellsTheExtensionToCheckTheForm() {
+        let entry = login()
+        var state = armed(entry, standing: true)
+        var events: [AgentFillEvent] = []
+        let answer = handle(&state, tab("https://github.com/", checksForms: true), entry, events: &events)
+        XCTAssertTrue(json(answer).contains(#""standing":true"#), json(answer))
+        XCTAssertEqual(events, [.taken(token)])
+    }
+
+    /// An extension that does not say it checks the form (one from before the check) never gets a standing fill: nothing
+    /// is handed out, the fill is dropped, and the app hears it needs the owner.
+    func testAStandingFillIsNeverHandedToAnExtensionThatDoesNotCheckTheForm() {
+        let entry = login(code: true)
+        var state = armed(entry, standing: true)
+        var events: [AgentFillEvent] = []
+        let answer = handle(&state, tab("https://github.com/"), entry, events: &events)
+        XCTAssertNil(answer.fill)
+        XCTAssertFalse(json(answer).contains("planted-agent-pass-55"))
+        XCTAssertEqual(events, [.declined(token, reason: "old-extension", path: nil)])
+        XCTAssertNil(state.pending.pending, "dropped, so a later report gets nothing either")
+        XCTAssertNil(state.pending.agentResult)
+        XCTAssertNil(handle(&state, tab("https://github.com/", checksForms: true), entry, at: 2, events: &events).fill)
+        // No code waits for a fill that never went out.
+        var code: BridgeResponse?
+        code = handle(&state, request(#"{"type":"code","id":9,"url":"https://github.com/"}"#), entry, at: 3, premium: true, events: &events)
+        XCTAssertNil(code?.otp)
+    }
+
+    /// The extension refused a standing fill: the reason and the page's path count, and only the path (no query, no
+    /// fragment). An unknown reason still counts as a refusal.
+    func testADeclinedResultCarriesItsReasonAndOnlyThePath() {
+        let entry = login()
+        var state = armed(entry, standing: true)
+        var events: [AgentFillEvent] = []
+        _ = handle(&state, tab("https://github.com/", checksForms: true), entry, events: &events)
+        events = []
+        let answer = handle(
+            &state, result("declined", extra: #","detail":"password-only","path":"/settings/delete?token=abc#frag""#), entry, at: 2, events: &events
+        )
+        XCTAssertEqual(events, [.declined(token, reason: "password-only", path: "/settings/delete")])
+        XCTAssertEqual(json(answer), #"{"id":8,"type":"login-result"}"#)
+
+        var other = armed(entry, standing: true)
+        var more: [AgentFillEvent] = []
+        _ = handle(&other, tab("https://github.com/", checksForms: true), entry, events: &more)
+        more = []
+        _ = handle(&other, result("declined", extra: #","detail":"made-up","path":"not-a-path""#), entry, at: 2, events: &more)
+        XCTAssertEqual(more, [.declined(token, reason: nil, path: nil)])
+    }
+
+    /// The path is the page's text shown in the owner's window: control and direction-changing characters are dropped.
+    func testThePathLosesControlAndDirectionCharacters() {
+        XCTAssertEqual(AgentFillResult.path("/a\u{202E}b\nc\u{200F}d\te"), "/abcde")
+        XCTAssertEqual(AgentFillResult.path("/" + String(repeating: "x", count: 500))?.count, 200)
+        XCTAssertNil(AgentFillResult.path("\u{202E}/x"))
+    }
+
+    /// `filled` with `no-sign-in-button`: the form was not sent because no button said sign in. Another detail is dropped.
+    func testAFilledResultSaysWhyTheFormWasNotSent() {
+        let entry = login()
+        var state = armed(entry)
+        var events: [AgentFillEvent] = []
+        _ = handle(&state, tab("https://github.com/"), entry, events: &events)
+        events = []
+        _ = handle(&state, result("filled", extra: #","detail":"no-sign-in-button""#), entry, at: 2, events: &events)
+        XCTAssertEqual(events, [.result(token, "filled", detail: "no-sign-in-button")])
+
+        var other = armed(entry)
+        var more: [AgentFillEvent] = []
+        _ = handle(&other, tab("https://github.com/"), entry, events: &more)
+        more = []
+        _ = handle(&other, result("filled", extra: #","detail":"password-only""#), entry, at: 2, events: &more)
+        XCTAssertEqual(more, [.result(token, "filled", detail: nil)])
     }
 
     func testWithdrawingDropsOnlyThatFill() {

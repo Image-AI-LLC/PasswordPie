@@ -401,6 +401,8 @@ final class AgentApprovalModel: ObservableObject {
             "command": prompt.command ?? NSNull(),
             "project": prompt.project,
             "site": prompt.site ?? NSNull(),
+            "page": prompt.page ?? NSNull(),
+            "pageNote": prompt.pageNote ?? NSNull(),
             "browser": prompt.browser ?? NSNull(),
             "reason": prompt.reason ?? NSNull(),
             "raw": prompt.raw,
@@ -541,6 +543,13 @@ struct AgentApprovalView: View {
                     .foregroundStyle(Palette.secondaryText(dark: dark))
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let note = model.prompt.pageNote {
+                // Why a standing permission did not fill this page: the owner decides it, once.
+                Text(note)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Palette.error(dark: dark))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if model.prompt.raw {
                 Text(AgentApprovalModel.rawWarning)
                     .font(.system(size: 12, weight: .medium))
@@ -550,6 +559,7 @@ struct AgentApprovalView: View {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
                 if model.isLogin {
                     detail("Site", model.prompt.site ?? "", full: model.prompt.site ?? "")
+                    if let page = model.prompt.page { detail("Page", page, full: page) }
                     if let browser = model.prompt.browser { detail("Browser", browser, full: browser) }
                 }
                 if let command = model.prompt.command {

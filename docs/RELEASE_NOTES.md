@@ -6,8 +6,8 @@ description. After publishing, replace it with the notes of the version after th
 [releases page](https://github.com/Image-AI-LLC/PasswordPie/releases).
 
 Next version: **0.4.0** (after 0.3.0, build 7). Before it goes out, the owner's acceptance in
-[AGENTS.md](AGENTS.md), "Trying it", and Chrome extension 0.8.0 in the Chrome Web Store (agents' website login needs
-0.7.0, filling the sign-in page you are on needs 0.8.0).
+[AGENTS.md](AGENTS.md), "Trying it", and Chrome extension 0.9.0 in the Chrome Web Store (agents' website login needs
+0.7.0, filling the sign-in page you are on needs 0.8.0, a standing login permission filling without asking needs 0.9.0).
 
 ---
 
@@ -28,7 +28,7 @@ SHA-256 of `PasswordPie-0.4.0.dmg` and `PasswordPie.dmg` (same file):
 - **Agents use a secret without seeing it.** Turn on Preferences → Agents → Allow agents to ask for secrets, and an agent on this Mac (Claude Code, Codex, Cursor) can run `passwordpie run --env TOKEN=pp://Agents/Cloudflare -- npm run deploy`. PasswordPie shows who is asking (worked out from the processes and their code signature, never from what the agent says), the command and the project. Allow Once, Touch ID, and the command gets the value in its environment, on its standard input or in a short-lived file. Wherever the command prints it, the agent reads `[concealed by PasswordPie]`
 - **Agents see only what you share.** Tick a folder in Preferences → Agents, or Share with Agents in an item's details. Anything else answers exactly like an item that does not exist
 - **The password itself, when you say so.** `passwordpie read` asks every time, with Show to Agent and a line saying the agent will see the value
-- **Agents sign in on a website.** With the sign-in page open in Chrome or Safari, `passwordpie login pp://Web/GitHub --submit` fills the form through PasswordPie's extension and sends it, after Touch ID. The agent hears how it went and which account it was, never the password, and a login for one site is never filled into another. Sending the form needs version 0.7.0 of the Chrome extension
+- **Agents sign in on a website.** With the sign-in page open in Chrome or Safari, `passwordpie login pp://Web/GitHub --submit` fills the form through PasswordPie's extension and sends it, after Touch ID, pressing only a button that says Sign in, Log in, Next or Continue. The agent hears how it went and which account it was, never the password, and a login for one site is never filled into another. A login permission for 7 days says whether it also sends the form, and fills only a sign-in form for that account: a page that asks only for a password asks you each time. Sending the form needs version 0.7.0 of the Chrome extension; a standing login permission needs 0.9.0
 - **MCP tools.** `passwordpie mcp` gives agents `passwordpie_run`, `passwordpie_read`, `passwordpie_login`, `passwordpie_list` and `passwordpie_status`, with the same approvals. Preferences → Agents has the line to paste for Claude Code, Codex and Cursor
 - **Do not ask me every time (Premium).** Allow for this agent session, 8 hours, 7 days or 30 days lets the same request through without a window: the same items, agent, project and program (a script is bound by its content, so an edited script asks once), started with the same `PATH`, proxy and `.env.pp` lines, on this Mac. The window says in one line what is bound and what is not. Preferences → Agents lists each one with Revoke and Revoke All, and the gear menu has Revoke Agent Permissions. A use it lets through shows a dot on the menu-bar pie
 - **A project's `.env.pp`.** `passwordpie write-env` reads which variables a project reads and writes a file of references for those only, one per account when a project uses two. `--env-file` can be given more than once, so paths that differ per Mac stay in a second file that is not committed

@@ -32,8 +32,21 @@ describe('FillController reports', () => {
   it('says hello and reports the active tab on startup', async () => {
     controller.start();
     await settle();
-    expect(channel.sent[0]).toEqual({ type: 'hello', version: 1, extension: '0.8.0' });
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'startup' }]);
+    expect(channel.sent[0]).toEqual({ type: 'hello', version: 1, extension: '0.9.0' });
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'startup', checksForms: true }]);
+  });
+
+  it('says in every tab report that it checks the page a standing fill goes into (`checksForms`)', async () => {
+    controller.start();
+    await settle();
+    for (const url of ['https://example.com/login', 'chrome://newtab/', undefined]) {
+      tabs.active = { id: 1, url, active: true };
+      controller.report('activated');
+      await settle();
+    }
+    const reports = channel.tabReports();
+    expect(reports).toHaveLength(4);
+    for (const report of reports) expect(report.checksForms).toBe(true);
   });
 
   it('reports non-http(s) URLs as ""', async () => {
@@ -61,7 +74,7 @@ describe('FillController reports', () => {
     channel.sent = [];
     channel.events?.onPoke();
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'poke' }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'poke', checksForms: true }]);
   });
 
   it('debounces bursts of events into one report', async () => {
@@ -121,13 +134,13 @@ describe('FillController Chrome profiles', () => {
   it('says with every tab report whether its profile has the focus', async () => {
     controller.start();
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'startup', focused: true }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'startup', focused: true, checksForms: true }]);
     channel.sent = [];
     // A page finishes loading while the person is in another profile's window.
     focused = false;
     controller.tabUpdated(1, { status: 'complete' }, { id: 1, url: 'https://example.com/login', active: true });
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'updated', focused: false }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'updated', focused: false, checksForms: true }]);
   });
 
   it('tells the app at once when the profile loses the focus, and reports no tab', async () => {
@@ -141,7 +154,7 @@ describe('FillController Chrome profiles', () => {
     controller.windowFocusChanged(7);
     expect(channel.sent).toEqual([{ type: 'focus', focused: true }]);
     await settle();
-    expect(channel.sent.slice(1)).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'focus', focused: true }]);
+    expect(channel.sent.slice(1)).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'focus', focused: true, checksForms: true }]);
   });
 
   it('reads the focus when the report goes out, not when it was asked for', async () => {
@@ -153,7 +166,7 @@ describe('FillController Chrome profiles', () => {
     expect(channel.sent).toEqual([
       { type: 'focus', focused: true },
       { type: 'focus', focused: false },
-      { type: 'tab', url: 'https://example.com/', reason: 'focus', focused: false },
+      { type: 'tab', url: 'https://example.com/', reason: 'focus', focused: false, checksForms: true },
     ]);
   });
 
@@ -163,7 +176,7 @@ describe('FillController Chrome profiles', () => {
     };
     controller.report('activated');
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated' }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', checksForms: true }]);
   });
 
   it('keeps working with an app from before this message, which answers it with an error', async () => {
@@ -178,7 +191,7 @@ describe('FillController Chrome profiles', () => {
     controller.windowFocusChanged(-1);
     controller.windowFocusChanged(7);
     await settle();
-    expect(channel.sent).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'focus' }]);
+    expect(channel.sent).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'focus', checksForms: true }]);
   });
 });
 

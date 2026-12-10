@@ -23,6 +23,10 @@ final class AgentLoginBridgeTests: XCTestCase {
     private var tabAnswers: [String] = []
     /// What the scripted extension does after a fill: a `login-result` to send, or nothing.
     private var reply: String? = "submitted"
+    /// More of that `login-result`: `,"detail":…,"path":…`.
+    private var replyExtra = ""
+    /// Whether the scripted extension says it checks the form before a standing fill.
+    private var checksForms = false
     private var premium = false
     private let planted = "planted-login-secret-83"
 
@@ -75,7 +79,8 @@ final class AgentLoginBridgeTests: XCTestCase {
 
     private func extensionReports(link: Int) {
         guard let frontTab else { return }
-        let frame = Data(#"{"type":"tab","id":1,"url":"\#(frontTab)","reason":"poke","focused":true}"#.utf8)
+        let checks = checksForms ? #","checksForms":true"# : ""
+        let frame = Data(#"{"type":"tab","id":1,"url":"\#(frontTab)","reason":"poke","focused":true\#(checks)}"#.utf8)
         guard let data = bridge.answer(frame, from: .chrome, link: link) else { return }
         let answer = String(decoding: data, as: UTF8.self)
         tabAnswers.append(answer)
@@ -83,7 +88,7 @@ final class AgentLoginBridgeTests: XCTestCase {
               let loginId = answer.range(of: #""loginId":"[^"]+""#, options: .regularExpression).map({ String(answer[$0].dropFirst(11).dropLast()) }) else { return }
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                _ = self.bridge.answer(Data(#"{"type":"login-result","id":2,"url":"\#(self.frontTab ?? "")","result":"\#(reply)","loginId":"\#(loginId)"}"#.utf8), from: .chrome, link: link)
+                _ = self.bridge.answer(Data(#"{"type":"login-result","id":2,"url":"\#(self.frontTab ?? "")","result":"\#(reply)","loginId":"\#(loginId)"\#(self.replyExtra)}"#.utf8), from: .chrome, link: link)
             }
         }
     }
@@ -155,6 +160,72 @@ final class AgentLoginBridgeTests: XCTestCase {
         let answer = await broker.handle(login("pp://Web/GitHub"), from: caller)
         XCTAssertEqual(answer.login?.outcome, .filled)
         XCTAssertNotNil(answer.login?.detail)
+    }
+
+    private func standingBroker() -> VaultBroker {
+        let standing = VaultBroker(vault: session, approver: approver, grants: EveryLoginGranted(), activity: Activity()) { true }
+        standing.logins = logins
+        return standing
+    }
+
+    private var handedOut: [String] { tabAnswers.filter { $0.contains(planted) } }
+
+    /// Under a standing permission, an extension that does not say it checks the page gets nothing: the owner is asked,
+    /// and only then is it filled.
+    func testAStandingFillIsNotHandedToAnExtensionThatDoesNotCheckThePage() async throws {
+        try add("GitHub", url: "https://github.com/login")
+        let answer = await standingBroker().handle(login("pp://Web/GitHub"), from: caller)
+        XCTAssertEqual(answer.login?.outcome, .submitted, encoded(answer))
+        XCTAssertEqual(answer.by, "once")
+        XCTAssertEqual(approver.prompts.count, 1)
+        XCTAssertEqual(approver.prompts.first?.pageNote, AgentLoginRecheck.Reason.oldExtension.note)
+        XCTAssertNil(approver.prompts.first?.page)
+        XCTAssertEqual(approver.prompts.first?.lasting, .notOffered)
+        XCTAssertEqual(handedOut.count, 1, "only the fill the owner allowed went out")
+        XCTAssertFalse(handedOut[0].contains("standing"))
+    }
+
+    /// The page under a standing permission asks only for a password: the extension fills nothing and says so, and the
+    /// owner is asked with the page's path (never its query). Allowed, it is filled.
+    func testAPasswordOnlyPageUnderAStandingPermissionAsksWithItsPath() async throws {
+        try add("GitHub", url: "https://github.com/login")
+        checksForms = true
+        reply = "declined"
+        replyExtra = #","detail":"password-only","path":"/settings/delete?confirm=1""#
+        approver.onPresent = { [unowned self] in
+            self.reply = "filled"
+            self.replyExtra = ""
+        }
+        let answer = await standingBroker().handle(login("pp://Web/GitHub"), from: caller)
+        XCTAssertEqual(answer.login?.outcome, .filled, encoded(answer))
+        XCTAssertEqual(answer.by, "once")
+        XCTAssertEqual(approver.prompts.map(\.page), ["/settings/delete"])
+        XCTAssertEqual(approver.prompts.first?.pageNote, AgentLoginRecheck.Reason.passwordOnly.note)
+        XCTAssertEqual(handedOut.count, 2)
+        XCTAssertTrue(handedOut[0].contains(#""standing":true"#), "the standing fill tells the page to check")
+        XCTAssertFalse(handedOut[1].contains("standing"), "the one the owner allowed does not")
+        XCTAssertNil(bridge.agentLogin)
+    }
+
+    /// No button on the form says sign in: filled, not sent, and the agent hears why.
+    func testFilledWithoutASignInButtonSaysWhy() async throws {
+        try add("GitHub", url: "https://github.com/login")
+        reply = "filled"
+        replyExtra = #","detail":"no-sign-in-button""#
+        let answer = await broker.handle(login("pp://Web/GitHub"), from: caller)
+        XCTAssertEqual(answer.login?.outcome, .filled)
+        XCTAssertEqual(answer.login?.detail, AgentLoginAnswer.noSignInButton)
+    }
+
+    /// A decline: the reason the page gave, or a generic one, never blamed on an old extension; for a fill the owner
+    /// allowed (never checked), no fields.
+    func testADeclineKeepsItsReasonAndAnUnknownOneIsNotBlamedOnTheExtension() {
+        let standing = AgentLoginWait(token: UUID(), code: .none, submit: true, standing: true)
+        XCTAssertEqual(standing.declined(reason: "password-only", path: "/sudo"), .needsOwner(AgentLoginRecheck(reason: .passwordOnly, path: "/sudo")))
+        XCTAssertEqual(standing.declined(reason: nil, path: "/x"), .needsOwner(AgentLoginRecheck(reason: .unrecognized, path: "/x")))
+        XCTAssertEqual(standing.declined(reason: "old-extension", path: "/x"), .needsOwner(AgentLoginRecheck(reason: .oldExtension, path: nil)))
+        let prompted = AgentLoginWait(token: UUID(), code: .none, submit: true)
+        XCTAssertEqual(prompted.declined(reason: "password-only", path: "/x"), .finished(.noFields, code: nil, detail: nil))
     }
 
     func testNoFieldsIsReported() async throws {
@@ -368,6 +439,15 @@ private final class Remembering: OwnerConfirmation {
         return true
     }
     func cancel() {}
+}
+
+/// A standing login permission for every login, as the grant store would find one.
+@MainActor
+private final class EveryLoginGranted: AgentGrantStore {
+    func grant(covering query: AgentGrantQuery) -> String? { query.kind == .login ? "7 days, github.com" : nil }
+    func grants(for caller: AgentCaller) -> [String] { [] }
+    func covers(_ item: AgentItem, for caller: AgentCaller) -> Bool { false }
+    func approved(_ query: AgentGrantQuery, decision: AgentApprovalDecision) -> String? { nil }
 }
 
 @MainActor

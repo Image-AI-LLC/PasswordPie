@@ -128,7 +128,7 @@ describe('FillController says whether the page shows a sign-in form', () => {
     tabs.signInAnswer = () => true;
     controller.report('activated');
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', signIn: true }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', signIn: true, checksForms: true }]);
     expect(tabs.signInAsks).toEqual([{ tabId: 1, frameId: 0, msg: { type: 'sign-in', origin: 'https://example.com' } }]);
   });
 
@@ -140,7 +140,7 @@ describe('FillController says whether the page shows a sign-in form', () => {
     tabs.signInAnswer = () => false;
     controller.report('activated');
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', signIn: false }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', signIn: false, checksForms: true }]);
     expect(tabs.signInAsks.map((a) => a.frameId)).toEqual([0, 3]);
   });
 
@@ -163,13 +163,13 @@ describe('FillController says whether the page shows a sign-in form', () => {
     tabs.signInAnswer = () => true;
     controller.report('poke');
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'poke', focused: true, signIn: true }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'poke', focused: true, signIn: true, checksForms: true }]);
   });
 
   it('leaves the word out where the browser side cannot ask', async () => {
     controller.report('activated');
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated' }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', checksForms: true }]);
   });
 
   it('leaves it out, and asks nobody, for a page that is not a web page', async () => {
@@ -177,7 +177,7 @@ describe('FillController says whether the page shows a sign-in form', () => {
     tabs.active = { id: 1, url: 'chrome://newtab/', active: true };
     controller.report('activated');
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: '', reason: 'activated' }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: '', reason: 'activated', checksForms: true }]);
     expect(tabs.signInAsks).toEqual([]);
   });
 
@@ -185,7 +185,7 @@ describe('FillController says whether the page shows a sign-in form', () => {
     tabs.signInAnswer = () => undefined;
     controller.report('activated');
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated' }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', checksForms: true }]);
   });
 
   it('leaves it out when asking fails, and the report still goes out', async () => {
@@ -194,14 +194,14 @@ describe('FillController says whether the page shows a sign-in form', () => {
     };
     controller.report('activated');
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated' }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', checksForms: true }]);
     channel.sent = [];
     tabs.frames = async () => {
       throw new Error('No tab with id: 1');
     };
     controller.report('activated');
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated' }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', checksForms: true }]);
   });
 
   it(`waits at most ${SIGN_IN_ASK_MS} ms for the page: then the report goes out without the word`, async () => {
@@ -210,7 +210,7 @@ describe('FillController says whether the page shows a sign-in form', () => {
     await settle(100 + SIGN_IN_ASK_MS - 1);
     expect(channel.tabReports()).toHaveLength(0);
     await settle(1);
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated' }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', checksForms: true }]);
   });
 
   it('does not wait for a slow frame once another one said yes', async () => {
@@ -221,7 +221,7 @@ describe('FillController says whether the page shows a sign-in form', () => {
     tabs.signInAnswer = (_tabId, frameId) => (frameId === 0 ? true : new Promise(() => {}));
     controller.report('activated');
     await settle();
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', signIn: true }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', signIn: true, checksForms: true }]);
   });
 
   it('does not say no while a frame of the origin has not answered', async () => {
@@ -232,7 +232,7 @@ describe('FillController says whether the page shows a sign-in form', () => {
     tabs.signInAnswer = (_tabId, frameId) => (frameId === 0 ? false : new Promise(() => {}));
     controller.report('activated');
     await settle(100 + SIGN_IN_ASK_MS);
-    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated' }]);
+    expect(channel.tabReports()).toEqual([{ type: 'tab', url: 'https://example.com/', reason: 'activated', checksForms: true }]);
   });
 
   it('still fills the tab from the answer, exactly as before', async () => {
@@ -249,6 +249,6 @@ describe('FillController says whether the page shows a sign-in form', () => {
     tabs.signInAnswer = () => true;
     controller.report('activated');
     await settle();
-    expect(Object.keys(channel.tabReports()[0] ?? {}).sort()).toEqual(['reason', 'signIn', 'type', 'url']);
+    expect(Object.keys(channel.tabReports()[0] ?? {}).sort()).toEqual(['checksForms', 'reason', 'signIn', 'type', 'url']);
   });
 });

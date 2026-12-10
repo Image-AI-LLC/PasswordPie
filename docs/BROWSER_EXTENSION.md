@@ -113,7 +113,7 @@ Sent when the extension starts and when its port (re)connects. It makes the brow
 
 ### `tab`
 
-    → {"type":"tab","id":2,"url":"https://github.com/","reason":"activated","focused":true,"signIn":true}
+    → {"type":"tab","id":2,"url":"https://github.com/","reason":"activated","focused":true,"signIn":true,"checksForms":true}
     ← {"type":"tab","id":2}
     ← {"type":"tab","id":2,"fill":{"origin":"https://github.com","username":"octocat","password":"…","expiresIn":28}}
     ← {"type":"tab","id":2,"fill":{"origin":"https://github.com","username":"octocat","password":"…","expiresIn":28,"otp":true}}
@@ -133,6 +133,8 @@ reported origin (`{"type":"sign-in","origin"}`) just before the report, for at m
 says yes, `false` when all answered no, and leaves the key out when it does not know (no answer in time, not a web
 page). Only the yes or no leaves the page. An older extension leaves it out, and the app then never adds a site
 ("A site added by a pick").
+`checksForms` (from 0.9.0) is always `true`: the extension checks the page a `standing` fill goes into, and says why an
+agent's form was not sent (see "Agent logins"). The app hands a `standing` fill to no connection whose report lacks it.
 `expiresIn` is the whole seconds left of the pending fill's 30; the extension keeps its copy no longer than that.
 `otp: true` says the account has a two-step code. It carries no code: the app now keeps a **pending code** for that
 browser and the page's site for 30 seconds, and the extension watches that tab's frames of `origin` for a code field.
@@ -141,8 +143,9 @@ password for you"): the page is a change-password form. `password` is still the 
 current password; `newPassword` goes in the new and the confirm box. The key is left out of every other fill. The
 extension never submits the form and never presses the site's button. See `changed` below.
 
-`submit: true`, `report: true` and `loginId` are there only for an agent's login (see "Agent logins" below). Every
-other fill leaves them out.
+`submit: true`, `report: true`, `loginId` and `standing: true` are there only for an agent's login (see "Agent logins"
+below). Every other fill leaves them out. The extension takes `standing` only with `report: true` and never with
+`newPassword`.
 
 ### `code`
 
@@ -200,11 +203,18 @@ Compatibility, both ways harmless:
 ### `login-result`
 
     → {"type":"login-result","id":7,"url":"https://github.com/","result":"submitted","loginId":"6F2C…"}
+    → {"type":"login-result","id":8,"url":"https://github.com/","result":"filled","detail":"no-sign-in-button","loginId":"6F2C…"}
+    → {"type":"login-result","id":9,"url":"https://github.com/","result":"declined","detail":"password-only","path":"/settings/admin","loginId":"6F2C…"}
     ← {"type":"login-result","id":7}
 
 Direct app only. How an agent's login went on the page, sent once after a fill marked `report`: `submitted` (the password
-went in and the form's button was pressed), `filled` (it went in, the form was not sent), or `no-fields` (no password field
-appeared while the fill lasted, or the fill ended first: the tab closed, or another fill replaced it). `url` is the
+went in and the form's sign-in button was pressed), `filled` (it went in, the form was not sent), `no-fields` (no
+password field appeared while the fill lasted, or the fill ended first: the tab closed, or another fill replaced it), or
+`declined` (from 0.9.0: a `standing` fill found a page that is not an account's sign-in form, and nothing went in).
+`detail` says why: with `filled`, `no-sign-in-button` when the agent asked to send the form and it has no sign-in button;
+with `declined`, `password-only` or `other-username`. `path` comes only with `declined`: the path of the frame that
+declined, with no query or fragment. The app shows it to the owner in its window, never to the agent. Every other result
+sends the origin only. `url` is the
 fill's `origin` as the app gave it, written as in `tab`. `loginId` is the fill's, so word about an older login on the same
 site (dropped when a newer one replaced it) is never taken for the newer one. The app counts it only with that id, from
 the connection that took the fill, for a page of that site, within 35 seconds of the fill, while unlocked, once. The answer is the same
@@ -462,25 +472,53 @@ the owner allows it with Touch ID, the app makes an ordinary pending fill, with 
   apply as to any fill. A report of another site, or of a page that is not a website, from that connection drops it at
   once, and the agent hears `no-matching-tab`: PasswordPie never switches tabs, and a fill for site A is never answered on
   site B.
-- The `tab` answer that carries it has `report: true` and a random `loginId`, and `submit: true` when the agent asked
-  to send the form.
-- The extension answers with `login-result` once: when the password went in (with or without the form sent), or when
-  the fill ended without a password field (`no-fields`: it ran out, the tab closed, or another fill replaced it). A
-  `filled` word from a frame of another origin is ignored.
+- The `tab` answer that carries it has `report: true` and a random `loginId`, `submit: true` when the agent asked
+  to send the form, and `standing: true` when a standing permission let it through with no window.
+- The extension answers with `login-result` once: when the password went in (with or without the form sent), when
+  the fill ended without a password field (`no-fields`: it ran out, the tab closed, or another fill replaced it), or
+  when the page declined a `standing` fill (`declined`). A `filled` or `declined` word from a frame of another origin is
+  ignored.
 
-In the page, `submit` presses the form's own button once, right after the password went in: the form's submit button
-(a `<button>` with no type counts, and a submit button outside the form that names it with `form=`), else
-`requestSubmit()` on the form, else, with no form around the fields, a button within four levels of them that says Sign
-in, Log in, Next, Continue, Submit or Go. It never types Return. A page sends at most once per login (`loginId`), however
-many times its fill reaches it; a retry is another login. On a page that shows only the username (a two-step sign-in),
+In the page, `submit` presses the form's own sign-in button once, right after the password went in: the first shown,
+enabled control whose whole label is Next, Continue, Sign in or Log in (English only, like the extension). In a form it
+looks among the form's buttons, submit and image inputs, plain button inputs and `role="button"` elements, and the same
+kinds outside the form that name it with `form=`; with no form around the fields, among the buttons within four levels
+of them. Nothing else is pressed: no Submit, Go or any other button, no `requestSubmit()`, no `form.submit()`, and never
+Return. Many sites enable their button only once their script has seen the input: when the sign-in button shows but is
+disabled, the page looks again every 100 ms for up to a second (within the fill's time) and presses it once it is
+enabled. Its answer to the fill then says `sending`, and the background waits for the `filled` message that follows
+(a fill that ends meanwhile says `filled`, not `no-fields`; a form that goes away during the wait reports `filled` with no detail). When there is no such button, or it stays disabled, the
+password stays in, nothing is sent, and the result is `filled` with `no-sign-in-button`, so the agent hears why. A page sends at most once per login (`loginId`), however many times its
+fill reaches it; a retry is another login. On a page that shows only the username (a two-step sign-in),
 it presses that step's own Next, Continue, Sign in or Log in button (in its form, naming it with `form=`, or next to the
 field) once if no password field appears within 0.8 seconds, and nothing else (a lone email
 field may be a reset or newsletter form); the password then goes in on the next page of the same origin (or when the
 same page shows its field) and that form is sent. A change-password fill
 (`newPassword`) is never sent for anyone. The two-step code is filled as after any fill and is not sent.
 
+A `standing` fill goes only into an account's sign-in form. Before it fills anything, each look at the page checks the
+fields it found:
+
+- a password box with no username box (a password asked again to confirm an action, say) declines it:
+  `password-only`. Only a text box that says it is for a username counts (`looksLikeUsername` in
+  `extension/src/lib/fields.ts`: an e-mail box, `autocomplete` username or email, or a name, id, placeholder or label
+  that says user, email, login, account, identifier or phone). A box that asks to type DELETE, next to a password, is
+  not one. A fill without `standing` still fills such a box as before;
+- a username box that holds something other than the account's username (both trimmed; empty is fine, and so is the
+  box this fill already filled) declines it: `other-username`;
+- anything else is filled as above, a username-only step included.
+
+A decline fills nothing from then on, in that look or any later one: the frame stops watching, and the same login
+delivered to it again is declined again. The frame says so in its answer to the fill, or later with
+`{"type":"declined","reason"}` when the fields rendered after the fill arrived. The background then sends
+`login-result` `declined` with the reason and the frame's path, once, and drops the fill, so no `no-fields` follows. The
+app asks the owner instead. A fill without `standing` (the person's own, or an agent's that the owner approved in the
+window) is never declined. Other frames of the same origin that already hold the fill are not told; the background
+sends them nothing more.
+
 An extension from before this (0.6.0 and earlier) ignores `submit` and `report`: it fills, never sends the form, and says
-nothing; the app then tells the agent `filled` with a word that the extension did not say.
+nothing; the app then tells the agent `filled` with a word that the extension did not say. One from before 0.9.0 leaves
+`checksForms` out of its reports, so it never gets a `standing` fill.
 
 ## Chrome profiles
 
@@ -840,7 +878,14 @@ Chromium browser the value of the toolbar's address field. The walk is bounded (
   from the apps on the Mac (any Chromium browser or Electron app has one); with fewer than two it skips.
   `swift test --filter FillPageInFront`: Return without the extension.
 - `swift test --filter 'BridgeAgentLogin|AgentLoginBridge'` and `cd extension && pnpm test tests/agent-login.test.ts`:
-  agent logins (docs/AGENTS.md, "Testing").
+  agent logins (docs/AGENTS.md, "Testing"). The extension side: only a shown, enabled Next, Continue, Sign in or Log in
+  button is pressed, never Submit or Go and never `requestSubmit` or `submit()`, and a form without one says
+  `no-sign-in-button`; a disabled sign-in button is pressed once it is enabled within a second, and one that stays
+  disabled says `no-sign-in-button`, with the background waiting for that word; a `standing` fill declines a
+  password-only page (a text box that does not look like a username counts for none) and another name, before or after the fields
+  render, fills nothing after, and is declined again when delivered again, while one without `standing` is filled as
+  before; the background sends `declined` once with the path and no query, drops the fill, and ignores a decline from
+  another origin or for a fill without `standing`. `tests/controller.test.ts`: every tab report says `checksForms`.
 - `cd extension && pnpm test`: choosing and scaling the tab's icon; field finding and filling against HTML fixtures
   (autocomplete hints, forms with no attributes, React controlled inputs, open shadow DOM, two-step sign-in, cross-origin
   refusal), code fields (one field, split boxes, decoys), the code flow in the background, the note and its Upgrade, the

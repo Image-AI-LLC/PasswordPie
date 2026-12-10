@@ -75,7 +75,11 @@ function hasUsernameAutocomplete(el: HTMLInputElement): boolean {
   return t.includes('username') || t.includes('email');
 }
 
-function looksLikeUsername(el: HTMLInputElement): boolean {
+/**
+ * Whether a text box says it is for a username: an e-mail box, an `autocomplete` of username or email, or a name, id,
+ * placeholder or label that says user, email, login, account, identifier or phone.
+ */
+export function looksLikeUsername(el: HTMLInputElement): boolean {
   if (el.type === 'email' || hasUsernameAutocomplete(el)) return true;
   const labels = [el.name, el.id, el.placeholder, el.getAttribute('aria-label') ?? ''];
   return labels.some((label) => USERNAME_HINT.test(label));

@@ -117,6 +117,9 @@ public struct AgentLoginAnswer: Codable, Equatable, Sendable {
 
     static let noExtensionStart = "PasswordPie's extension is not connected"
 
+    /// The `detail` of a `filled` whose form was not sent because no button on it says sign in.
+    public static let noSignInButton = "It has no Sign in, Log in, Next or Continue button that PasswordPie could press, so PasswordPie pressed none."
+
     /// The tool's one line. Success goes to standard output; anything else to standard error, saying what to do, and
     /// ending, as every refusal does, with `AgentConstants.pasteWarning`.
     public var line: String { line(mcp: false) }
@@ -204,13 +207,54 @@ public struct AgentLoginPlan: Equatable, Sendable {
     public var target: AgentLoginTarget
     public var submit: Bool
     public var code: AgentLoginCodePlan
+    /// A standing permission let it through, with no window: the page is checked first (`AgentLoginRecheck`).
+    public var standing: Bool
 
-    public init(item: AgentItem, website: String, target: AgentLoginTarget, submit: Bool, code: AgentLoginCodePlan) {
+    public init(item: AgentItem, website: String, target: AgentLoginTarget, submit: Bool, code: AgentLoginCodePlan, standing: Bool = false) {
         self.item = item
         self.website = website
         self.target = target
         self.submit = submit
         self.code = code
+        self.standing = standing
+    }
+}
+
+/// Why a fill under a standing permission went nowhere and the owner is asked instead. The password was not filled (on a
+/// two-step sign-in, the username may have gone into the step before).
+public struct AgentLoginRecheck: Equatable, Sendable {
+    public enum Reason: String, Equatable, Sendable, CaseIterable {
+        /// The form has a password box and no username box: the shape of a page that confirms a change.
+        case passwordOnly = "password-only"
+        /// The username box already holds another username.
+        case otherUsername = "other-username"
+        /// The browser's extension does not check the page (one from before the check).
+        case oldExtension = "old-extension"
+        /// The extension declined the page with a reason this app does not know.
+        case unrecognized
+
+        /// The approval window's line about the page.
+        public var note: String {
+            switch self {
+            case .passwordOnly:
+                return "This page asks only for a password, with no username box. It may confirm a change rather than sign in."
+            case .otherUsername:
+                return "This page already shows another username."
+            case .oldExtension:
+                return "PasswordPie's extension in this browser cannot check the page. Update it to fill without asking."
+            case .unrecognized:
+                return "This page does not look like this account's sign-in form."
+            }
+        }
+    }
+
+    public var reason: Reason
+    /// The page's path ("/settings/delete"), for the owner only. Nil when the page was not looked at.
+    public var path: String?
+
+    public init(reason: Reason, path: String?) {
+        self.reason = reason
+        self.path = path
     }
 }
 
@@ -218,6 +262,8 @@ public enum AgentLoginEnd: Equatable, Sendable {
     case finished(AgentLoginOutcome, code: AgentLoginCode?, detail: String?)
     /// The vault locked before the login was done: nothing more is handed out.
     case locked
+    /// A standing fill the page or the extension did not take. The password was not filled; the owner decides.
+    case needsOwner(AgentLoginRecheck)
 }
 
 /// The app's browser side, as the broker sees it. The app implements it with the browser bridge and the open database;

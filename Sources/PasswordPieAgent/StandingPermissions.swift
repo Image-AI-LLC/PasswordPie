@@ -142,7 +142,7 @@ public final class StandingPermissions: AgentGrantStore {
             mac: mac, created: clock(), length: length, session: length == .session ? query.caller.sessionKey : nil, kind: .login,
             agent: query.caller.grantIdentity, agentName: query.caller.agentName, project: query.caller.project, program: nil,
             secrets: chosen.map(AgentGrantSecret.init), labels: chosen.map { "\($0.item.folder.isEmpty ? $0.item.title : $0.item.folderText + "/" + $0.item.title) › login" },
-            site: site
+            site: site, submit: query.submit
         )
         pending.append((database(), grant))
         change({ $0.add(grant) }) { [weak self] _ in self?.pending.removeAll { $0.grant.id == grant.id } }

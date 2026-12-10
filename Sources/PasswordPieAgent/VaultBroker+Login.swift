@@ -131,28 +131,46 @@ extension VaultBroker {
             secrets: candidates.map { AgentResolvedSecret(item: $0, field: .password, delivery: .fill, name: nil, ref: typed) }
         )
         query.site = site
+        query.submit = request.submit == true
+
+        /// What a fill came to: the agent's answer, or, for one under a standing permission, the owner must be asked.
+        enum Filled {
+            case answered(AgentResponse)
+            case askOwner(AgentLoginRecheck)
+        }
 
         /// Fills `candidates[index]`, after the owner allowed it (`record` makes the lasting choice, if one was made) or
         /// under a standing permission (`grant`).
-        func fill(_ index: Int, grant: String? = nil, record: () -> String? = { nil }) async -> AgentResponse {
+        func fill(_ index: Int, grant: String? = nil, record: () -> String? = { nil }) async -> Filled {
             let item = candidates[index]
-            guard !vault.agentVaultLocked else { return refuse(.locked, outcome: .locked, items: [labels[index]]) }
+            guard !vault.agentVaultLocked else { return .answered(refuse(.locked, outcome: .locked, items: [labels[index]])) }
             // Still shared, and still listing that website, after the wait.
             guard vault.agentSharedItems().contains(where: { $0.id == item.id }), logins.loginWebsite(of: item, for: websites[index]) != nil else {
-                return refuse(.notAvailable, outcome: .notAvailable, items: [labels[index]])
+                return .answered(refuse(.notAvailable, outcome: .notAvailable, items: [labels[index]]))
             }
             // Agent access turned off while the window was up: nothing is filled.
-            guard isEnabled() else { return refuse(.accessOff, outcome: .accessOff, items: [labels[index]]) }
+            guard isEnabled() else { return .answered(refuse(.accessOff, outcome: .accessOff, items: [labels[index]])) }
             let started = grant == nil ? record() : nil
-            let plan = AgentLoginPlan(item: item, website: websites[index], target: target, submit: request.submit == true, code: codes[index])
+            let plan = AgentLoginPlan(
+                item: item, website: websites[index], target: target, submit: request.submit == true, code: codes[index], standing: grant != nil
+            )
             let end = await logins.login(plan)
             // Withdrawn because access was turned off before any tab took it. A fill a tab took keeps its outcome.
             if case .finished(.timedOut, _, _) = end, !isEnabled() {
-                return refuse(.accessOff, outcome: .accessOff, items: [labels[index]])
+                return .answered(refuse(.accessOff, outcome: .accessOff, items: [labels[index]]))
             }
             switch end {
             case .locked:
-                return refuse(.locked, outcome: .locked, items: [labels[index]])
+                return .answered(refuse(.locked, outcome: .locked, items: [labels[index]]))
+            case .needsOwner(let recheck):
+                // Only a standing fill is checked; one the owner allowed that comes back so filled nothing.
+                guard grant != nil else {
+                    log(request, caller: caller, outcome: AgentLoginOutcome.noFields.activityOutcome, items: [labels[index]], delivery: delivery)
+                    return .answered(loginAnswer(request, AgentLoginAnswer(
+                        outcome: .noFields, item: logins.loginOverview(item), site: site, browser: target.browser.displayName, code: nil
+                    )))
+                }
+                return .askOwner(recheck)
             case .finished(let outcome, let code, let detail):
                 log(request, caller: caller, outcome: outcome.activityOutcome, grant: grant ?? started, silent: grant != nil, items: [labels[index]], delivery: delivery)
                 var answer = loginAnswer(request, AgentLoginAnswer(
@@ -164,15 +182,19 @@ extension VaultBroker {
                     detail: detail
                 ))
                 answer.by = grant ?? "once"
-                return answer
+                return .answered(answer)
             }
         }
 
         // A standing permission for this item, site and agent: no window. Only for one item; a choice among several is
-        // always the owner's.
+        // always the owner's. The page is checked first; one that is not a sign-in for this account asks the owner.
+        var recheck: AgentLoginRecheck?
         if candidates.count == 1, let grant = grants.grant(covering: query) {
             if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, outcome: .tooManyRequests, items: labels) }
-            return await fill(0, grant: grant)
+            switch await fill(0, grant: grant) {
+            case .answered(let answer): return answer
+            case .askOwner(let why): recheck = why
+            }
         }
 
         // One prompt at a time per agent session; a second request waits behind it.
@@ -211,7 +233,13 @@ extension VaultBroker {
             submit: request.submit == true,
             via: Self.viaText(request)
         )
-        prompt.lasting = grants.lastingChoice(for: query)
+        if let recheck {
+            // No lasting choice: a standing permission already covers this, and could never cover a page like this one.
+            prompt.page = recheck.path
+            prompt.pageNote = recheck.reason.note
+        } else {
+            prompt.lasting = grants.lastingChoice(for: query)
+        }
         let decision = await ask(prompt)
         let chosen: Int
         switch decision {
@@ -227,8 +255,13 @@ extension VaultBroker {
             log(request, caller: caller, outcome: locked ? .locked : .timedOut, items: labels, delivery: delivery)
             return .error(locked ? .locked : .timeout, id: request.id)
         }
-        // A lasting choice is recorded only once what it covers is known to still be there.
-        return await fill(chosen) { self.grants.approved(query, decision: decision) }
+        // A lasting choice is recorded only once what it covers is known to still be there, and never from a window
+        // that offered none.
+        let filled = await fill(chosen) { recheck == nil ? self.grants.approved(query, decision: decision) : nil }
+        switch filled {
+        case .answered(let answer): return answer
+        case .askOwner: return refuse(.timeout, outcome: .timedOut, items: labels)  // not reached: only a standing fill asks
+        }
     }
 
     private func loginAnswer(_ request: AgentRequest, _ login: AgentLoginAnswer) -> AgentResponse {

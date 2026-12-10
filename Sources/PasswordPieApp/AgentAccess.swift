@@ -280,6 +280,12 @@ final class AgentAccess: ObservableObject {
         grants.revokeAll()
     }
 
+    /// A login permission's line in the Agents pane: what it lets the agent do, on which site. It counts in every project.
+    nonisolated static func loginScope(_ grant: AgentGrant) -> String {
+        let site = grant.site ?? "its site"
+        return grant.submit == true ? "Log in on \(site), any project" : "Fill on \(site) without sending the form, any project"
+    }
+
     /// "until 26 Nov, 16:02", or "until Claude Code quits" for a session permission.
     static func endText(_ grant: AgentGrant) -> String {
         if grant.session != nil { return "until \(grant.agentName) quits (at most 12 hours)" }

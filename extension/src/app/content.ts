@@ -22,7 +22,9 @@ export default defineContentScript({
       document,
       origin: location.origin,
       frameAllowed: () => sameOriginWithTop(window),
-      notifyPasswordFilled: (submitted) => send(submitted ? { type: 'filled', password: true, submitted: true } : { type: 'filled', password: true }),
+      notifyPasswordFilled: (submitted, unsent) =>
+        send({ type: 'filled', password: true, ...(submitted ? { submitted: true } : {}), ...(unsent === undefined ? {} : { unsent }) }),
+      notifyDeclined: (reason) => send({ type: 'declined', reason }),
       notifyChanged: () => send({ type: 'changed' }),
     });
 

@@ -2476,7 +2476,8 @@ to the model.
 2. PasswordPie shows the approval window over whatever is in front: the site, the account, the browser, the agent and
    what it says.
 3. **Allow Once**, Touch ID. The extension fills the username and password into the tab in front, in the browser and
-   Chrome profile the agent is working in, and with `--submit` presses the form's own button.
+   Chrome profile the agent is working in, and with `--submit` presses the form's own button, but only one that says
+   Sign in, Log in, Next or Continue. A form with no such button is filled and not sent, and the agent hears why.
 4. The agent hears `submitted` (or `filled`) with the item's title, username and websites, and checks the page for
    whether the site accepted it. The password never leaves PasswordPie and the browser.
 
@@ -2506,17 +2507,45 @@ and the agent hears "two-step code not filled: needs PasswordPie Premium".
 - Every Allow asks for Touch ID, so an agent that can click cannot approve its own login.
 - **Allow for 7 days ▾** (Premium, as for secrets) lets that agent log in with that account on that site again without
   asking, from any project, until the time runs out. Preferences > Agents > Standing permissions lists it as "Log in on
-  github.com, any project", with Revoke. A login it lets through shows the menu-bar dot, as any silent use does. It
-  covers the account and the site, not whether the form is sent or which browser. Without Premium the button says so and opens the Premium window; Allow Once
-  still works. With several accounts offered, the lasting choice is for the one you picked; a login with several
-  accounts to pick from always asks.
+  github.com, any project" when it was made with `--submit`, or "Fill on github.com without sending the form, any
+  project" when it was not, with Revoke. A permission for filling does not cover sending the form: a later `--submit`
+  asks again. A login it lets through shows the menu-bar dot, as any silent use does. It does not bind which browser.
+  Without Premium the button says so and opens the Premium window; Allow Once still works. With several accounts
+  offered, the lasting choice is for the one you picked; a login with several accounts to pick from always asks.
+
+### When a standing permission asks anyway
+
+A standing permission fills only a sign-in form for that account: a form with a username box that is empty or already
+holds the account's username. Anything else asks you, every time, and nothing is filled until you answer:
+
+- **A page that asks only for a password** (no username box). That is the shape of a page that confirms a change, such
+  as deleting something or making a token. It is also the shape of the password step of some two-step sign-ins, which
+  ask too.
+- **A page that already shows another username.**
+- **A browser whose PasswordPie extension is too old to check the page.** Updating the extension (0.9.0) ends these.
+
+The window then shows the page and why, in red, and no "Allow for 7 days" (no permission could cover that page):
+
+    Claude Code wants to log in to github.com
+
+    ◉ GitHub  (Web)
+      octocat · username and password, then sends the form
+    This page asks only for a password, with no username box. It may confirm a change rather than sign in.
+    Site      github.com
+    Page      /settings/delete
+    Browser   Google Chrome
+    Agent     Claude Code, signed by Anthropic PBC, started in Terminal   (pid 4182)
+
+    [ Deny ]                                   [ Allow Once ]
+
+The page is shown as its path only, never what follows a `?`. Allow Once fills that page this once.
 
 ### What the agent hears
 
 | Answer | Meaning | Exit code |
 |---|---|---|
 | `submitted` | Filled, and the form's own button was pressed. Whether the site accepted it shows on the page | 0 |
-| `filled` | Filled; the form was not sent (no `--submit`, or no button was found) | 0 |
+| `filled` | Filled; the form was not sent: no `--submit`, or no button on the form says Sign in, Log in, Next or Continue (the line then says so) | 0 |
 | `no-matching-tab` | The tab in front is not on the site: the agent's tab is in the background, or another page is open. PasswordPie never switches tabs. Also when no browser has PasswordPie's extension connected: the line then says that, and to ask you to turn it on in Preferences > Browsers | 74 |
 | `site-mismatch` | The site asked for is not one of the item's websites. Nothing was filled, and nobody was asked. Answered first, with or without a browser | 75 |
 | `timed-out` | No tab of that browser answered within 30 seconds: the extension is off or not installed in that profile | 76 |

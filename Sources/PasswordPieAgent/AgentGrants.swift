@@ -96,11 +96,14 @@ public struct AgentGrant: Codable, Equatable, Identifiable, Sendable {
     public var labels: [String]
     /// `login`: the site ("github.com"). A login grant is bound to the item, this site and the agent, in any project.
     public var site: String?
+    /// `login`: true when it also covers sending the form (`--submit`). False, or nil in a grant an earlier version
+    /// recorded: filling only.
+    public var submit: Bool?
 
     public init(
         id: UUID = UUID(), mac: String, created: Date, length: AgentGrantLength, session: String?, kind: AgentRequestKind, agent: String,
         agentName: String, project: String, program: AgentProgramBinding?, secrets: [AgentGrantSecret], labels: [String],
-        site: String? = nil
+        site: String? = nil, submit: Bool? = nil
     ) {
         self.id = id
         self.mac = mac
@@ -116,6 +119,7 @@ public struct AgentGrant: Codable, Equatable, Identifiable, Sendable {
         self.secrets = secrets
         self.labels = labels
         self.site = site
+        self.submit = submit
     }
 
     /// "7 days, this project": Activity's "allowed by …" and the tool's `status`.
@@ -215,8 +219,9 @@ public struct AgentGrants: Equatable, Sendable {
                   asked.isSubset(of: Set(grant.secrets)) else { return false }
             if query.kind == .login {
                 // The item, the site and the agent: a login runs no command, and the same browser serves every project.
+                // A grant for filling does not cover sending the form.
                 guard let site = query.site else { return false }
-                return grant.site == site
+                return grant.site == site && (!query.submit || grant.submit == true)
             }
             return grant.project == query.caller.project && grant.program?.key == program?.key
         }

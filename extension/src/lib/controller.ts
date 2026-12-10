@@ -14,12 +14,14 @@ import {
   parseFillResult,
   reportableUrl,
   type Credentials,
+  type DeclineReason,
   type FillMessage,
   type FrameMessage,
   type LoginResult,
   type SignInAsk,
   type TabFill,
   type TabReason,
+  type UnsentReason,
 } from './protocol';
 import { systemTimers, type TimerHandle, type Timers } from './timers';
 import { wantsIcon } from './site-icon';
@@ -94,6 +96,10 @@ interface Entry extends Credentials {
   report: boolean;
   /** An agent's login: its id from the app. */
   loginId?: string;
+  /** An agent's login a standing permission let through: it goes only into an account's sign-in form. */
+  standing: boolean;
+  /** The password is in and the page waits for its sign-in button; a `filled` message says how that ended. */
+  sending?: boolean;
 }
 
 /**
@@ -202,12 +208,16 @@ export class FillController {
       this.upgrade(tabId, sender.frameId);
     } else if (msg.type === 'changed') {
       this.changed(tabId, sender);
+    } else if (msg.type === 'declined') {
+      // A standing fill found, after its answer was sent, a page it does not go into. Only from a frame of its origin.
+      const entry = this.entries.get(tabId);
+      if (entry && sender.url !== undefined) this.declined(entry, msg.reason, sender.url);
     } else {
       // The password went in after the answer was sent (a field that appeared late, the next page of a sign-in). Only
       // frames of the fill's origin are ever filled, so word from any other frame is not about this fill.
       const entry = this.entries.get(tabId);
       if (!entry || (sender.url !== undefined && originOf(sender.url) !== entry.origin)) return;
-      this.passwordIn(entry, msg.submitted === true);
+      this.passwordIn(entry, msg.submitted === true, msg.unsent);
       this.drop(tabId);
     }
   }
@@ -313,6 +323,8 @@ export class FillController {
       reason,
       ...(focused === undefined ? {} : { focused }),
       ...(signIn === undefined ? {} : { signIn }),
+      // This extension checks the page a standing fill goes into, and says why a submit did not happen.
+      checksForms: true,
     });
     if (wantsIcon(answer) && tabId !== undefined) void this.sendIcon(tabId, tab?.favIconUrl, url);
     const fill = fillOfTabAnswer(answer);
@@ -415,6 +427,7 @@ export class FillController {
       // Without an id the app could not tell which login a result is about: such a fill reports nothing.
       report: fill.report === true && fill.loginId !== undefined,
       ...(fill.loginId === undefined ? {} : { loginId: fill.loginId }),
+      standing: fill.standing === true,
     });
     // The newest fill decides: a plain one after it ends the wait for a submit.
     this.dropChange(tabId);
@@ -432,16 +445,38 @@ export class FillController {
     this.drop(tabId);
   }
 
-  /** The password of `entry` went in: an agent's login says how it went, once. */
-  private passwordIn(entry: Entry, submitted: boolean): void {
-    if (entry.report) this.sendResult(entry, submitted ? 'submitted' : 'filled');
+  /** The password of `entry` went in: an agent's login says how it went, once, and why the form was not sent. */
+  private passwordIn(entry: Entry, submitted: boolean, unsent: UnsentReason | undefined): void {
+    if (!entry.report) return;
+    if (submitted) this.sendResult(entry, 'submitted');
+    else this.sendResult(entry, 'filled', unsent === undefined ? {} : { detail: unsent });
   }
 
-  /** Only the origin goes, as in a tab report. The answer says nothing. */
-  private sendResult(entry: Entry, result: LoginResult): void {
+  /**
+   * A frame of the fill's origin declined a standing fill: nothing went in, and nothing will. The app hears it once,
+   * with the frame's path (no query, no fragment), which it shows the owner only, and the fill is dropped.
+   */
+  private declined(entry: Entry, reason: DeclineReason, frameUrl: string): void {
+    if (!entry.standing || this.entries.get(entry.tabId) !== entry) return;
+    let path: string;
+    try {
+      const url = new URL(frameUrl);
+      if (url.origin !== entry.origin) return;
+      path = url.pathname;
+    } catch {
+      return;
+    }
+    this.sendResult(entry, 'declined', { detail: reason, path });
+    this.drop(entry.tabId);
+  }
+
+  /** Only the origin goes, as in a tab report; a `declined` adds the page's path. The answer says nothing. */
+  private sendResult(entry: Entry, result: LoginResult, extra: { detail?: UnsentReason | DeclineReason; path?: string } = {}): void {
     if (!entry.report || entry.loginId === undefined) return;
     entry.report = false;
-    void this.channel.request({ type: 'login-result', url: `${entry.origin}/`, result, loginId: entry.loginId }).catch(() => undefined);
+    void this.channel
+      .request({ type: 'login-result', url: `${entry.origin}/`, result, ...extra, loginId: entry.loginId })
+      .catch(() => undefined);
   }
 
   private drop(tabId: number): void {
@@ -449,7 +484,7 @@ export class FillController {
     if (!entry) return;
     // An agent's login dropped before its password went in (it ran out, the tab closed, another fill replaced it) says
     // so, rather than leave the app to guess. After the password went in, `report` is already off.
-    if (entry.report) this.sendResult(entry, 'no-fields');
+    if (entry.report) this.sendResult(entry, entry.sending === true ? 'filled' : 'no-fields');
     this.timers.clearTimeout(entry.expiry);
     this.entries.delete(tabId);
   }
@@ -490,6 +525,7 @@ export class FillController {
       waitMs: Math.max(0, entry.expiresAt - this.timers.now()),
       ...(entry.submit ? { submit: true } : {}),
       ...(entry.loginId === undefined ? {} : { loginId: entry.loginId }),
+      ...(entry.standing ? { standing: true } : {}),
     };
     const targets = frames.filter(
       (frame) => originOf(frame.url) === entry.origin && (onlyFrameId === undefined || frame.frameId === onlyFrameId),
@@ -503,8 +539,15 @@ export class FillController {
           return; // no content script in that frame (yet)
         }
         const result = parseFillResult(answer);
-        if (result?.password && this.entries.get(tabId) === entry) {
-          this.passwordIn(entry, result.submitted === true);
+        if (result?.declined !== undefined) {
+          this.declined(entry, result.declined, frame.url);
+        } else if (result?.password && this.entries.get(tabId) === entry) {
+          // The page waits a moment for a disabled sign-in button, and says how it went in a `filled` message.
+          if (result.sending === true) {
+            entry.sending = true;
+            return;
+          }
+          this.passwordIn(entry, result.submitted === true, result.unsent);
           this.drop(tabId);
         }
       }),
