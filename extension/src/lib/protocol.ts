@@ -1,7 +1,7 @@
 // Message shapes shared by the background, the content script and the native side.
 // The native protocol is in docs/BROWSER_EXTENSION.md, "Messages".
 
-export const EXTENSION_VERSION = '0.8.0'; // manifest.ts version (tests/manifest.test.ts)
+export const EXTENSION_VERSION = '0.9.0'; // manifest.ts version (tests/manifest.test.ts)
 export const PROTOCOL_VERSION = 1;
 export const NATIVE_APP = 'com.passwordpie';
 /** Where the toolbar button goes when PasswordPie is not installed or cannot be started. */
@@ -19,8 +19,24 @@ export const CHANGE_WATCH_MS = 600_000;
 
 export type TabReason = 'activated' | 'updated' | 'focus' | 'poke' | 'startup';
 
-/** How an agent's login went: the password went in, and the form was sent or not; or no password field appeared. */
-export type LoginResult = 'filled' | 'submitted' | 'no-fields';
+/**
+ * How an agent's login went: the password went in, and the form was sent or not; or no password field appeared; or a
+ * fill under a standing permission found a page that is not an account's sign-in form, and nothing went in.
+ */
+export type LoginResult = 'filled' | 'submitted' | 'no-fields' | 'declined';
+
+/** Why a `filled` login was not sent: the form has no Next, Continue, Sign in or Log in button. */
+export type UnsentReason = 'no-sign-in-button';
+
+/**
+ * Why a fill under a standing permission went nowhere: the page shows a password box with no username box, or a username
+ * box that holds another name.
+ */
+export type DeclineReason = 'password-only' | 'other-username';
+
+function isDeclineReason(value: unknown): value is DeclineReason {
+  return value === 'password-only' || value === 'other-username';
+}
 
 export interface Credentials {
   origin: string;
@@ -42,6 +58,11 @@ export interface FillMessage extends Credentials {
   submit?: boolean;
   /** An agent's login: which one. A page sends at most once per login, however many times its fill arrives. */
   loginId?: string;
+  /**
+   * An agent's login a standing permission let through: it goes only into an account's sign-in form, one whose username
+   * box is empty or holds `username`. Any other page declines it and nothing is filled.
+   */
+  standing?: boolean;
 }
 
 /** content script → background, the answer to a FillMessage */
@@ -51,6 +72,10 @@ export interface FillResult {
   password: boolean;
   /** The form's button was pressed (a fill with `submit` only). */
   submitted?: boolean;
+  /** A fill with `submit`: the password went in, but the form has no sign-in button, so nothing was pressed. */
+  unsent?: UnsentReason;
+  /** A fill with `standing`: the page is not an account's sign-in form, and nothing was filled. */
+  declined?: DeclineReason;
 }
 
 /** background → content script: look for a two-step code field for a while. Carries no secret. */
@@ -88,7 +113,9 @@ export interface SignInAsk {
 export type ContentMessage =
   | { type: 'focus' }
   | { type: 'ready' }
-  | { type: 'filled'; password: true; submitted?: boolean }
+  | { type: 'filled'; password: true; submitted?: boolean; unsent?: UnsentReason }
+  /** A fill with `standing` found, after its answer was sent, a page that is not an account's sign-in form. */
+  | { type: 'declined'; reason: DeclineReason }
   /** The form the new password was filled into is being submitted. Carries nothing; sent once per fill. */
   | { type: 'changed' }
   /** An empty code field appeared while the frame was watching. */
@@ -118,6 +145,8 @@ export interface TabFill extends Credentials {
   report?: true;
   /** An agent's login: its id, echoed in `login-result`. */
   loginId?: string;
+  /** An agent's login a standing permission let through: only into an account's sign-in form. */
+  standing?: true;
 }
 
 /** The credentials in a `tab` answer, if it carries a well-formed fill. */
@@ -125,7 +154,7 @@ export function fillOfTabAnswer(value: unknown): TabFill | undefined {
   if (!isRecord(value) || value.type !== 'tab') return undefined;
   const fill = value.fill;
   if (!isRecord(fill)) return undefined;
-  const { origin, username, password, expiresIn, otp, submit, report, loginId } = fill;
+  const { origin, username, password, expiresIn, otp, submit, report, loginId, standing } = fill;
   if (typeof origin !== 'string' || typeof username !== 'string' || typeof password !== 'string') return undefined;
   const newPassword = newPasswordOf(fill);
   const lifetimeMs =
@@ -143,6 +172,8 @@ export function fillOfTabAnswer(value: unknown): TabFill | undefined {
     ...(submit === true && newPassword === undefined ? { submit: true as const } : {}),
     ...(report === true ? { report: true as const } : {}),
     ...(report === true && typeof loginId === 'string' && loginId !== '' ? { loginId } : {}),
+    // Only an agent's login, which says how it went, and never a change-password fill.
+    ...(standing === true && report === true && newPassword === undefined ? { standing: true as const } : {}),
   };
 }
 
@@ -206,12 +237,17 @@ export function parseFillMessage(value: unknown): FillMessage | undefined {
   if (typeof waitMs === 'number' && Number.isFinite(waitMs) && waitMs >= 0) msg.waitMs = waitMs;
   if (value.submit === true && newPassword === undefined) msg.submit = true;
   if (typeof value.loginId === 'string' && value.loginId !== '') msg.loginId = value.loginId;
+  if (value.standing === true && newPassword === undefined) msg.standing = true;
   return msg;
 }
 
 export function parseFillResult(value: unknown): FillResult | undefined {
   if (!isRecord(value) || typeof value.username !== 'boolean' || typeof value.password !== 'boolean') return undefined;
-  return { username: value.username, password: value.password, ...(value.submitted === true ? { submitted: true } : {}) };
+  const result: FillResult = { username: value.username, password: value.password };
+  if (value.submitted === true) result.submitted = true;
+  if (value.unsent === 'no-sign-in-button') result.unsent = value.unsent;
+  if (isDeclineReason(value.declined)) result.declined = value.declined;
+  return result;
 }
 
 export function parseContentMessage(value: unknown): ContentMessage | undefined {
@@ -219,8 +255,14 @@ export function parseContentMessage(value: unknown): ContentMessage | undefined 
   if (value.type === 'focus') return { type: 'focus' };
   if (value.type === 'ready') return { type: 'ready' };
   if (value.type === 'filled' && value.password === true) {
-    return value.submitted === true ? { type: 'filled', password: true, submitted: true } : { type: 'filled', password: true };
+    return {
+      type: 'filled',
+      password: true,
+      ...(value.submitted === true ? { submitted: true } : {}),
+      ...(value.unsent === 'no-sign-in-button' ? { unsent: value.unsent } : {}),
+    };
   }
+  if (value.type === 'declined' && isDeclineReason(value.reason)) return { type: 'declined', reason: value.reason };
   if (value.type === 'changed') return { type: 'changed' };
   if (value.type === 'code-field') return { type: 'code-field' };
   if (value.type === 'upgrade') return { type: 'upgrade' };

@@ -28,6 +28,32 @@ describe('agent login: messages', () => {
     expect(parseFillResult({ username: true, password: true, submitted: true })).toEqual({ username: true, password: true, submitted: true });
     expect(parseContentMessage({ type: 'filled', password: true, submitted: true })).toEqual({ type: 'filled', password: true, submitted: true });
   });
+
+  it('carries standing only for a fill that reports, never with a new password, and only when it is true', () => {
+    const standing = { ...FILL, submit: true, report: true, loginId: 'L1', standing: true };
+    expect(fillOfTabAnswer({ type: 'tab', id: 1, fill: standing })?.standing).toBe(true);
+    expect(fillOfTabAnswer({ type: 'tab', id: 1, fill: { ...standing, report: undefined } })?.standing).toBeUndefined();
+    expect(fillOfTabAnswer({ type: 'tab', id: 1, fill: { ...standing, newPassword: 'n3w-pass' } })?.standing).toBeUndefined();
+    for (const odd of ['true', 1, null, {}]) {
+      expect(fillOfTabAnswer({ type: 'tab', id: 1, fill: { ...standing, standing: odd } })?.standing).toBeUndefined();
+    }
+    expect(parseFillMessage({ type: 'fill', ...FILL, standing: true })?.standing).toBe(true);
+    expect(parseFillMessage({ type: 'fill', ...FILL, standing: 'true' })?.standing).toBeUndefined();
+    expect(parseFillMessage({ type: 'fill', ...FILL, newPassword: 'n3w-pass', standing: true })?.standing).toBeUndefined();
+  });
+
+  it('reads why a form was not sent and why a page declined, and nothing else', () => {
+    expect(parseFillResult({ username: true, password: true, unsent: 'no-sign-in-button' })).toEqual({ username: true, password: true, unsent: 'no-sign-in-button' });
+    expect(parseFillResult({ username: false, password: false, declined: 'password-only' })).toEqual({ username: false, password: false, declined: 'password-only' });
+    expect(parseFillResult({ username: false, password: false, declined: 'other-username' })?.declined).toBe('other-username');
+    expect(parseFillResult({ username: true, password: true, unsent: 'no-button', declined: 'evil' })).toEqual({ username: true, password: true });
+    expect(parseContentMessage({ type: 'filled', password: true, unsent: 'no-sign-in-button' })).toEqual({ type: 'filled', password: true, unsent: 'no-sign-in-button' });
+    expect(parseContentMessage({ type: 'filled', password: true, unsent: 'other' })).toEqual({ type: 'filled', password: true });
+    expect(parseContentMessage({ type: 'declined', reason: 'password-only' })).toEqual({ type: 'declined', reason: 'password-only' });
+    expect(parseContentMessage({ type: 'declined', reason: 'other-username' })).toEqual({ type: 'declined', reason: 'other-username' });
+    expect(parseContentMessage({ type: 'declined', reason: 'no-fields' })).toBeUndefined();
+    expect(parseContentMessage({ type: 'declined' })).toBeUndefined();
+  });
 });
 
 describe('agent login: the background', () => {
@@ -123,6 +149,77 @@ describe('agent login: the background', () => {
     ]);
   });
 
+  it('reports `filled` with `no-sign-in-button` when the page had no sign-in button to press', async () => {
+    answer({ ...FILL, submit: true, report: true, loginId: 'L1' });
+    tabs.frameAnswer = () => ({ username: true, password: true, unsent: 'no-sign-in-button' });
+    controller.report('poke');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(results()).toEqual([{ type: 'login-result', url: 'https://example.com/', result: 'filled', detail: 'no-sign-in-button', loginId: 'L1' }]);
+  });
+
+  it('reports `no-sign-in-button` for a password that went in late, too', async () => {
+    answer({ ...FILL, submit: true, report: true, loginId: 'L1' });
+    tabs.frameAnswer = () => ({ username: true, password: false });
+    controller.report('poke');
+    await vi.advanceTimersByTimeAsync(100);
+    const tab = { id: 1, url: 'https://example.com/login', active: true };
+    controller.runtimeMessage({ type: 'filled', password: true, unsent: 'no-sign-in-button' }, { tab, frameId: 0, url: 'https://example.com/login' });
+    expect(results()).toEqual([{ type: 'login-result', url: 'https://example.com/', result: 'filled', detail: 'no-sign-in-button', loginId: 'L1' }]);
+  });
+
+  it('hands the page `standing` only for a fill the app marked so', async () => {
+    answer({ ...FILL, report: true, loginId: 'L1', standing: true });
+    controller.report('poke');
+    await vi.advanceTimersByTimeAsync(100);
+    answer({ ...FILL, report: true, loginId: 'L2' });
+    controller.report('poke');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(tabs.fills.map((f) => f.msg.standing)).toEqual([true, undefined]);
+  });
+
+  it('reports a page that declined a standing fill once, with its reason and its path only, and drops the fill', async () => {
+    tabs.active = { id: 1, url: 'https://example.com/settings/delete?token=t0k#confirm', active: true };
+    answer({ ...FILL, submit: true, report: true, loginId: 'L1', standing: true });
+    tabs.frameAnswer = () => ({ username: false, password: false, declined: 'password-only' });
+    controller.report('poke');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(results()).toEqual([
+      { type: 'login-result', url: 'https://example.com/', result: 'declined', detail: 'password-only', path: '/settings/delete', loginId: 'L1' },
+    ]);
+    expect(controller.hasEntry(1)).toBe(false);
+    // No `no-fields` follows when the fill would have run out.
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(results()).toHaveLength(1);
+  });
+
+  it('reports a decline the page found late, from a frame of the fill origin only, with that frame\'s path', async () => {
+    answer({ ...FILL, report: true, loginId: 'L1', standing: true });
+    tabs.frameAnswer = () => ({ username: false, password: false });
+    controller.report('poke');
+    await vi.advanceTimersByTimeAsync(100);
+    const tab = { id: 1, url: 'https://example.com/login', active: true };
+    controller.runtimeMessage({ type: 'declined', reason: 'other-username' }, { tab, frameId: 3, url: 'https://evil.example/x' });
+    controller.runtimeMessage({ type: 'declined', reason: 'other-username' }, { tab, frameId: 3 });
+    expect(results()).toEqual([]);
+    expect(controller.hasEntry(1)).toBe(true);
+    controller.runtimeMessage({ type: 'declined', reason: 'other-username' }, { tab, frameId: 2, url: 'https://example.com/team/switch?u=a#b' });
+    expect(results()).toEqual([
+      { type: 'login-result', url: 'https://example.com/', result: 'declined', detail: 'other-username', path: '/team/switch', loginId: 'L1' },
+    ]);
+    expect(controller.hasEntry(1)).toBe(false);
+  });
+
+  it('takes no decline for a fill without standing', async () => {
+    answer({ ...FILL, report: true, loginId: 'L1' });
+    tabs.frameAnswer = () => ({ username: false, password: false, declined: 'password-only' });
+    controller.report('poke');
+    await vi.advanceTimersByTimeAsync(100);
+    const tab = { id: 1, url: 'https://example.com/login', active: true };
+    controller.runtimeMessage({ type: 'declined', reason: 'password-only' }, { tab, frameId: 0, url: 'https://example.com/login' });
+    expect(results()).toEqual([]);
+    expect(controller.hasEntry(1)).toBe(true);
+  });
+
   it('says nothing for an ordinary fill', async () => {
     answer(FILL);
     controller.report('poke');
@@ -135,13 +232,19 @@ describe('agent login: the background', () => {
 describe('agent login: the page', () => {
   let filler: PageFiller | undefined;
   let late: boolean[] = [];
+  let lateUnsent: Array<string | undefined> = [];
+  let declines: string[] = [];
 
   function makeFiller(): PageFiller {
     const env: PageEnv = {
       document,
       origin: location.origin,
       frameAllowed: () => true,
-      notifyPasswordFilled: (submitted) => late.push(submitted),
+      notifyPasswordFilled: (submitted, unsent) => {
+        late.push(submitted);
+        lateUnsent.push(unsent);
+      },
+      notifyDeclined: (reason) => declines.push(reason),
     };
     filler = new PageFiller(env);
     return filler;
@@ -160,6 +263,8 @@ describe('agent login: the page', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     document.body.innerHTML = '';
     late = [];
+    lateUnsent = [];
+    declines = [];
   });
 
   afterEach(() => {
@@ -179,11 +284,62 @@ describe('agent login: the page', () => {
     expect(sent).toEqual(['go']);
   });
 
-  it('sends a form without a button through requestSubmit, so its handlers run', () => {
+  it('never sends a form that has no sign-in button: no requestSubmit, no submit(), and it says why', () => {
     document.body.innerHTML = `<form><input id="user" autocomplete="username"><input id="pass" type="password"></form>`;
     const sent = submits();
+    const requestSubmit = vi.spyOn(HTMLFormElement.prototype, 'requestSubmit');
+    const submit = vi.spyOn(HTMLFormElement.prototype, 'submit');
+    try {
+      expect(makeFiller().handle(agentFill)).toEqual({ username: true, password: true, unsent: 'no-sign-in-button' });
+      expect(input('pass').value).toBe('s3cret');
+      expect(sent).toEqual([]);
+      expect(requestSubmit).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+    } finally {
+      requestSubmit.mockRestore();
+      submit.mockRestore();
+    }
+  });
+
+  it('presses only a button that says sign in: never Submit, Go or another submit button of the form', () => {
+    document.body.innerHTML = `<form><input id="user" autocomplete="username"><input id="pass" type="password">
+      <button id="pay" type="submit">Submit</button><input id="go" type="submit" value="Go"><button id="del">Delete account</button></form>`;
+    const sent = submits();
+    expect(makeFiller().handle(agentFill)).toEqual({ username: true, password: true, unsent: 'no-sign-in-button' });
+    expect(sent).toEqual([]);
+  });
+
+  it('passes over other submit buttons to the first shown, enabled one that says sign in', () => {
+    document.body.innerHTML = `<form><input id="user" autocomplete="username"><input id="pass" type="password">
+      <button id="other" type="submit">Create account</button><button id="off" type="submit" disabled>Sign in</button>
+      <button id="hid" type="submit" hidden>Log in</button><input id="go" type="submit" value="Log in"></form>`;
+    const sent = submits();
     expect(makeFiller().handle(agentFill).submitted).toBe(true);
-    expect(sent).toEqual(['form']);
+    expect(sent).toEqual(['go']);
+  });
+
+  it('with no form, presses nothing near the fields that does not say sign in', () => {
+    document.body.innerHTML = `<div><input id="user" autocomplete="username"><input id="pass" type="password">
+      <button id="go">Submit</button><div role="button" id="ok">Go</div></div>`;
+    const clicked: string[] = [];
+    for (const id of ['go', 'ok']) document.getElementById(id)?.addEventListener('click', () => clicked.push(id));
+    expect(makeFiller().handle(agentFill)).toEqual({ username: true, password: true, unsent: 'no-sign-in-button' });
+    expect(clicked).toEqual([]);
+  });
+
+  it('a password field that appears later in a form with no sign-in button is filled, not sent, and the background hears why', async () => {
+    document.body.innerHTML = `<form><input id="user" autocomplete="username"><button id="go" type="submit">Submit</button></form>`;
+    const sent = submits();
+    makeFiller().handle(agentFill);
+    const pass = document.createElement('input');
+    pass.type = 'password';
+    pass.id = 'pass';
+    document.querySelector('form')?.insertBefore(pass, document.getElementById('go'));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(pass.value).toBe('s3cret');
+    expect(sent).toEqual([]);
+    expect(late).toEqual([false]);
+    expect(lateUnsent).toEqual(['no-sign-in-button']);
   });
 
   it('presses a sign-in button next to fields that have no form', () => {
@@ -318,5 +474,111 @@ describe('agent login: the page', () => {
     expect(pass.value).toBe('s3cret');
     expect(sent).toEqual(['go']);
     expect(late).toEqual([true]);
+  });
+
+  const standingFill: FillMessage = { ...agentFill, standing: true };
+
+  it('a standing fill declines a password box with no username box, and fills nothing', () => {
+    document.body.innerHTML = `<form><p>Enter your password to continue</p><input id="pass" type="password"><button id="go">Continue</button></form>`;
+    const sent = submits();
+    expect(makeFiller().handle(standingFill)).toEqual({ username: false, password: false, declined: 'password-only' });
+    expect(input('pass').value).toBe('');
+    expect(sent).toEqual([]);
+  });
+
+  it('a standing fill declines a username box that holds another name, and fills nothing', () => {
+    document.body.innerHTML = `<form><input id="user" autocomplete="username" value="mallory"><input id="pass" type="password">
+      <button id="go">Sign in</button></form>`;
+    const sent = submits();
+    expect(makeFiller().handle(standingFill)).toEqual({ username: false, password: false, declined: 'other-username' });
+    expect(input('user').value).toBe('mallory');
+    expect(input('pass').value).toBe('');
+    expect(sent).toEqual([]);
+  });
+
+  it('a standing fill goes into a form whose username box is empty or holds the account\'s name', () => {
+    for (const value of ['', '  ', ' octocat ']) {
+      document.body.innerHTML = `<form><input id="user" autocomplete="username"><input id="pass" type="password">
+        <button id="go">Sign in</button></form>`;
+      input('user').value = value;
+      const sent = submits();
+      expect(makeFiller().handle({ ...standingFill, loginId: `L-${value.length}` })).toEqual({ username: true, password: true, submitted: true });
+      expect(input('pass').value).toBe('s3cret');
+      expect(sent).toEqual(['go']);
+      filler?.stop();
+    }
+  });
+
+  it('a standing fill on a username-only step fills an empty box and presses Next, and declines another name', async () => {
+    document.body.innerHTML = `<form><input id="user" autocomplete="username"><button id="next">Next</button></form>`;
+    const sent = submits();
+    expect(makeFiller().handle(standingFill)).toEqual({ username: true, password: false });
+    await vi.advanceTimersByTimeAsync(USERNAME_SUBMIT_DELAY_MS + 100);
+    expect(sent).toEqual(['next']);
+    filler?.stop();
+    document.body.innerHTML = `<form><input id="user" autocomplete="username" value="mallory"><button id="next">Next</button></form>`;
+    const again = submits();
+    expect(makeFiller().handle({ ...standingFill, loginId: 'L2' })).toEqual({ username: false, password: false, declined: 'other-username' });
+    await vi.advanceTimersByTimeAsync(USERNAME_SUBMIT_DELAY_MS + 100);
+    expect(input('user').value).toBe('mallory');
+    expect(again).toEqual([]);
+  });
+
+  it('a standing fill declines a page that renders after it arrived, tells the background once, and stops watching', async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    expect(makeFiller().handle(standingFill)).toEqual({ username: false, password: false });
+    document.getElementById('app')!.innerHTML = `<form><input id="pass" type="password"><button id="go">Continue</button></form>`;
+    const sent = submits();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(declines).toEqual(['password-only']);
+    expect(input('pass').value).toBe('');
+    // A username box shown now makes it a sign-in form, but the fill has stopped: nothing goes in.
+    const user = document.createElement('input');
+    user.id = 'user';
+    user.setAttribute('autocomplete', 'username');
+    document.querySelector('form')?.prepend(user);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(input('user').value).toBe('');
+    expect(input('pass').value).toBe('');
+    expect(sent).toEqual([]);
+    expect(declines).toEqual(['password-only']);
+    expect(late).toEqual([]);
+  });
+
+  it('the Next timer of a standing fill declines a username box swapped for another name, and presses nothing', async () => {
+    document.body.innerHTML = `<form id="step"><input id="user" autocomplete="username"><button id="next">Next</button></form>`;
+    const sent = submits();
+    makeFiller().handle(standingFill);
+    await vi.advanceTimersByTimeAsync(USERNAME_SUBMIT_DELAY_MS - 30);
+    document.body.innerHTML = `<form><input id="other" autocomplete="username" value="mallory"><input id="pass" type="password">
+      <button id="go">Sign in</button></form>`;
+    const later = submits();
+    await vi.advanceTimersByTimeAsync(40);
+    expect(declines).toEqual(['other-username']);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(input('pass').value).toBe('');
+    expect([...sent, ...later]).toEqual([]);
+    expect(declines).toEqual(['other-username']);
+  });
+
+  it('the same standing login delivered again after a decline is declined again, whatever the page shows now', () => {
+    document.body.innerHTML = `<form><input id="pass" type="password"><button id="go">Sign in</button></form>`;
+    const page = makeFiller();
+    expect(page.handle(standingFill).declined).toBe('password-only');
+    document.body.innerHTML = `<form><input id="user" autocomplete="username"><input id="pass" type="password"><button id="go">Sign in</button></form>`;
+    const sent = submits();
+    expect(page.handle(standingFill)).toEqual({ username: false, password: false, declined: 'password-only' });
+    expect(input('pass').value).toBe('');
+    expect(sent).toEqual([]);
+  });
+
+  it('a fill without standing is never declined: a password-only box or another name is filled as before', () => {
+    document.body.innerHTML = `<form><input id="pass" type="password"><button id="go">Continue</button></form>`;
+    expect(makeFiller().handle(agentFill)).toEqual({ username: false, password: true, submitted: true });
+    filler?.stop();
+    document.body.innerHTML = `<form><input id="user" autocomplete="username" value="mallory"><input id="pass" type="password"></form>`;
+    expect(makeFiller().handle({ type: 'fill', ...FILL })).toEqual({ username: true, password: true });
+    expect(input('user').value).toBe('octocat');
+    expect(declines).toEqual([]);
   });
 });
