@@ -634,6 +634,8 @@ final class KDBXMerger {
             switch key {
             case AgentSharingRecord.customDataKey:
                 setCustomData(key, to: AgentSharingRecord.merged(mine?.value, other?.value), ours: mine)
+            case AgentAccessRecord.customDataKey:
+                setCustomData(key, to: AgentAccessRecord.merged(mine?.value, other?.value), ours: mine)
             case AgentGrantsRecord.customDataKey:
                 setCustomData(key, to: AgentGrantsRecord.merged(mine?.value, other?.value), ours: mine)
             case AgentProposalsRecord.customDataKey:

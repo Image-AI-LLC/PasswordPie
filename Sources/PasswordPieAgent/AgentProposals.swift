@@ -195,7 +195,8 @@ public enum AgentProposeResult: Equatable, Sendable {
 /// Where proposals are kept and how a saved one is written. The app's keeps them in the agents database (`AgentSaves`).
 @MainActor
 public protocol AgentSaveStore: AnyObject {
-    /// The proposals in the agents database, without those past their lifetime, oldest first; nil while it is not open.
+    /// The proposals in the agents database, without those past their lifetime, oldest first; nil while it is not open or
+    /// agents may not use it (a save is then refused).
     var proposals: [AgentProposal]? { get }
     /// Keeps a new proposal in the agents database and writes the file, unless `AgentProposals.maxPending` already wait
     /// when it is written.

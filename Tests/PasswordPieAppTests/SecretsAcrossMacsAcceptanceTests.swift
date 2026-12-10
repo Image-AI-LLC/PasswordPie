@@ -40,6 +40,8 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
         for url in [macbookFile, m2File] { UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(url.path)") }
         UserDefaults.standard.removeObject(forKey: VaultSession.agentDatabaseKey)
         UserDefaults.standard.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
+        // The switch is turned on by the test's database, not by the migration (AgentSwitchTests).
+        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
         macbookPrompts = ScriptedMergePrompts()
         m2Prompts = ScriptedMergePrompts()
     }
@@ -58,6 +60,8 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
         }
         UserDefaults.standard.removeObject(forKey: VaultSession.agentDatabaseKey)
         UserDefaults.standard.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        for url in [macbookFile, m2File] { UserDefaults.standard.removeObject(forKey: VaultSession.agentHintKey(url.path)) }
         if ProcessInfo.processInfo.environment["PASSWORDPIE_ACCEPTANCE_KEEP"] == nil {
             try? FileManager.default.removeItem(at: directory)
         }
@@ -87,6 +91,8 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
         macbook.saveEditing(entry("Stripe", field: ("API key", "stripe-first")))
         macbook.saveEditing(entry("Cloudflare", password: "cloudflare-first"))
         macbook.saveEditing(entry("Resend", password: "resend-first"))
+        // Turned on in the file, so the M2's copy has it on too.
+        macbook.setAgentsMayUse(macbookFile.path, true)
         macbook.setFolderSharedWithAgents(["Agents"], true)
         try FileManager.default.copyItem(at: macbookFile, to: m2File)
 

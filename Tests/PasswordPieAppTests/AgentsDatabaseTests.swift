@@ -34,6 +34,8 @@ final class AgentsDatabaseTests: XCTestCase {
         for url in [personal!, agents!] { UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(url.path)") }
         UserDefaults.standard.removeObject(forKey: VaultSession.agentDatabaseKey)
         UserDefaults.standard.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
+        // Both switches are turned on by `twoDatabases`, not by the migration (AgentSwitchTests).
+        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
     }
 
     override func tearDownWithError() throws {
@@ -47,6 +49,8 @@ final class AgentsDatabaseTests: XCTestCase {
         }
         UserDefaults.standard.removeObject(forKey: VaultSession.agentDatabaseKey)
         UserDefaults.standard.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        for url in [personal!, agents!] { UserDefaults.standard.removeObject(forKey: VaultSession.agentHintKey(url.path)) }
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: socketFolder)
     }
@@ -61,13 +65,15 @@ final class AgentsDatabaseTests: XCTestCase {
     }
 
     /// Agents.kdbx (Agents/Token, Agents shared) made first, then Personal.kdbx (Agents/Token too, also shared in its own
-    /// file, and Personal/Bank), which is current and unlocked. Agents.kdbx is in the list and not open.
+    /// file, and Personal/Bank), which is current and unlocked. Agents.kdbx is in the list and not open. Agents may use
+    /// both: which one serves is the agents database's choice.
     private func twoDatabases() -> VaultSession {
         let session = VaultSession(writes: .inline)
         session.restore()
         session.passwordDraft = "agents-pw"
         session.confirmDraft = "agents-pw"
         session.unlock()
+        session.setAgentsMayUse(agents.path, true)
         session.saveEditing(entry("Token", in: ["Agents"], password: agentsValue))
         session.setFolderSharedWithAgents(["Agents"], true)
         session.lock()
@@ -76,6 +82,7 @@ final class AgentsDatabaseTests: XCTestCase {
         session.passwordDraft = "personal-pw"
         session.confirmDraft = "personal-pw"
         session.unlock()
+        session.setAgentsMayUse(personal.path, true)
         session.saveEditing(entry("Token", in: ["Agents"], password: personalValue))
         session.saveEditing(entry("Bank", in: ["Personal"], password: "bank-pw-1"))
         // Shared in the personal file too: only the agents database's sharing may count once it is chosen.

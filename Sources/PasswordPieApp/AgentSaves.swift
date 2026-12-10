@@ -63,12 +63,14 @@ final class AgentSaves: AgentSaveStore {
         }
     }
 
-    /// One write of the agents database; true once it is on disk.
+    /// One write of the agents database, while agents may use it; true once it is on disk.
     private func change(_ edit: @escaping (inout Vault) -> Bool) async -> Bool {
-        guard let session, !session.agentVaultLocked else { return false }
+        guard let session, session.agentCustomData != nil else { return false }
         let path = session.agentDatabasePath
         let written = await withCheckedContinuation { continuation in
-            session.changeDatabase(at: path, edit) { continuation.resume(returning: $0) }
+            session.changeDatabase(at: path, { vault in
+                AgentDatabaseAccess(customData: vault.customData).enabled && edit(&vault)
+            }) { continuation.resume(returning: $0) }
         }
         onChange?()
         return written

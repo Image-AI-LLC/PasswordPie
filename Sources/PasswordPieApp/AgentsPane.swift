@@ -73,6 +73,18 @@ struct AgentsPane: View {
                 }
                 Text(databaseState).font(note).foregroundStyle(.secondary)
             }
+            Toggle("Agents may use “\(name)”", isOn: Binding(
+                get: { session.agentsMayUse(path) },
+                set: { session.setAgentsMayUse(path, $0) }
+            ))
+            .disabled(!session.openDatabasePaths.contains(path) || session.agentSwitchUnreadable(path))
+            .accessibilityIdentifier("agents.mayUse")
+            Text(Self.mayUseNote)
+                .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if session.agentSwitchUnreadable(path) {
+                Text("A newer version of PasswordPie set this. This version counts it as off and leaves it as it is.")
+                    .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if session.agentDatabaseNeedsUnlock {
                 if let waiting = session.agentWaitingLine {
                     Text(waiting).font(note).fixedSize(horizontal: false, vertical: true)
@@ -97,6 +109,20 @@ struct AgentsPane: View {
         }
     }
 
+    static let mayUseNote = "Off, agents reach nothing in this database, whatever is shared in it. Turning it off also ends the standing permissions kept in it. The setting is kept in the database, so it is the same on every Mac that uses the file."
+
+    /// The agents database is open, but agents may not use it: the sections below say so instead of offering controls
+    /// that would do nothing. Also while agent access is off, where they would show an empty database.
+    private var switchedOff: Bool {
+        !session.agentVaultLocked && !session.agentsMayUse(session.agentDatabasePath)
+    }
+
+    private var switchedOffText: some View {
+        let name = URL(fileURLWithPath: session.agentDatabasePath).lastPathComponent
+        return Text("Agents cannot use this database. Turn on Agents may use “\(name)” under Agents database first.")
+            .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
     static let keepUnlockedNote = "On this Mac the lock no longer protects this database: what you share and the standing permissions you give are the whole protection. Being idle does not lock it; the Mac sleeping, logging out or restarting, the screen locking, switching users and Lock still do. A setting of this Mac, not of the file."
 
     private var databaseState: String {
@@ -112,6 +138,8 @@ struct AgentsPane: View {
     private var savesSection: some View {
         if session.agentVaultLocked {
             Text("Unlock the agents database to see the saves that wait for you. They are kept in it.").font(note).foregroundStyle(.secondary)
+        } else if switchedOff {
+            switchedOffText
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text("An agent that makes a key can hand it to PasswordPie with passwordpie save. Each one you did not answer in its window waits here, with where it would go; you never see the value. Save asks for Touch ID.")
@@ -195,6 +223,8 @@ struct AgentsPane: View {
     private var sharingSection: some View {
         if session.agentVaultLocked {
             Text("Unlock the agents database to see and change what agents may ask for.").font(note).foregroundStyle(.secondary)
+        } else if switchedOff {
+            switchedOffText
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Agents see nothing until you share it, and every use still asks you. Tip: keep the keys and tokens agents need in a folder such as Agents or Developer, and share the folder.")
@@ -241,6 +271,8 @@ struct AgentsPane: View {
     private var standingSection: some View {
         if session.agentVaultLocked {
             Text("Unlock the agents database to see standing permissions. They are kept in it.").font(note).foregroundStyle(.secondary)
+        } else if switchedOff {
+            switchedOffText
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Choose Allow for 7 days ▾ in an agent's approval window to stop it asking every time, for the same items, agent, project and program (a login: the same item, site and agent, in any project). Premium.")

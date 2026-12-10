@@ -23,21 +23,28 @@ final class AgentAccessTests: XCTestCase {
         try FileManager.default.createDirectory(at: socketFolder, withIntermediateDirectories: true)
         setenv("PASSWORDPIE_DB", directory.appendingPathComponent("test.kdbx").path, 1)
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
+        // The switch is turned on by each test's database, not by the migration (AgentSwitchTests).
+        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
     }
 
     override func tearDownWithError() throws {
         unsetenv("PASSWORDPIE_DB")
         unsetenv("PASSWORDPIE_USAGE")
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintKey(directory.appendingPathComponent("test.kdbx").path))
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: socketFolder)
     }
 
+    /// Unlocked, with "Agents may use this database" turned on.
     private func unlockedSession() -> VaultSession {
         let session = VaultSession(writes: .inline)
         session.restore()
         session.passwordDraft = "pw"
         session.confirmDraft = "pw"
         session.unlock()
+        session.setAgentsMayUse(session.databaseURL.path, true)
+        XCTAssertTrue(session.agentsMayUse(session.databaseURL.path))
         return session
     }
 

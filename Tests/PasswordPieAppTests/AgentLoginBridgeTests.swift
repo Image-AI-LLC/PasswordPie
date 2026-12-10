@@ -31,11 +31,14 @@ final class AgentLoginBridgeTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         setenv("PASSWORDPIE_DB", directory.appendingPathComponent("test.kdbx").path, 1)
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
+        // The switch is turned on by the test's database, not by the migration (AgentSwitchTests).
+        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
         session = VaultSession(writes: .inline)
         session.restore()
         session.passwordDraft = "pw"
         session.confirmDraft = "pw"
         session.unlock()
+        session.setAgentsMayUse(session.databaseURL.path, true)
         bridge = BrowserBridge(session: session)
         bridge.agentPokeWait = 0.5
         bridge.pushToChrome = { [weak self] data, link in
@@ -54,6 +57,8 @@ final class AgentLoginBridgeTests: XCTestCase {
     override func tearDownWithError() throws {
         unsetenv("PASSWORDPIE_DB")
         unsetenv("PASSWORDPIE_USAGE")
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintKey(directory.appendingPathComponent("test.kdbx").path))
         try? FileManager.default.removeItem(at: directory)
     }
 

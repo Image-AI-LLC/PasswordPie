@@ -63,6 +63,54 @@ final class KDBXCustomDataTests: XCTestCase {
 }
 
 #if PP_DIRECT
+/// "Agents may use this database" (docs/ONE_COPY.md, "The switch"), as the app reads and writes it.
+final class AgentDatabaseAccessTests: XCTestCase {
+    private let key = AgentDatabaseAccess.customDataKey
+
+    func testNoRecordIsOff() {
+        let access = AgentDatabaseAccess(customData: ["other": "x"])
+        XCTAssertFalse(access.enabled)
+        XCTAssertFalse(access.hasRecord)
+        XCTAssertFalse(access.unreadable)
+        var data: [String: String] = ["other": "x"]
+        access.write(into: &data)
+        XCTAssertEqual(data, ["other": "x"], "nothing turned: nothing written")
+    }
+
+    func testTurningItWritesTheDecisionAndALaterOneIsLaterAlsoInTheSameSecond() throws {
+        let now = Date(timeIntervalSince1970: 1_765_400_000.4)
+        var access = AgentDatabaseAccess(customData: [:])
+        access.set(true, at: now)
+        var data: [String: String] = ["other": "x"]
+        access.write(into: &data)
+        XCTAssertEqual(data[key], #"{"at":1765400000,"enabled":true,"version":1}"#)
+        XCTAssertEqual(data["other"], "x")
+        let read = AgentDatabaseAccess(customData: data)
+        XCTAssertTrue(read.enabled)
+        XCTAssertTrue(read.hasRecord)
+        var off = read
+        off.set(false, at: now)
+        off.write(into: &data)
+        XCTAssertEqual(AgentAccessRecord(text: data[key]), AgentAccessRecord(enabled: false, at: 1_765_400_001), "turned in the same second: still the later decision")
+        XCTAssertFalse(AgentDatabaseAccess(customData: data).enabled)
+    }
+
+    /// A record this version cannot read counts as off and stays in the file as it is.
+    func testAnUnreadableRecordIsOffAndLeftAlone() {
+        for text in ["{not json", #"{"at":1,"enabled":true,"version":2}"#, #"{"enabled":true}"#] {
+            var access = AgentDatabaseAccess(customData: [key: text])
+            XCTAssertFalse(access.enabled, text)
+            XCTAssertTrue(access.hasRecord)
+            XCTAssertTrue(access.unreadable)
+            access.set(true, at: Date())
+            XCTAssertFalse(access.enabled, "not turned: it is left alone")
+            var data = [key: text]
+            access.write(into: &data)
+            XCTAssertEqual(data, [key: text])
+        }
+    }
+}
+
 final class AgentSharingTests: XCTestCase {
     func testNothingIsSharedByDefault() {
         let sharing = AgentSharing(customData: [:])

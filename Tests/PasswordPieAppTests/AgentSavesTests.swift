@@ -27,6 +27,8 @@ final class AgentSavesTests: XCTestCase {
         setenv("PASSWORDPIE_DB", database.path, 1)
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
         UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(database.path)")
+        // The switch is turned on by the test's database, not by the migration (AgentSwitchTests).
+        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
     }
 
     override func tearDownWithError() throws {
@@ -35,16 +37,20 @@ final class AgentSavesTests: XCTestCase {
         for key in ["touchIDDeclined", "touchIDEnabled", "touchIDUnlockedAt", "touchIDStale"] {
             UserDefaults.standard.removeObject(forKey: "\(key).\(database.path)")
         }
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintKey(database.path))
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: socketFolder)
     }
 
+    /// Unlocked, with "Agents may use this database" turned on.
     private func unlocked() -> VaultSession {
         let session = VaultSession(writes: .inline)
         session.restore()
         session.passwordDraft = "pw"
         session.confirmDraft = "pw"
         session.unlock()
+        session.setAgentsMayUse(database.path, true)
         return session
     }
 

@@ -700,6 +700,66 @@ final class KDBXMergeTests: XCTestCase {
         XCTAssertEqual(AgentSharingRecord.merged(old, "{future"), old)
     }
 
+    // MARK: Agents may use this database
+
+    private func accessRecord(_ enabled: Bool, at: Int) -> String {
+        #"{"at":\#(at),"enabled":\#(enabled),"version":1}"#
+    }
+
+    /// The switch (docs/ONE_COPY.md, "The switch"): the later decision, both ways, and off at the same second. Every build
+    /// merges it, so the App Store app does not undo on one Mac what the downloaded app decided on another.
+    func testTheAgentSwitchKeepsTheLaterDecisionAndOffOnATie() throws {
+        func merge(_ mine: String?, _ other: String?) -> AgentAccessRecord? {
+            AgentAccessRecord(text: AgentAccessRecord.merged(mine, other))
+        }
+        let (on10, off20, on30, off10) = (accessRecord(true, at: 10), accessRecord(false, at: 20), accessRecord(true, at: 30), accessRecord(false, at: 10))
+        for (a, b) in [(on10, off20), (off20, on10)] {
+            XCTAssertEqual(merge(a, b), AgentAccessRecord(enabled: false, at: 20), "turned off later: off")
+        }
+        for (a, b) in [(off20, on30), (on30, off20)] {
+            XCTAssertEqual(merge(a, b), AgentAccessRecord(enabled: true, at: 30), "turned on again later: on")
+        }
+        for (a, b) in [(on10, off10), (off10, on10)] {
+            XCTAssertEqual(merge(a, b), AgentAccessRecord(enabled: false, at: 10), "the same second: off")
+            XCTAssertEqual(AgentAccessRecord.merged(a, b), off10, "the text of the copy that won, as it was")
+        }
+        // Nothing here: theirs. Nothing there, or something there this version cannot read: ours as it is.
+        XCTAssertEqual(AgentAccessRecord.merged(nil, on10), on10)
+        XCTAssertEqual(AgentAccessRecord.merged(on10, nil), on10)
+        XCTAssertEqual(AgentAccessRecord.merged(on10, on10), on10)
+        let future = #"{"at":99,"enabled":true,"version":2}"#
+        XCTAssertEqual(AgentAccessRecord.merged(off10, future), off10)
+        XCTAssertEqual(AgentAccessRecord.merged(off10, "{not json"), off10)
+        // Something here this version cannot read is left alone, and never replaced.
+        XCTAssertEqual(AgentAccessRecord.merged(future, on30), future)
+        XCTAssertEqual(AgentAccessRecord.merged("{not json", on30), "{not json")
+        XCTAssertNil(AgentAccessRecord(text: future), "another version is not read")
+    }
+
+    /// Two real copies through `VaultMerge.merge`: the record is merged by its own `at`, not by which copy changed its
+    /// custom data last, and either order gives the same record.
+    func testTheAgentSwitchIsMergedByItsOwnTimeThroughARealMerge() throws {
+        let key = AgentAccessRecord.customDataKey
+        // Here: on at 10, but the item's modification time is the later one. There: off at 20.
+        var here = MergeCopy()
+        here.customData = [(key, accessRecord(true, at: 10), 500), ("Other", "kept", nil)]
+        var there = MergeCopy()
+        there.customData = [(key, accessRecord(false, at: 20), 5)]
+
+        let one = try merged(try there.vault(), into: try here.vault())
+        let two = try merged(try here.vault(), into: try there.vault())
+        for outcome in [one, two] {
+            XCTAssertEqual(AgentAccessRecord(text: outcome.vault.customData[key]), AgentAccessRecord(enabled: false, at: 20))
+        }
+        XCTAssertEqual(one.vault.customData[key], two.vault.customData[key])
+        XCTAssertEqual(one.vault.customData["Other"], "kept")
+        XCTAssertFalse(try merged(try here.vault(), into: one.vault).report.changed, "the older decision changes nothing")
+
+        // One copy has no record: the other's comes over.
+        let fresh = try merged(try there.vault(), into: try MergeCopy().vault())
+        XCTAssertEqual(AgentAccessRecord(text: fresh.vault.customData[key]), AgentAccessRecord(enabled: false, at: 20))
+    }
+
     func testStandingPermissionsAreMergedGrantByGrantAndARevokedOneStaysRevoked() throws {
         func grant(_ id: String, ends: Double = 1000) -> String {
             #"{"agent":"claude","ends":\#(ends),"id":"\#(id)","mac":"m"}"#
