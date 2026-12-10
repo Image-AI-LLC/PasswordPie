@@ -65,6 +65,8 @@ public struct AgentGrantQuery: Sendable {
     public var id = UUID()
     /// `login`: the site the fill is bound to ("github.com"). A login grant is bound to it instead of a program.
     public var site: String?
+    /// `login`: the form is sent after the fill (`--submit`). A grant for filling does not cover it.
+    public var submit = false
 
     public init(
         caller: AgentCaller, kind: AgentRequestKind, raw: Bool, program: String?, argv: [String], secrets: [AgentResolvedSecret],
@@ -157,6 +159,9 @@ public struct AgentApprovalPrompt: Equatable, Sendable {
     public var site: String? = nil
     public var browser: String? = nil
     public var submit: Bool = false
+    /// `login`, when a standing permission's fill went nowhere: the page's path, and the line on why the owner is asked.
+    public var page: String? = nil
+    public var pageNote: String? = nil
     /// Whether "Allow for 7 days ▾" is offered beside Allow Once. Whether Premium is here is the app's own check, not
     /// the prompt's.
     public var lasting: AgentLastingChoice = .notOffered

@@ -875,5 +875,18 @@ final class AgentChannelTests: XCTestCase {
         }
         XCTAssertGreaterThan(checked, 8)
     }
+
+    /// The Agents pane says whether a login permission also sends the form.
+    func testALoginPermissionsLineSaysWhetherItSendsTheForm() {
+        func grant(_ submit: Bool?) -> AgentGrant {
+            AgentGrant(
+                mac: "m", created: Date(), length: .days7, session: nil, kind: .login, agent: "a", agentName: "Claude Code",
+                project: "/p", program: nil, secrets: [], labels: [], site: "github.com", submit: submit
+            )
+        }
+        XCTAssertEqual(AgentAccess.loginScope(grant(true)), "Log in on github.com, any project")
+        XCTAssertEqual(AgentAccess.loginScope(grant(false)), "Fill on github.com without sending the form, any project")
+        XCTAssertEqual(AgentAccess.loginScope(grant(nil)), AgentAccess.loginScope(grant(false)))
+    }
 }
 #endif

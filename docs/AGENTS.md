@@ -118,9 +118,11 @@ A grant covers a request only when every binding matches:
 | Mac | `AgentMacIdentity`: SHA-256 of PasswordPie's label and the hardware UUID, 16 bytes in hex | The same file opened on another Mac does not use it |
 | Kind | `use`, or `login` | A run grant is not a website login grant, nor the other way round |
 
-A `login` grant ("Website login", step 6) is bound to the items, the agent, the time, the Mac and the **site**
-(registrable domain) instead of the project and the program: a login runs no command. It does not bind `--submit`, the
-browser or the Chrome profile: it lets that agent log in with that account on that site again.
+A `login` grant ("Website login", step 6) is bound to the items, the agent, the time, the Mac, the **site**
+(registrable domain) and **`--submit`** instead of the project and the program: a login runs no command. A grant made
+without `--submit` (kept as `submit: false`) covers filling only; one made with it covers both. A login grant an earlier
+version recorded has no `submit` and covers filling only. It does not bind the browser or the Chrome profile. A fill it
+lets through goes only into a sign-in form for that account (step 6).
 
 A request is covered when one grant names every secret it asks for (a subset of the grant's), with the same delivery
 and name each.
@@ -846,12 +848,23 @@ How the broker answers one (`VaultBroker+Login.swift`), in order:
    window, in any project: a login runs no command and the browser serves every project, so a grant is bound to the
    item, the site (registrable domain) and the agent instead of a project and a program. Only with a reference or a
    single item: a choice among several is always the owner's. A login grant never covers `run`, and `list`'s `covered`
-   is about `run`. It does not bind `--submit`, the browser or the profile. A login let through this way shows the
-   menu-bar dot, and its activity line reads "filled and sent, by 7 days, github.com" (the one that made the grant:
-   "…, and for 7 days, github.com").
+   is about `run`. It binds `--submit` (a grant for filling does not cover sending the form), not the browser or the
+   profile. A login let through this way shows the menu-bar dot, and its activity line reads "filled and sent, by 7
+   days, github.com" (the one that made the grant: "…, and for 7 days, github.com").
+   **The page is checked first.** The fill is marked `standing`, and goes only to an extension that says it checks the
+   page (`checksForms` in its tab report, extension 0.9.0); an older one gets nothing. The extension fills only a form
+   with a username box that is empty or already holds the item's username. A form with a password box and no username
+   box (the shape of a page that confirms a change), or one showing another username, gets nothing, and the extension
+   answers `declined` with the reason and the page's path. Then the owner is asked (step 7) with the page's path and
+   why, and the window offers no lasting choice: no grant could cover that page. A two-step sign-in whose password page
+   has no username box asks this way too.
 7. **The prompt**: the site, the account (title, folder, username), the browser and profile, whether the form is sent,
    the two-step code line, the agent and its reason. Allow Once, or "Allow for 7 days ▾" (Premium), each with Touch ID.
-   Rate limit, one prompt per session and the 2-minute timeout are as for `use`.
+   Rate limit, one prompt per session and the 2-minute timeout are as for `use`. After a standing fill went nowhere
+   (step 6), the window also shows **Page** (the path, never the query) and the reason in red: "This page asks only for
+   a password, with no username box. It may confirm a change rather than sign in.", "This page already shows another
+   username." or "PasswordPie's extension in this browser cannot check the page. Update it to fill without asking."
+   Allow Once there fills without the check.
 8. **The fill.** After the approval the item must still be shared and still list the site. The browser side makes a
    pending fill for that browser, connection and website, marked as the agent's, and waits for how it went.
 9. **One activity line**, with the outcome (`filled`, `filled and sent`, `no matching tab`, `site mismatch`, `no tab
@@ -863,6 +876,8 @@ The browser side (`BrowserBridge+AgentLogin.swift`) ends the wait:
 | What happens | Answer |
 |---|---|
 | The extension reports `submitted` or `filled` | that outcome |
+| It reports `filled` with `no-sign-in-button` (asked to send, and no button on the form says Sign in, Log in, Next or Continue) | `filled`, with the detail "The form was not sent: none of its buttons says Sign in, Log in, Next or Continue." |
+| A standing fill: the extension reports `declined` (`password-only` or `other-username`, with the path), or the connection's tab report lacks `checksForms` | nothing was filled; the owner is asked (step 7). A `declined` about a fill the owner allowed counts as `no-fields` |
 | It reports `no-fields` (no password field within the fill's 30 seconds) | `no-fields` |
 | The fill's connection reports a tab of another site, or not a website | `no-matching-tab`, and the fill is dropped at once: it is never left for a tab switch |
 | No tab took it within 30 seconds | `timed-out`, and the fill is dropped |
@@ -1036,7 +1051,8 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | A login for one site lands on another | The fill is bound to one of the item's websites before the prompt; the extension takes it only on that site (same registrable domain, no downgrade) and only in the connection it is for; a report of another site drops it | The owner approves a login for an item whose website was set wrong |
 | The agent sees the password through a login | The answer is the outcome and the item's overview; the fill goes to the page, not to the tool | A page the agent controls on the item's own site could read its own form |
 | An agent watches what the owner browses through `login` | Answers given before an approval carry no overview and never name the site of the owner's tab | Whether the tab in front is on one site the agent names (one `no-matching-tab` per guess, logged in Activity) |
-| A login sends a form that is not a sign-in (a password reset on the same site) | The username-only step presses only a Next, Continue, Sign in or Log in button; a page sends at most once | The owner approves a login on a page that is not a sign-in page |
+| A login sends a form that is not a sign-in (a password reset on the same site) | Sending presses only a button that says Next, Continue, Sign in or Log in (never `requestSubmit`); no such button: filled, not sent, and the agent hears why; a page sends at most once | The owner approves a login on a page that is not a sign-in page; a page that is not a sign-in whose button says Continue or Next |
+| A standing login permission is used on a page of the same site that is not a sign-in (one that asks for the password to confirm a change) | A login grant binds `--submit`; its fill goes only into a form with a username box that is empty or holds the item's username, so a form with only a password box or another username asks the owner, with the page's path; an extension that does not check pages gets no standing fill | A page of the site that asks for the username and password to confirm a change; the registrable-domain rule, so another subdomain of the site counts as the site; a frame of the page that already took the fill before another frame declined it |
 | An agent uses `check-import` to learn a value | It learns only whether a file it names holds the same value, after the owner approved that request with Touch ID; no standing permission covers a check; denials count toward the rate limit; only shared items are compared | A guess the owner approves the check of is confirmed or not: one answer per name per approval |
 | Prompt fatigue | One prompt per session at a time and three windows at most in all; 3 denials block the session for 10 minutes, and the agent program's windows in every session | The counts are forgotten when PasswordPie quits; each known or signed agent program has its own three denials |
 | Unlock coercion | Only the owner unlocks, in the lock screen; no message unlocks | |
@@ -1197,8 +1213,13 @@ password in any answer or log line), `CommandLineToolTests/testLogin…` (the re
 `BridgeAgentLoginTests` in PasswordPieCoreTests (a fill for site A is never answered on site B, the fill's keys, the
 result counted once from the connection and site that took it, the code with and without Premium),
 `AgentLoginBridgeTests` in PasswordPieAppTests (the app's session and bridge with a scripted extension: submitted, another
-tab, the 30-second expiry, locking, hanging up, Premium), and `extension/tests/agent-login.test.ts` (pressing the form's
-own button, the username-only step, `login-result`).
+tab, the 30-second expiry, locking, hanging up, Premium, a standing fill an older extension never gets, a password-only
+page that asks with its path, `no-sign-in-button`), and `extension/tests/agent-login.test.ts` (pressing only a sign-in
+button, the username-only step, a standing fill declined on a password-only page or another username, `login-result`).
+The grant's `--submit`: `AgentLoginTests/testALoginGrantBindsSubmit` and
+`testALoginGrantFromBeforeSubmitWasBoundCoversFillingOnly`; the asking after a standing fill went nowhere:
+`AgentLoginTests/testAPasswordOnlyPageUnderAStandingPermissionAsksTheOwnerWithThePage` and its neighbours; the bridge's
+`standing` and `declined`: `BridgeAgentLoginTests/testAStandingFill…` and `testADeclinedResult…`.
 
 Saving: `SaveTests` (the broker with a scripted window and store: a new item and a change shown with folder, title,
 field and new or change and never the value; the answer the same whatever the item held; no grant consulted with one

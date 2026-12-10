@@ -162,6 +162,8 @@ final class FakeLogins: AgentBrowserLogins {
     var codePlans: [UUID: AgentLoginCodePlan] = [:]
     /// What `login` answers. Nil: it waits until `finish` (or the task is cancelled).
     var end: AgentLoginEnd? = .finished(.submitted, code: AgentLoginCode.none, detail: nil)
+    /// Answered first, one per `login`, before `end`.
+    var ends: [AgentLoginEnd] = []
     var plans: [AgentLoginPlan] = []
     var targetsAsked: [AgentBrowserName?] = []
     var withdrawn = 0
@@ -199,6 +201,7 @@ final class FakeLogins: AgentBrowserLogins {
 
     func login(_ plan: AgentLoginPlan) async -> AgentLoginEnd {
         plans.append(plan)
+        if !ends.isEmpty { return ends.removeFirst() }
         if let end { return end }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { waiting = $0 }

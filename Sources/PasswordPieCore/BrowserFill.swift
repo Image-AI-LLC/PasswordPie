@@ -408,10 +408,14 @@ public struct AgentFillTicket: Equatable, Sendable {
     public let token: UUID
     /// Press the form's own button once the password is in.
     public let submit: Bool
+    /// A standing permission let it through, with no window: the extension fills only a form with a username box that is
+    /// empty or holds the account's username, and goes only to an extension that says it checks (`checksForms`).
+    public let standing: Bool
 
-    public init(token: UUID, submit: Bool) {
+    public init(token: UUID, submit: Bool, standing: Bool = false) {
         self.token = token
         self.submit = submit
+        self.standing = standing
     }
 }
 
@@ -432,6 +436,25 @@ public enum AgentFillResult: String, Sendable, CaseIterable {
     case submitted
     /// No password field appeared while the fill lasted.
     case noFields = "no-fields"
+    /// A standing fill the page did not take: nothing went in. `detail` says why, `path` where.
+    case declined
+
+    /// The `detail`s a result may carry; any other is dropped.
+    static func detail(_ raw: String?, of result: AgentFillResult) -> String? {
+        switch result {
+        case .filled: return raw == "no-sign-in-button" ? raw : nil
+        case .declined: return raw == "password-only" || raw == "other-username" ? raw : nil
+        case .submitted, .noFields: return nil
+        }
+    }
+
+    /// The page's path, for the owner's window only: from the first slash, without a query or fragment, at most 200
+    /// characters. Nil when it is not a path.
+    static func path(_ raw: String?) -> String? {
+        guard let raw, raw.hasPrefix("/") else { return nil }
+        let path = raw.prefix { $0 != "?" && $0 != "#" }
+        return String(path.prefix(200))
+    }
 }
 #endif
 
@@ -442,7 +465,12 @@ public enum AgentFillEvent: Equatable, Sendable {
     case taken(UUID)
     /// The fill's connection reported a tab in front on another site (nil: not a website): the agent's tab is not in front.
     case otherSite(UUID, site: String?)
-    case result(UUID, String)
+    /// `filled`, `submitted` or `no-fields`; for `filled`, why the form was not sent (`no-sign-in-button`).
+    case result(UUID, String, detail: String? = nil)
+    /// A fill a standing permission let through went nowhere, and the owner must be asked: the page did not take it
+    /// (`password-only`, `other-username`, with the page's path), or the extension does not check pages
+    /// (`old-extension`). Nil reason: the extension gave none it knows.
+    case declined(UUID, reason: String?, path: String?)
     /// The code request after the fill: the code went in, or not for want of Premium.
     case code(UUID, filled: Bool)
 }
@@ -621,10 +649,16 @@ public struct BridgeRequest: Decodable, Sendable {
     /// `scan` only: the text of the QR code the user scanned on the page. Never logged or kept by the bridge.
     public var otpauth: String?
     #if PP_DIRECT
-    /// `login-result` only: `filled`, `submitted` or `no-fields`.
+    /// `login-result` only: `filled`, `submitted`, `no-fields` or `declined`.
     public var result: String?
     /// `login-result` only: the `loginId` of the fill it is about.
     public var loginId: String?
+    /// `login-result` only: why (`no-sign-in-button` with `filled`; `password-only` or `other-username` with `declined`).
+    public var detail: String?
+    /// `login-result` with `declined` only: the page's path, for the owner's window.
+    public var path: String?
+    /// `tab` only: this extension checks the form before a standing fill (0.9.0 on). Missing: it does not, and gets none.
+    public var checksForms: Bool?
     #endif
 }
 
@@ -648,6 +682,9 @@ public struct BridgeFill: Codable, Equatable, Sendable {
     /// An agent's login only: which one, echoed in its `login-result`, so word about an older fill is never taken for a
     /// newer one on the same site. A random id: it says nothing about the account.
     public var loginId: String?
+    /// An agent's login a standing permission let through: fill only a form with a username box that is empty or holds
+    /// this username; else fill nothing and answer `declined`.
+    public var standing: Bool?
     #endif
 }
 
@@ -879,6 +916,14 @@ public struct BridgeState: Sendable {
                 }
                 return answer
             }
+            #if PP_DIRECT
+            // A standing fill goes only to an extension that checks the form first. Nothing goes out, and the owner is
+            // asked instead.
+            if let ticket = fill.agent, ticket.standing, request.checksForms != true {
+                agent?(.declined(ticket.token, reason: "old-extension", path: nil))
+                return BridgeResponse(type: "tab", id: request.id)
+            }
+            #endif
             let left = PendingFillStore.lifetime - now.timeIntervalSince(fill.created)
             let hasCode = OneTimeCodes.hasCode(account)
             var code = hasCode ? PendingCode(entryID: account.id, browser: browser, link: link, site: page, created: now) : nil
@@ -902,6 +947,7 @@ public struct BridgeState: Sendable {
             #if PP_DIRECT
             if let ticket = fill.agent {
                 credentials.submit = ticket.submit ? true : nil
+                credentials.standing = ticket.standing ? true : nil
                 credentials.report = true
                 credentials.loginId = ticket.token.uuidString
                 pending.expectAgentResult(PendingAgentResult(token: ticket.token, browser: browser, link: link, site: page, created: now))
@@ -966,7 +1012,12 @@ public struct BridgeState: Sendable {
             if !locked, let result = request.result.flatMap(AgentFillResult.init(rawValue:)),
                let page = BrowserSite(url: request.url ?? ""),
                let waiting = pending.takeAgentResult(browser: browser, link: link, page: page, loginId: request.loginId, now: now) {
-                agent?(.result(waiting.token, result.rawValue))
+                let detail = AgentFillResult.detail(request.detail, of: result)
+                if result == .declined {
+                    agent?(.declined(waiting.token, reason: detail, path: AgentFillResult.path(request.path)))
+                } else {
+                    agent?(.result(waiting.token, result.rawValue, detail: detail))
+                }
             }
             return BridgeResponse(type: "login-result", id: request.id)
         #endif
