@@ -118,7 +118,7 @@ public struct AgentLoginAnswer: Codable, Equatable, Sendable {
     static let noExtensionStart = "PasswordPie's extension is not connected"
 
     /// The `detail` of a `filled` whose form was not sent because no button on it says sign in.
-    public static let noSignInButton = "The form was not sent: none of its buttons says Sign in, Log in, Next or Continue."
+    public static let noSignInButton = "None of its buttons says Sign in, Log in, Next or Continue, so PasswordPie pressed none."
 
     /// The tool's one line. Success goes to standard output; anything else to standard error, saying what to do, and
     /// ending, as every refusal does, with `AgentConstants.pasteWarning`.
@@ -220,15 +220,18 @@ public struct AgentLoginPlan: Equatable, Sendable {
     }
 }
 
-/// Why a fill under a standing permission went nowhere and the owner is asked instead. Nothing was filled.
+/// Why a fill under a standing permission went nowhere and the owner is asked instead. The password was not filled (on a
+/// two-step sign-in, the username may have gone into the step before).
 public struct AgentLoginRecheck: Equatable, Sendable {
     public enum Reason: String, Equatable, Sendable, CaseIterable {
         /// The form has a password box and no username box: the shape of a page that confirms a change.
         case passwordOnly = "password-only"
         /// The username box already holds another username.
         case otherUsername = "other-username"
-        /// The browser's extension does not check the page (one from before the check), or gave no reason it knows.
+        /// The browser's extension does not check the page (one from before the check).
         case oldExtension = "old-extension"
+        /// The extension declined the page with a reason this app does not know.
+        case unrecognized
 
         /// The approval window's line about the page.
         public var note: String {
@@ -239,6 +242,8 @@ public struct AgentLoginRecheck: Equatable, Sendable {
                 return "This page already shows another username."
             case .oldExtension:
                 return "PasswordPie's extension in this browser cannot check the page. Update it to fill without asking."
+            case .unrecognized:
+                return "This page does not look like this account's sign-in form."
             }
         }
     }
@@ -257,7 +262,7 @@ public enum AgentLoginEnd: Equatable, Sendable {
     case finished(AgentLoginOutcome, code: AgentLoginCode?, detail: String?)
     /// The vault locked before the login was done: nothing more is handed out.
     case locked
-    /// A standing fill the page or the extension did not take. Nothing was filled; the owner decides.
+    /// A standing fill the page or the extension did not take. The password was not filled; the owner decides.
     case needsOwner(AgentLoginRecheck)
 }
 

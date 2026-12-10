@@ -85,11 +85,11 @@ final class AgentLoginWait {
         return .finished(Self.outcome(result), code: filled ? .filled : .premiumRequired, detail: resultDetail)
     }
 
-    /// The page or the extension did not take a standing fill: nothing went in. One the owner allowed is never checked,
-    /// so word of it is taken as no fields.
+    /// The page or the extension did not take a standing fill: the password did not go in. One the owner allowed is never
+    /// checked, so word of it is taken as no fields.
     func declined(reason: String?, path: String?) -> AgentLoginEnd {
         guard standing else { return .finished(.noFields, code: nil, detail: nil) }
-        let known = reason.flatMap(AgentLoginRecheck.Reason.init(rawValue:)) ?? .oldExtension
+        let known = reason.flatMap(AgentLoginRecheck.Reason.init(rawValue:)) ?? .unrecognized
         return .needsOwner(AgentLoginRecheck(reason: known, path: known == .oldExtension ? nil : path))
     }
 

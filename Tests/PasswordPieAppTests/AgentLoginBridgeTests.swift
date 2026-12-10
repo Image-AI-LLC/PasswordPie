@@ -217,6 +217,17 @@ final class AgentLoginBridgeTests: XCTestCase {
         XCTAssertEqual(answer.login?.detail, AgentLoginAnswer.noSignInButton)
     }
 
+    /// A decline: the reason the page gave, or a generic one, never blamed on an old extension; for a fill the owner
+    /// allowed (never checked), no fields.
+    func testADeclineKeepsItsReasonAndAnUnknownOneIsNotBlamedOnTheExtension() {
+        let standing = AgentLoginWait(token: UUID(), code: .none, submit: true, standing: true)
+        XCTAssertEqual(standing.declined(reason: "password-only", path: "/sudo"), .needsOwner(AgentLoginRecheck(reason: .passwordOnly, path: "/sudo")))
+        XCTAssertEqual(standing.declined(reason: nil, path: "/x"), .needsOwner(AgentLoginRecheck(reason: .unrecognized, path: "/x")))
+        XCTAssertEqual(standing.declined(reason: "old-extension", path: "/x"), .needsOwner(AgentLoginRecheck(reason: .oldExtension, path: nil)))
+        let prompted = AgentLoginWait(token: UUID(), code: .none, submit: true)
+        XCTAssertEqual(prompted.declined(reason: "password-only", path: "/x"), .finished(.noFields, code: nil, detail: nil))
+    }
+
     func testNoFieldsIsReported() async throws {
         try add("GitHub", url: "https://github.com/login")
         reply = "no-fields"

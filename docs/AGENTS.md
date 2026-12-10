@@ -863,8 +863,8 @@ How the broker answers one (`VaultBroker+Login.swift`), in order:
    Rate limit, one prompt per session and the 2-minute timeout are as for `use`. After a standing fill went nowhere
    (step 6), the window also shows **Page** (the path, never the query) and the reason in red: "This page asks only for
    a password, with no username box. It may confirm a change rather than sign in.", "This page already shows another
-   username." or "PasswordPie's extension in this browser cannot check the page. Update it to fill without asking."
-   Allow Once there fills without the check.
+   username." or "PasswordPie's extension in this browser cannot check the page. Update it to fill without asking." (a reason the app
+   does not know: "This page does not look like this account's sign-in form.") Allow Once there fills without the check.
 8. **The fill.** After the approval the item must still be shared and still list the site. The browser side makes a
    pending fill for that browser, connection and website, marked as the agent's, and waits for how it went.
 9. **One activity line**, with the outcome (`filled`, `filled and sent`, `no matching tab`, `site mismatch`, `no tab
@@ -876,8 +876,8 @@ The browser side (`BrowserBridge+AgentLogin.swift`) ends the wait:
 | What happens | Answer |
 |---|---|
 | The extension reports `submitted` or `filled` | that outcome |
-| It reports `filled` with `no-sign-in-button` (asked to send, and no button on the form says Sign in, Log in, Next or Continue) | `filled`, with the detail "The form was not sent: none of its buttons says Sign in, Log in, Next or Continue." |
-| A standing fill: the extension reports `declined` (`password-only` or `other-username`, with the path), or the connection's tab report lacks `checksForms` | nothing was filled; the owner is asked (step 7). A `declined` about a fill the owner allowed counts as `no-fields` |
+| It reports `filled` with `no-sign-in-button` (asked to send, and no button on the form says Sign in, Log in, Next or Continue) | `filled`, with the detail "None of its buttons says Sign in, Log in, Next or Continue, so PasswordPie pressed none." |
+| A standing fill: the extension reports `declined` (`password-only` or `other-username`, with the path), or the connection's tab report lacks `checksForms` | the password was not filled (on a two-step sign-in the username may have gone into the step before); the owner is asked (step 7). A `declined` about a fill the owner allowed counts as `no-fields` |
 | It reports `no-fields` (no password field within the fill's 30 seconds) | `no-fields` |
 | The fill's connection reports a tab of another site, or not a website | `no-matching-tab`, and the fill is dropped at once: it is never left for a tab switch |
 | No tab took it within 30 seconds | `timed-out`, and the fill is dropped |
