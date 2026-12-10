@@ -171,8 +171,9 @@ and name each.
     zsh's `PROMPT4`; and the ones that name a program git or ssh runs or settings git reads before the repository's
     own: `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_CONFIG_GLOBAL`,
     `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_PARAMETERS`, `GIT_EXEC_PATH`, `GIT_ASKPASS`, `SSH_ASKPASS`. Inherited, set by the
-    `.env.pp`, or set by `env`: the same. One exception: `GIT_ASKPASS` and `SSH_ASKPASS` set to nothing name no
-    program (Claude Code starts its commands that way); they are then bound as the empty value.
+    `.env.pp`, or set by `env`: the same. One exception: an inherited `GIT_ASKPASS` or `SSH_ASKPASS` set to nothing
+    names no program (Claude Code starts its commands that way); it is then bound as the empty value. The same holds
+    for such a line in the `.env.pp`; `env GIT_ASKPASS= …` asks.
   - *Bound by value* when set, so another value, or the variable appearing or going, asks again: `PATH` (always);
     `SHELL`, `XDG_CONFIG_HOME`, `TMPDIR`, `VIRTUAL_ENV`; the proxy variables `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
     `NO_PROXY` in both cases; the certificate variables `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`,

@@ -274,7 +274,7 @@ public enum AgentProgramRule {
         let others = Set(inherited.keys).union(added.keys).subtracting(["PATH", "HOME"]).count
         let more = others == 1 ? "1 more variable" : "\(others) more variables"
         if inherited["PATH"] != nil { return others == 0 ? "the value of PATH" : "the values of PATH and \(more)" }
-        return others == 0 ? nil : "the values of \(others == 1 ? "1 variable" : "\(others) variables")"
+        return others == 0 ? nil : others == 1 ? "the value of 1 variable" : "the values of \(others) variables"
     }
 
     /// "python3.12" → "python", "python3-intel64" → "python", "tsx" → "node", "-zsh" → "zsh".

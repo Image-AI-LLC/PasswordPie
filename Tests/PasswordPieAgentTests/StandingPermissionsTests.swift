@@ -1061,6 +1061,9 @@ final class AgentProgramRuleTests: XCTestCase {
             binding(["env", "FOO=1", "Scripts/a.sh"])?.scope?.text,
             "A standing permission is bound to env, its options and the variables it sets, the content of Scripts/a.sh and the value of PATH. Not bound: its arguments and the files it runs."
         )
+        XCTAssertEqual(AgentProgramRule.variablesText(inherited: ["HOME": "h", "TMPDIR": "t"], added: [:]), "the value of 1 variable")
+        XCTAssertEqual(AgentProgramRule.variablesText(inherited: ["TMPDIR": "t"], added: ["A": "a"]), "the values of 2 variables")
+        XCTAssertNil(AgentProgramRule.variablesText(inherited: ["HOME": "h"], added: [:]))
         for argv in [["python3", "tool.py"], ["env", "Scripts/a.sh"], ["xcrun", "notarytool"], ["xcrun", "strings", "x"]] {
             XCTAssertNotNil(binding(argv)?.scope, "\(argv)")
         }
