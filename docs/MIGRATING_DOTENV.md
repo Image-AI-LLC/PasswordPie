@@ -178,7 +178,10 @@ On the second Mac (one that runs agents and scheduled jobs with nobody at it):
 6. **Standing permissions for night jobs are given on this Mac.** A standing permission counts only on the Mac where it
    was given, so one given on your own Mac does nothing here. The first time each job runs, approve it here with
    **Allow for 7 days ▾** (or 30 days): over Screen Sharing, with this Mac's login password ("Use Password…") where
-   Touch ID cannot be used. Then it runs at night without a window.
+   Touch ID cannot be used. Then it runs at night without a window. Approve the window the job itself opens, started
+   the way it runs at night: a standing permission is bound to what the command starts with (its `PATH`, proxy and
+   the like), so one given to the same command typed in a terminal with another `PATH` does not cover the scheduled
+   run, which then asks once.
 7. A job that no standing permission covers opens the approval window on this Mac and waits two minutes, then fails
    with `timeout`. Approving from your own Mac without going to this Mac's screen is not built yet: run such a job
    again while you are connected, and give it a standing permission.

@@ -68,7 +68,7 @@ public final class StandingPermissions: AgentGrantStore {
     public func program(for query: AgentGrantQuery) -> AgentProgramVerdict {
         AgentProgramRule.bind(
             program: query.program, argv: query.argv, cwd: query.caller.cwd, project: query.caller.project,
-            environment: query.caller.codeLoadingVariables, added: query.added
+            environment: query.caller.environment, added: query.added
         )
     }
 
@@ -105,6 +105,11 @@ public final class StandingPermissions: AgentGrantStore {
             offered[query.id] = binding
             return query.caller.holdsLongGrants ? .offered : .sessionOnly
         }
+    }
+
+    /// What the binding the window offers covers and what it leaves out. After `lastingChoice(for:)`.
+    public func lastingScope(for query: AgentGrantQuery) -> String? {
+        offered[query.id]?.scope?.text
     }
 
     @discardableResult

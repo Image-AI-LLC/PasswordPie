@@ -14,6 +14,11 @@ private struct TableFacts: ProcessFacts {
     var environments: [Int32: [String]?] = [:]
     /// Where a link leads; a path left out is itself, nil is not there.
     var links: [String: String?] = [:]
+    /// What a standing permission is bound to: a process's environment with its values hashed; a pid left out could
+    /// not be read.
+    var values: [Int32: AgentEnvironment] = [:]
+
+    func environment(_ pid: Int32) -> AgentEnvironment? { values[pid] }
 
     func info(_ pid: Int32) -> ProcessRecord? { records[pid] }
     func workingDirectory(_ pid: Int32) -> String? { cwd }
@@ -30,6 +35,24 @@ private struct TableFacts: ProcessFacts {
 final class CallerIdentityTests: XCTestCase {
     private func record(_ pid: Int32, parent: Int32, start: UInt64, _ path: String) -> ProcessRecord {
         ProcessRecord(pid: pid, parent: parent, startTime: start, path: path)
+    }
+
+    /// The environment a standing permission is bound to is the tool's own, as the kernel has it: not a parent's, and
+    /// nothing when it could not be read.
+    func testTheCallerCarriesTheToolsOwnEnvironment() throws {
+        let tools = AgentEnvironment(["HOME": "/Users/me", "PATH": "/usr/bin", "HTTPS_PROXY": "http://proxy"])
+        var facts = TableFacts(
+            records: [
+                1: record(1, parent: 0, start: 1, "/sbin/launchd"),
+                30: record(30, parent: 1, start: 30, "/Users/me/.local/share/claude/versions/2.1/claude"),
+                50: record(50, parent: 30, start: 50, "/Applications/PasswordPie.app/Contents/Helpers/passwordpie"),
+            ],
+            values: [30: AgentEnvironment(["HOME": "/Users/me", "PATH": "/agent"]), 50: tools]
+        )
+        XCTAssertEqual(try XCTUnwrap(CallerInspector.identify(pid: 50, facts: facts)).environment, tools)
+        facts.values[50] = nil
+        let unread = try XCTUnwrap(CallerInspector.identify(pid: 50, facts: facts))
+        XCTAssertNil(unread.environment)
     }
 
     func testTheNearestKnownAgentIsTheAgentAndItsProcessTheSession() throws {

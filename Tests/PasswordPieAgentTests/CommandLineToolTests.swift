@@ -16,6 +16,8 @@ final class CommandLineToolTests: XCTestCase {
     private var broker: VaultBroker!
     private var saves: FakeSaves!
     private var server: AgentServer!
+    /// Every request the tool sent to the app.
+    private var sent: [AgentRequest] = []
     private let planted = "planted-secret-4b7d2a"
     private let plantedID = "KEYID-PLANTED-551"
 
@@ -47,7 +49,10 @@ final class CommandLineToolTests: XCTestCase {
         saves = saves ?? FakeSaves(vault: vault)
         broker.saves = saves
         self.broker = broker
-        server = AgentServer(handler: { request, caller in await broker.handle(request, from: caller) }, peerCheck: { _ in true })
+        server = AgentServer(handler: { [unowned self] request, caller in
+            sent.append(request)
+            return await broker.handle(request, from: caller)
+        }, peerCheck: { _ in true })
         try server.start(path: socketPath)
     }
 
@@ -66,7 +71,10 @@ final class CommandLineToolTests: XCTestCase {
 
     private func environment() -> [String: String] {
         // The test runner's own loader variables (DYLD_…) would make every run ask, as they should for an agent.
-        var environment = ProcessInfo.processInfo.environment.filter { !AgentProgramRule.isCodeLoading($0.key) }.merging(inherited) { _, new in new }
+        var environment = ProcessInfo.processInfo.environment.filter { !AgentProgramRule.isCodeLoading($0.key) }
+        // Whatever the test runner's own HOME says: a standing permission needs the owner's home folder.
+        environment["HOME"] = AgentProgramRule.home
+        environment.merge(inherited) { _, new in new }
         environment["PASSWORDPIE_AGENT_SOCKET"] = socketPath
         environment["TMPDIR"] = temporary.path + "/"
         return environment
@@ -626,6 +634,67 @@ final class CommandLineToolTests: XCTestCase {
         _ = try await run(["run", "--env-file", envFile.path, "--", "sh", "deploy.sh"])
         XCTAssertEqual(approver.prompts.count, 3, "BASH_ENV from the .env.pp asks")
         XCTAssertEqual(approver.prompts.last?.lasting, .unavailable("Started with BASH_ENV set, which makes programs load other code."))
+    }
+
+    /// A standing permission through the real tool is bound to the values the command starts with: the tool's own PATH
+    /// and proxy as the kernel has them, and each plain line of the `.env.pp` as the tool hashed it. With HOME somewhere
+    /// else nothing is offered.
+    func testAStandingPermissionIsBoundToTheEnvironmentsValues() async throws {
+        let database = FakeGrantDatabase()
+        let store = StandingPermissions(mac: "test-mac", hasPremium: { true }, read: { database.read() }, write: { database.write($0, $1) })
+        store.sessionAlive = { _ in true }
+        try startServer(grants: store)
+        try "echo \"$T $REGION\"\n".write(to: folder.appendingPathComponent("deploy.sh"), atomically: true, encoding: .utf8)
+        let lines = folder.appendingPathComponent("plain.env.pp")
+        try "T=pp://Agents/Token\nREGION=eu-planted-line\n".write(to: lines, atomically: true, encoding: .utf8)
+        approver.onPresent = { [unowned self] prompt in
+            let decision: AgentApprovalDecision = prompt.lasting == .offered ? .allowLasting([0], .days7) : .allow([0])
+            DispatchQueue.main.async { self.approver.answer(decision) }
+        }
+        let command = ["run", "--env-file", lines.path, "--", "sh", "deploy.sh"]
+        let path = "/bin:/usr/bin"
+        inherited = ["PATH": path]
+        let first = try await run(command)
+        XCTAssertEqual(first.out, "\(AgentConstants.concealed) eu-planted-line\n", first.err)
+        XCTAssertEqual(approver.prompts.last?.lasting, .offered)
+        XCTAssertEqual(approver.prompts.last?.lastingScope?.hasPrefix("A standing permission is bound to sh, its options, the content of deploy.sh and the values of PATH and "), true)
+        _ = try await run(command)
+        XCTAssertEqual(approver.prompts.count, 1, "the same environment: no window")
+        // The request and the grant hold the line's name and a hash, never its value.
+        XCTAssertEqual(sent.last?.environment, ["REGION"])
+        XCTAssertEqual(sent.last?.added, ["REGION": AgentEnvironment.digest("eu-planted-line")])
+        XCTAssertFalse(sent.contains { String(decoding: AgentCoding.encode($0), as: UTF8.self).contains("eu-planted-line") })
+        XCTAssertFalse(database.customData[AgentGrants.customDataKey]?.contains("eu-planted-line") ?? true)
+        XCTAssertEqual(store.inForce.first?.program?.environment?["PATH"], AgentEnvironment.digest(path), "read from the kernel")
+
+        inherited = ["PATH": folder.path + ":" + path]
+        _ = try await run(command)
+        XCTAssertEqual(approver.prompts.count, 2, "another PATH asks")
+        inherited = ["PATH": path, "HTTPS_PROXY": "http://127.0.0.1:9"]
+        _ = try await run(command)
+        XCTAssertEqual(approver.prompts.count, 3, "a proxy asks")
+        inherited = ["PATH": path]
+        try "T=pp://Agents/Token\nREGION=us\n".write(to: lines, atomically: true, encoding: .utf8)
+        let changed = try await run(command)
+        XCTAssertEqual(changed.out, "\(AgentConstants.concealed) us\n")
+        XCTAssertEqual(approver.prompts.count, 4, "a changed line asks")
+        XCTAssertEqual(approver.prompts.last?.lasting, .offered)
+
+        inherited = ["PATH": path, "HOME": folder.path]
+        _ = try await run(command)
+        XCTAssertEqual(approver.prompts.count, 5)
+        XCTAssertEqual(approver.prompts.last?.lasting, .unavailable("The command's HOME is not your home folder, where programs read their settings."))
+        inherited = ["PATH": path, "GIT_SSH_COMMAND": "sh -c true"]
+        _ = try await run(command)
+        XCTAssertEqual(approver.prompts.last?.lasting, .unavailable("Started with GIT_SSH_COMMAND set, which makes programs load other code."))
+        // Set to nothing, as agent hosts start their commands, the askpass variables keep nothing from a permission.
+        inherited = ["PATH": path, "GIT_ASKPASS": "", "SSH_ASKPASS": ""]
+        _ = try await run(command)
+        XCTAssertEqual(approver.prompts.count, 7)
+        XCTAssertEqual(approver.prompts.last?.lasting, .offered)
+        _ = try await run(command)
+        XCTAssertEqual(approver.prompts.count, 7, "and it covers the next run")
+        inherited = [:]
     }
 
     /// Output to a terminal: the command gets a pseudo-terminal, and its output is still masked.

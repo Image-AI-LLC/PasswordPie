@@ -113,6 +113,7 @@ A grant covers a request only when every binding matches:
 | Agent | `AgentProcess.identity`: signing team and identifier, or the executable path when unsigned; for an agent on an interpreter, that of the interpreter and the path of its script with every link followed (`path:/opt/homebrew/bin/node script:/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js`), not the script's content, so the agent's own update keeps its grants; "none" with no agent in the chain | Another agent program asks again, and so does another script on the same interpreter |
 | Project | The project root the app worked out | The same agent in another project asks again |
 | Program | `AgentProgramBinding` (below) | A grant for the release script is not a grant for `curl` |
+| Environment | In the same binding: SHA-256 of `PATH`, of the variables listed below when they are set, and of each plain line of the command's `.env.pp` files | The same command started with another `PATH`, proxy or line finds other programs and servers |
 | Time | `ends`; for a session grant also the agent session (`sessionKey`: pid and start time) | Nothing is forever |
 | Mac | `AgentMacIdentity`: SHA-256 of PasswordPie's label and the hardware UUID, 16 bytes in hex | The same file opened on another Mac does not use it |
 | Kind | `use`, or `login` | A run grant is not a website login grant, nor the other way round |
@@ -137,7 +138,7 @@ and name each.
 - A script is bound by its SHA-256. Every other program file outside the protected system folders (`/bin`, `/usr/bin`,
   `/usr/libexec`, `/System`…) is bound by its identity on disk: device, inode, size and change time. Editing or
   replacing either asks once.
-- A launcher is read for what it runs: a shell (`sh`, `bash`, `zsh`, `fish`…) and its script; an interpreter (`python3`,
+- A launcher is read for what it runs: a shell (`sh`, `bash`, `zsh`, `fish`…), its options and its script; an interpreter (`python3`,
   `node`, `tsx`, `ruby`, `perl`, `php`, `lua`, `osascript`…) and its script, or `python3 -m module` when the module is a
   file in the working folder; `env` and the path it starts (with the variables it sets); `xcrun` and its tool, with the
   SDK by name (`notarytool`, `stapler` and `altool` take another file each time, so their arguments are not bound);
@@ -146,21 +147,57 @@ and name each.
   absent) and the arguments; `npx`, `bunx` or `uvx` and the
   package; `uv run` and the script or path it runs; `make` with every makefile named (one that `include`s another asks) and its targets. A link named
   `deploy` to `/bin/sh` is read as `sh`.
+- **A shell's options are read and bound.** By letter only `-e`, `-u`, `-x`, `-f` and `-v` (for fish `-N` and `-P`),
+  with `+` as well; after `-o` or `+o` the next word is read, and only `errexit`, `nounset`, `pipefail`, `xtrace`,
+  `noglob`, `noclobber` and `verbose` are granted, spelled so. The options are part of the binding as a set: `sh -e a.sh`
+  is not `sh a.sh`, and `-e -u` is `-ue`. Any other letter or name asks every time: by name a shell can be made a login
+  or interactive one or read its code from standard input (`zsh -o login`, `-o shinstdin`), and a letter this list does
+  not hold may take the next word for itself, so that the script would be another word than the one bound.
 - Never a grant for: inline code (`sh -c`, `bash -ec`, `sh -s`, a shell reading standard input, `python3 -c`,
   `node -e`, `tsx -e`, `perl -e`, `osascript -e`, `npx -c`); a login or interactive shell (`-l`, `--login`, `-i`), whose
   profile files are not bound; a launcher the rule does not read (`xargs`, `sudo`, `swift run`, `go run`, `awk`,
-  `brew`, `docker`…); an option it does not know (`node -r x.js`, `bash --rcfile`); a bare name that `env` or `uv run`
+  `brew`, `docker`…); an option it does not know (`node -r x.js`, `bash --rcfile`, `bash -O extglob`); a bare name that `env` or `uv run`
   would find later on a `PATH` the app does not see; `python3 -m` a module from the interpreter's packages; `xcrun
-  --toolchain`, or `--sdk` with a path; `env` setting `PATH` or a variable below; `make` with a variable on its command
+  --toolchain`, or `--sdk` with a path; `env` setting `PATH`, a variable below, or `HOME` to another folder; `make` with a variable on its command
   line.
-- The variables: the app reads the names (never the values) of the variables in the tool's environment from the kernel
-  (`KERN_PROCARGS2`, to the end of the block: an empty entry hides nothing), and the tool sends the names it adds from
-  an `.env.pp` (`environment` in the request). A command started with one that makes programs load other code
-  (`BASH_ENV`, `ENV`, `NODE_OPTIONS`, `PYTHONPATH`, `PERL5OPT`, `RUBYOPT`, `DYLD_*`, `LD_*`, `BASH_FUNC_*`,
-  `npm_config_*`, `YARN_*`, `LUA_INIT*`, `PHPRC`, `PHP_INI_SCAN_DIR`, `DEVELOPER_DIR`, `TOOLCHAINS`, `SDKROOT`, `MAKEFLAGS`,
-  `MFLAGS` and the like), or whose `.env.pp` sets
-  `PATH`, gets no grant: the command inherits them. An environment that could not be read, or a request that does not
-  say what it adds, counts the same.
+- **The variables.** The app reads the tool's environment from the kernel (`KERN_PROCARGS2`, to the end of the block:
+  an empty entry hides nothing): every name, and for the variables below a SHA-256 of the value, taken from the bytes
+  as they are. No value is kept, and the buffer is wiped. The tool sends the names it adds from an `.env.pp`
+  (`environment` in the request) with a SHA-256 of each value (`environmentDigests`). Nothing in the request is taken
+  for what the command inherits.
+  - *Never a grant* for a command started with a variable that makes programs load other code: `BASH_ENV`, `ENV`,
+    `NODE_OPTIONS`, `PYTHONPATH`, `PERL5OPT`, `RUBYOPT`, `DYLD_*`, `LD_*`, `BASH_FUNC_*`, `npm_config_*`, `YARN_*`,
+    `LUA_INIT*`, `PHPRC`, `PHP_INI_SCAN_DIR`, `DEVELOPER_DIR`, `TOOLCHAINS`, `SDKROOT`, `MAKEFLAGS`, `MFLAGS` and the like;
+    zsh's `PROMPT4`; and the ones that name a program git or ssh runs or settings git reads before the repository's
+    own: `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_CONFIG_GLOBAL`,
+    `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_PARAMETERS`, `GIT_EXEC_PATH`, `GIT_ASKPASS`, `SSH_ASKPASS`. Inherited, set by the
+    `.env.pp`, or set by `env`: the same. One exception: an inherited `GIT_ASKPASS` or `SSH_ASKPASS` set to nothing
+    names no program (Claude Code starts its commands that way); it is then bound as the empty value. The same holds
+    for such a line in the `.env.pp`; `env GIT_ASKPASS= …` asks.
+  - *Bound by value* when set, so another value, or the variable appearing or going, asks again: `PATH` (always);
+    `SHELL`, `XDG_CONFIG_HOME`, `TMPDIR`, `VIRTUAL_ENV`; the proxy variables `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
+    `NO_PROXY` in both cases; the certificate variables `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`,
+    `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_TLS_REJECT_UNAUTHORIZED`; every other `GIT_*` variable; and a name
+    ending in `_BASE_URL` or containing `_ENDPOINT`, in either case. Explicit names and these two narrow patterns, not
+    a wide net: an agent's shell holds a hundred variables that change by the session. Every plain line of every
+    `.env.pp` is bound too, whatever its name.
+  - **`HOME` must be the owner's home folder** as the system's user database has it (`getpwuid`), spelled the same:
+    shells, git and npm read their settings from it. Somewhere else, not set, or set by the `.env.pp`: no grant, and
+    the window says why.
+  - No grant either when a bound variable is in the block twice (which one a program takes is its own choice), when
+    the `.env.pp` sets `PATH`, when the environment could not be read, or when the request does not say what it adds
+    or names a variable without its hash (an older tool).
+  - The key is written with the length of each part, so no argument, name or path can be read as another part of it.
+  - A grant made before values were bound holds none: it stays listed until its time and covers nothing, so the next
+    use asks once.
+  - Not bound: the set of names as a whole. Freezing it at grant time would miss a changed value of a variable that
+    was there, and would end a grant made in a terminal when a scheduled job runs the task.
+- **What the window says is bound.** Under the lasting choice, one line (`AgentProgramBinding.scope`): "A standing
+  permission is bound to npm, the content of package.json, npm's settings files, the arguments and the value of PATH.
+  Not bound: the scripts package.json runs, and their files." The entry file is bound; what it goes on to run or
+  import is not. The line is the app's sentence: a file or tool is named in it only when the name is one plain word
+  (letters, digits and `._/~+@-`); any other name is said as "that file" or left out, so a name cannot add to what the
+  line says. A program in the system's folders is said to be bound by its path, any other by its file.
 - **Longer than the session only for an agent the app can tell from other programs** (`AgentCaller.holdsLongGrants`):
   a known agent host (told by its signature, or by its file name when it has none: the window then says "not signed"
   and the grant is bound to that path), or a program with a valid signature of its own (Developer ID, App Store or
@@ -216,8 +253,9 @@ can start it, so the app looks further, itself, for every request (not once per 
 
 1. **The working folder** of the tool's process, read by the app (`proc_pidinfo`, `PROC_PIDVNODEPATHINFO`). The project
    is the nearest folder at or above it holding `.git` (a folder, or a worktree's file), else that folder.
-2. **The tool's environment**: the names of its variables (`KERN_PROCARGS2`), never their values, for the program rule
-   of standing permissions.
+2. **The tool's environment** (`KERN_PROCARGS2`): the names of its variables, and a SHA-256 of the value of each one a
+   standing permission is bound to (`PATH`, `HOME`, the proxy variables…: "The variables"), for the program rule. No
+   value is kept.
 3. **The parent chain**, from the tool's parent up to launchd (`sysctl` `KERN_PROC_PID`, which also reads processes of
    other users such as the root `login` between a terminal and its shell). For each: pid, start time, executable path,
    and code signature (team, identifier, the certificate's organisation) when it is valid and anchored to Apple
@@ -305,7 +343,7 @@ who the agent is or which project it is in. Nothing in a message is a credential
 | Type | Request | Answer |
 |---|---|---|
 | `hello` | `version`, `client`, `cliVersion` | `version`, `locked`, `access` |
-| `use` | `secrets` (`name`, `ref`, `as`: `env`, `file`, `stdin`), `program`, `argv`, `reason`, `masking`, `wait`, `environment` (the names the tool sets besides the secrets; without it no standing permission is used) | `secrets` (`value` for UTF-8 text, `base64` otherwise, or `declined: true`), `by` (`once`, or a standing permission) |
+| `use` | `secrets` (`name`, `ref`, `as`: `env`, `file`, `stdin`), `program`, `argv`, `reason`, `masking`, `wait`, `environment` (the names the tool sets besides the secrets; without it no standing permission is used), `environmentDigests` (`{NAME: SHA-256 of its value in hex}` for each of them; a name without one gets no standing permission) | `secrets` (`value` for UTF-8 text, `base64` otherwise, or `declined: true`), `by` (`once`, or a standing permission) |
 | `read` | one secret with `as: "shown"`, `reason`, `wait` | `secrets` with the one value |
 | `list` | `query`, `wait` | `items`: `ref`, `idRef`, `title`, `folder`, `fields`, `attachments`, `covered`. Never a value |
 | `status` | none | `status`: `locked`, `access`, `agent`, `project`, `grants`, `proposals` (this agent's saves on this Mac: `id`, `ref`, `state`, `created`) |
@@ -362,7 +400,14 @@ The rule (`RunInputs`, one for the tool and the MCP server):
 - Only what is left is asked for: a reference a later file replaced is not resolved, shown to the owner or logged.
 
 The second file is as trusted as the first: both are the project's files, and what they set is in the request the owner
-approves (the secrets as rows, the plain lines by name in `environment`).
+approves (the secrets as rows, the plain lines by name in `environment`, each with a hash of its value in
+`environmentDigests`). A standing permission is bound to those hashes: a changed, added or removed plain line asks again.
+
+`passwordpie_run` reads an `envFile` only inside the project: the path is resolved with every link followed
+(`realpath`) and must lie in the project of `cwd` (the nearest folder at or above it holding `.git`, else `cwd`), so a
+subfolder may name `../.env.pp`. A path outside it, by `..`, an absolute path or a link, is refused with `usage` before
+anything is asked or run. The agent names these paths, and what a file sets reaches the command. `passwordpie run
+--env-file` in a shell takes any path, as before: the agent's shell could read the file anyway.
 
 ### Writing a project's .env.pp
 
@@ -605,7 +650,7 @@ process is one agent session, and the agent is its parent in the process tree.
 |---|---|---|
 | `passwordpie_status` | none | `running`, `locked`, `agentAccess`, `agent`, `project`, `grants`. Never starts the app |
 | `passwordpie_list` | `query?`, `cwd` | `items`: `ref`, `idRef`, `title`, `folder`, `fields`, `attachments`, `covered`. Shared items only, never a value |
-| `passwordpie_run` | `command` (an argument array), `cwd`, `env?` `{NAME: ref}`, `files?` `{NAME: ref}`, `stdin?` ref, `envFile?` (relative to `cwd`), `envFiles?` (more of them, read after it: ".env.pp", "More than one file"), `reason?`, `timeoutSeconds?` (default 600, at most 3600) | `exitCode`, `stdout`, `stderr`, `concealed` (how many values were replaced), `truncated`, and when there are any `timedOut`, `warnings` |
+| `passwordpie_run` | `command` (an argument array), `cwd`, `env?` `{NAME: ref}`, `files?` `{NAME: ref}`, `stdin?` ref, `envFile?` (relative to `cwd`, inside the project: ".env.pp"), `envFiles?` (more of them, read after it: ".env.pp", "More than one file"), `reason?`, `timeoutSeconds?` (default 600, at most 3600) | `exitCode`, `stdout`, `stderr`, `concealed` (how many values were replaced), `truncated`, and when there are any `timedOut`, `warnings` |
 | `passwordpie_read` | `ref`, `reason?` | `value` (UTF-8 text) or `base64`. Asks every time, "Show to Agent" |
 | `passwordpie_save` | `ref`, `command` (an argument array), `cwd`, `reason?`, `timeoutSeconds?` (default 120, at most 3600) | `outcome` (`saved`, `pending`), `proposal`, `ref` and `change` when saved, `exitCode`, `stderr` (masked). Never the value: the command's standard output is the value and is not returned ("`passwordpie_save`") |
 | `passwordpie_login` | `ref?`, `url?` (one of the two), `submit?`, `browser?` (`chrome`, `safari`), `reason?` | The `login` answer ("Website login"): `outcome`, `item` (title, username, websites; only once the owner allowed it), `site`, `browser`, `code`, `detail`, and `message`, the tool's line. An outcome other than `filled` or `submitted` comes with `isError`. Never a value |
@@ -878,7 +923,7 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | Leaks into logs | No value in any log or the activity file; tests plant values and grep | The command's own logs |
 | Leaks into the transcript | Output masking of exact values; files removed at exit | Transformed values; a command that writes the value to a project file |
 | Clicking the prompt | Touch ID (or the login password) on every Allow, lasting or not | none known |
-| Prompt injection uses a granted secret | Grants are bound to the program and, unless it is a content-bound script, its arguments: `curl` is not the granted script; inline code always asks; scripts by content, other programs by their identity on disk; code-loading variables in the tool's environment or its `.env.pp` ask | A granted script that can itself be steered (one that takes a URL argument, or calls a program by name found through `PATH`); files a granted command loads that are not bound (files named in its arguments, the files `package.json`'s scripts run, workspace packages, `node_modules`, the owner's own startup files such as `~/.zshenv`, which same-user code can edit); an older copy of the database file put back by same-user code brings back the grants it held |
+| Prompt injection uses a granted secret | Grants are bound to the program and, unless it is a content-bound script, its arguments: `curl` is not the granted script; inline code always asks; scripts by content, other programs by their identity on disk; a shell's options are read and bound; code-loading variables in the tool's environment or its `.env.pp` ask; the values of `PATH`, the proxy, certificate and git variables, `*_BASE_URL`, `*_ENDPOINT*` and every plain line of the `.env.pp` are bound; `HOME` must be the owner's home folder; `passwordpie_run` reads env files inside the project only | A granted script that can itself be steered (one that takes a URL argument); the entry file is bound and the files it runs are not (files named in its arguments, the files `package.json`'s scripts run, workspace packages, `node_modules`, the programs a script calls by name from the folders of the bound `PATH`, the owner's own startup files such as `~/.zshenv`, which same-user code can edit); variables outside the lists; a bound variable's value is bound and not the file it names (the program in `GIT_EDITOR`, the bundle in `SSL_CERT_FILE`); `SSH_AUTH_SOCK`, which changes at every login and cannot be bound, so a command that uses ssh talks to whichever agent that socket is; a grant made in one environment does not cover a task started with another `PATH`, so the first use from a scheduled job (`launchd`) asks; a host that starts its commands with `GIT_ASKPASS` or `SSH_ASKPASS` naming a program (an editor's terminal) gets no grant; an older copy of the database file put back by same-user code brings back the grants it held |
 | The agent widens its own grant | No message creates or widens a grant; they live in the database, not the preferences; only the window's button with Touch ID makes one; raw reads and `--no-masking` never get one | An owner who picks long grants by habit |
 | A script changes between the check and the run | The app hashes the script when the request comes | The file can be swapped before it runs (a time-of-check to time-of-use race); the same-user attacker who wins it can also read the temporary file |
 | A login for one site lands on another | The fill is bound to one of the item's websites before the prompt; the extension takes it only on that site (same registrable domain, no downgrade) and only in the connection it is for; a report of another site drops it | The owner approves a login for an item whose website was set wrong |
@@ -1031,6 +1076,13 @@ recording the session only, a longer grant in the file for such a caller never u
 interpreter not used by another script, another Mac's session grants kept when agent access is turned off here); `AgentAccessTests` covers the window's
 Premium gate, grants in a real database file, a forged preference and another Mac's grant (PRD check 9), and unsharing;
 `CommandLineToolTests.testAStandingPermissionAndCodeLoadingVariables` runs a grant through the real tool.
+The environment: `AgentProgramRuleTests` covers `PATH` and each named variable bound by value, an `.env.pp`'s lines by
+hash, `HOME`, the git, ssh and prompt variables, a variable set twice, the kernel block's values hashed and not kept,
+a shell's options (the names after `-o`, the letters, their place in the key), the key's parts not standing in for one
+another, and the window's line; `StandingPermissionsTests` the same through the broker (another `PATH`, proxy or line
+asks again, a grant from before covers nothing);
+`CommandLineToolTests.testAStandingPermissionIsBoundToTheEnvironmentsValues` runs it through the real tool with the
+kernel's own answer, and `MCPServerTests.testEnvFilesAreReadInsideTheProjectOnly` the env files of `passwordpie_run`.
 
 Website login: `AgentLoginTests` (the broker: which item and website, what is refused before a prompt, the code line, no
 password in any answer or log line), `CommandLineToolTests/testLogin…` (the real tool's output and exit codes),

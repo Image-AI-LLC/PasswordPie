@@ -2192,7 +2192,7 @@ not edit other apps' settings. The agent then has six tools:
 
 | Tool | What it does |
 |---|---|
-| `passwordpie_run` | Runs a command (an argument array, in a folder the agent names) with secrets, exactly like `passwordpie run`: same window, same Touch ID, output masked. The agent gets the exit code and the output, each stream cut to 64 KiB (its start and its end) |
+| `passwordpie_run` | Runs a command (an argument array, in a folder the agent names) with secrets, exactly like `passwordpie run`: same window, same Touch ID, output masked. The agent gets the exit code and the output, each stream cut to 64 KiB (its start and its end). An `.env.pp` it names must be inside the project (`../.env.pp` from a subfolder is fine); a file anywhere else is refused, and nothing runs |
 | `passwordpie_list` | What you shared, never a value |
 | `passwordpie_read` | The value itself, after **Show to Agent**, every time |
 | `passwordpie_status` | Running, locked, access on, who PasswordPie sees asking |
@@ -2326,6 +2326,7 @@ A standing permission covers a later request only when all of these are the same
 | Agent | Claude Code, signed by Anthropic PBC; or Codex on node with its script | Codex, another script on the same node, or an unsigned program |
 | Project | ~/projects/PasswordPie/swift | The same agent in another project |
 | Program | `Scripts/release-direct.sh`, as it is now | `Scripts/other.sh`, `curl`, or the same script after an edit |
+| What it starts with | the same `PATH`, proxy and `.env.pp` lines | another `PATH`, a proxy that was not set, a changed line of the `.env.pp` |
 | Time | until 26 Nov, 16:02 | after that |
 | Mac | this Mac | the same database opened on another Mac |
 
@@ -2334,15 +2335,30 @@ The program, in detail:
 - It is the program the command starts. For a launcher it is the launcher and what it runs: `sh Scripts/a.sh`,
   `python3 tools/upload.py`, `xcrun notarytool`, `npm run deploy` (with that `package.json`), `make release` (with that
   `Makefile`).
-- A script, and any program inside the project, is bound by its content. When it changes, the next use asks once. Other
-  programs are bound by their file: an upgrade asks once.
+- The file the command starts is bound, and the files it goes on to run are not. A script, and any program inside the
+  project, is bound by its content: when it changes, the next use asks once. Other programs are bound by their file:
+  an upgrade asks once. What a bound script calls, imports or reads is not looked at: for `npm run deploy` that is
+  `package.json`, not the scripts it runs.
+- The window says so in one line under the button, for the command in front of you: "A standing permission is bound
+  to npm, the content of package.json, npm's settings files, the arguments and the value of PATH. Not bound: the
+  scripts package.json runs, and their files." A file with an unusual name (a space, a bracket) is called "that
+  file" there; its name is in the Command row above.
+- What the command starts with is bound too: the value of `PATH`, of the proxy and certificate variables
+  (`HTTPS_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, …), of git's variables, of a name ending in `_BASE_URL` or
+  containing `_ENDPOINT`, of `SHELL`, `TMPDIR`, `XDG_CONFIG_HOME` and `VIRTUAL_ENV`, and of every plain line of the
+  `.env.pp`. PasswordPie keeps a fingerprint of each value, not the value. So a permission you gave in one terminal
+  does not cover the same command started with another `PATH`: the first run from a scheduled job asks once.
+- A shell's options are part of it: `sh -e a.sh` is not `sh a.sh`. Only the everyday ones can be granted (`-e`, `-u`,
+  `-x`, `-f`, `-v`, and `-o` with `errexit`, `nounset`, `pipefail`, `xtrace`, `noglob`, `noclobber` or `verbose`).
 - A script's arguments may change. Anything else is granted for that exact command: `curl -d @- https://a` is not
   `curl -d @- https://b`.
 - Inline code (`sh -c '…'`, `python3 -c`, `node -e`) never gets a standing permission, nor does a login shell, a
   launcher PasswordPie does not know how to read (`xargs`, `sudo`, `swift run`, …), nor a command started with a
-  variable that makes programs load other code (`DYLD_INSERT_LIBRARIES`, `BASH_ENV`, `NODE_OPTIONS`, `PYTHONPATH`, …),
-  whether the agent's shell set it or the project's `.env.pp`. For these the button is grey and a
-  line under it says why; Allow Once still works.
+  variable that makes programs load other code or run another program (`DYLD_INSERT_LIBRARIES`, `BASH_ENV`,
+  `NODE_OPTIONS`, `PYTHONPATH`, `GIT_SSH_COMMAND`, `GIT_CONFIG_GLOBAL`, a `GIT_ASKPASS` or `SSH_ASKPASS` that names a
+  program, …), whether the agent's shell set it or the project's `.env.pp`; nor a shell started with any other option
+  (`zsh -o login`); nor a command whose `HOME` is not your home folder, where shells, git and npm read their settings.
+  For these the button is grey and a line under it says why; Allow Once still works.
 - A raw read and `run --no-masking` never get one: the agent would see the value.
 - Longer than the session is offered only for an agent PasswordPie can tell from other programs: an agent it knows
   (Claude Code, Codex, Cursor, Gemini CLI…), or a program signed by its developer. For everything else the menu offers

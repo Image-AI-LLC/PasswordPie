@@ -209,6 +209,13 @@ final class AgentApprovalModel: ObservableObject {
         return nil
     }
 
+    /// What a standing permission for this command is bound to and what it is not, under the lasting choice while it
+    /// can be made.
+    var lastingScope: String? {
+        guard offersLasting, lastingUnavailable == nil else { return nil }
+        return prompt.lastingScope
+    }
+
     var isPremium: Bool { lasting.hasPremium() }
 
     /// The lengths the menu offers: only "this agent session" when no agent was found, or the one found is neither a
@@ -362,6 +369,7 @@ final class AgentApprovalModel: ObservableObject {
             "lasting": offersLasting ? lastingTitle : NSNull(),
             "lastingMenu": offersLasting ? lengths.map(lengthTitle) : [],
             "lastingUnavailable": lastingUnavailable ?? NSNull(),
+            "lastingScope": lastingScope ?? NSNull(),
             "agent": agentLine,
             "via": prompt.via ?? NSNull(),
             "command": prompt.command ?? NSNull(),
@@ -567,6 +575,13 @@ struct AgentApprovalView: View {
                 Text("No standing permission for this one: \(why)")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if let scope = model.lastingScope {
+                Text(scope)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("agents.lastingScope")
             }
         }
         .padding(20)
