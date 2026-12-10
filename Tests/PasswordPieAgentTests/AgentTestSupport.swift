@@ -243,8 +243,12 @@ final class FakeSaves: AgentSaveStore {
     var locked = false
     /// Every `propose` fails, as a database that cannot be written.
     var failWrites = false
+    /// Every `saveNow` fails, as an item that went away while the window was open.
+    var failSaveNow = false
     let vault: FakeVault
     var clock: () -> Date = Date.init
+    /// Every call that writes, in order: "propose", "save", "saveNow", "reject", "rejectAll".
+    private(set) var writes: [String] = []
 
     init(vault: FakeVault) {
         self.vault = vault
@@ -259,14 +263,31 @@ final class FakeSaves: AgentSaveStore {
     var beforeKeeping: (() async -> Void)?
 
     func propose(_ proposal: AgentProposal) async -> AgentProposeResult {
+        writes.append("propose")
         await beforeKeeping?()
         guard !failWrites else { return .notWritten }
-        guard AgentProposals(kept).pending(now: clock()).count < AgentProposals.maxPending else { return .full }
+        if let refusal = AgentProposals(kept).refusal(keeping: proposal, now: clock()) { return refusal }
         kept.append(proposal)
         return .kept
     }
 
     func save(_ id: String) async -> AgentSaveResult {
+        writes.append("save")
+        return write(id)
+    }
+
+    func saveNow(_ proposal: AgentProposal) async -> AgentSaveResult {
+        writes.append("saveNow")
+        guard !failSaveNow else { return .failed("The item is no longer in the agents database, or no longer shared with agents.") }
+        kept.append(proposal)
+        let result = write(proposal.id)
+        if let index = kept.firstIndex(where: { $0.id == proposal.id }) {
+            if case .saved = result { kept[index].savedInWindow = true } else { kept.remove(at: index) }
+        }
+        return result
+    }
+
+    private func write(_ id: String) -> AgentSaveResult {
         guard let index = kept.firstIndex(where: { $0.id == id && $0.state == .pending }), let bytes = kept[index].bytes else {
             return .failed("It is no longer waiting.")
         }
@@ -299,9 +320,21 @@ final class FakeSaves: AgentSaveStore {
     }
 
     func reject(_ id: String) async -> Bool {
+        writes.append("reject")
         guard let index = kept.firstIndex(where: { $0.id == id && $0.state == .pending }) else { return false }
         kept[index] = kept[index].answered(.rejected, at: clock())
         return true
+    }
+
+    func rejectAll() async -> [AgentProposal]? {
+        let waiting = AgentProposals(kept).pending(now: clock())
+        guard !waiting.isEmpty else { return [] }
+        writes.append("rejectAll")
+        guard !failWrites else { return nil }
+        for proposal in waiting {
+            if let index = kept.firstIndex(where: { $0.id == proposal.id }) { kept[index] = proposal.answered(.rejected, at: clock()) }
+        }
+        return waiting
     }
 }
 
@@ -313,6 +346,36 @@ extension AgentRequest {
         request.wait = wait
         request.reason = reason
         request.client = client
+        return request
+    }
+}
+
+extension AgentRequest {
+    /// `passwordpie_save`'s first request: the command, no value.
+    static func saveCommand(
+        _ ref: String, argv: [String] = ["openssl", "rand", "-hex", "32"], program: String = "/usr/bin/openssl", seconds: Int? = 120,
+        wait: Int? = 0, reason: String? = "Webhook signing key"
+    ) -> AgentRequest {
+        var request = AgentRequest(type: .save, id: 12)
+        request.secrets = [AgentSecretRequest(name: nil, ref: ref, delivery: .save)]
+        request.argv = argv
+        request.program = program
+        request.commandSeconds = seconds
+        request.wait = wait
+        request.reason = reason
+        request.client = "mcp"
+        return request
+    }
+
+    /// `passwordpie_save`'s second request: the ticket, and the value or why there is none.
+    static func saveOutput(_ ref: String, ticket: String?, value: String? = nil, failed: AgentSaveCommandFailure? = nil, wait: Int? = 0) -> AgentRequest {
+        var request = AgentRequest(type: .save, id: 13)
+        request.secrets = [AgentSecretRequest(name: nil, ref: ref, delivery: .save)]
+        request.ticket = ticket
+        if let value { request.setSaved(Data(value.utf8)) }
+        request.commandFailed = failed
+        request.wait = wait
+        request.client = "mcp"
         return request
     }
 }

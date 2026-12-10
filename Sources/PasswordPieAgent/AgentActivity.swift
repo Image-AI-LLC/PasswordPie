@@ -38,6 +38,10 @@ public enum AgentOutcome: String, Codable, Sendable {
     case rejected = "rejected"
     /// The owner saved a waiting proposal from the list in Preferences > Agents.
     case savedFromList = "saved from the list"
+    /// `passwordpie_save`: the owner approved the command, which runs next; its output is saved by the line after.
+    case commandApproved = "command approved"
+    /// `passwordpie_save`: the approved command failed or printed nothing that can be saved.
+    case commandFailed = "command failed, nothing saved"
 }
 
 /// One line of the activity log. It holds no value, ever: names of items and fields, the command, the agent and its

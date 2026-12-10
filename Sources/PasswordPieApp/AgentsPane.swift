@@ -10,6 +10,7 @@ struct AgentsPane: View {
     @ObservedObject var access: AgentAccess
     @ObservedObject var session: VaultSession
     @State private var filter = ""
+    @State private var confirmingRejectAll = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
@@ -133,7 +134,7 @@ struct AgentsPane: View {
 
     // MARK: Saves waiting
 
-    /// The saves agents proposed that nobody answered in the window. See "Agents save a new secret" in docs/UX.md.
+    /// The saves agents made that wait for the owner. See "Agents save a new secret" in docs/UX.md.
     @ViewBuilder
     private var savesSection: some View {
         if session.agentVaultLocked {
@@ -142,7 +143,7 @@ struct AgentsPane: View {
             switchedOffText
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text("An agent that makes a key can hand it to PasswordPie with passwordpie save. Each one you did not answer in its window waits here, with where it would go; you never see the value. Save asks for Touch ID.")
+                Text(Self.savesExplained)
                     .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if access.waitingSaves.isEmpty {
                     Text("None.").font(note).foregroundStyle(.secondary)
@@ -158,9 +159,26 @@ struct AgentsPane: View {
                     )
                     PaneRule()
                 }
+                if access.waitingSaves.count >= 2 {
+                    Button("Reject All") { confirmingRejectAll = true }
+                        .accessibilityIdentifier("agents.saves.rejectAll")
+                        .confirmationDialog(
+                            AgentAccess.rejectAllQuestion(access.waitingSaves.count), isPresented: $confirmingRejectAll, titleVisibility: .visible
+                        ) {
+                            Button("Reject All", role: .destructive) { Task { await access.rejectAllProposals() } }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text(AgentAccess.rejectAllWarning)
+                        }
+                }
+                if let problem = access.rejectAllProblem {
+                    Text(problem).font(note).foregroundStyle(.secondary)
+                }
             }
         }
     }
+
+    static let savesExplained = "An agent that makes a key can hand it to PasswordPie with passwordpie save, and you answer in its window. A save waits here when you chose Decide Later, when nobody answered its window, or when it was made while this Mac keeps the agents database unlocked. Each shows where it would go; you never see the value. Save asks for Touch ID."
 
     // MARK: Command-line tool
 

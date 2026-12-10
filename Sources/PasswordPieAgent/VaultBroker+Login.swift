@@ -222,7 +222,7 @@ extension VaultBroker {
             limiter.recordDenial(by: caller, now: clock())
             log(request, caller: caller, outcome: .denied, items: labels, delivery: delivery)
             return .error(.denied, id: request.id)
-        case .dismissed:
+        case .dismissed, .later:
             let locked = vault.agentVaultLocked
             log(request, caller: caller, outcome: locked ? .locked : .timedOut, items: labels, delivery: delivery)
             return .error(locked ? .locked : .timeout, id: request.id)

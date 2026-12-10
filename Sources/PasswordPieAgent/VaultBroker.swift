@@ -178,6 +178,8 @@ public enum AgentApprovalDecision: Equatable, Sendable {
     case allowLasting(Set<Int>, AgentGrantLength)
     /// The window went away without an answer: the broker withdrew it, or the vault locked.
     case dismissed
+    /// Decide Later, in a save's window: the owner leaves it waiting in Preferences > Agents. Anywhere else, as `dismissed`.
+    case later
 }
 
 /// Draws the approval window. The app's shows it over whatever is in front and asks for Touch ID on Allow.
@@ -274,6 +276,9 @@ public final class VaultBroker {
     public var mac: String = AgentMacIdentity.current
     /// Agent access is on (Preferences > Agents).
     public var isEnabled: () -> Bool
+    /// The Mac keeps the agents database unlocked with nobody at it ("Keep unlocked while this Mac is awake" in force): a
+    /// save with a value is kept waiting at once, with no window.
+    public var isUnattended: () -> Bool = { false }
     public var clock: () -> Date = Date.init
     public var approvalSeconds: TimeInterval = AgentConstants.approvalSeconds
     /// Called when a request starts waiting for an unlock: the app shows its lock screen.
@@ -286,6 +291,8 @@ public final class VaultBroker {
     }
 
     var limiter = DenialLimiter()
+    /// Approved `passwordpie_save` commands whose output has not come yet.
+    var saveTickets = SaveTickets()
     private var stateWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var busySessions: Set<String> = []
     private var sessionQueues: [String: [CheckedContinuation<Void, Never>]] = [:]
@@ -304,7 +311,11 @@ public final class VaultBroker {
     }
 
     /// The vault locked or unlocked: requests waiting for it look again.
-    public func vaultStateChanged() {
+    /// `voidingApprovals` when the agents database went away from agents while it stays open (its switch turned off,
+    /// another one chosen): a lock to agents, as a lock is.
+    public func vaultStateChanged(voidingApprovals: Bool = false) {
+        // What was approved before a lock is not written into an item without the owner seeing it again.
+        if voidingApprovals || vault.agentVaultLocked { saveTickets.voidAll() }
         let waiters = stateWaiters
         stateWaiters = [:]
         for waiter in waiters.values { waiter.resume() }
@@ -458,9 +469,9 @@ public final class VaultBroker {
         let allowed: Set<Int>
         switch decision {
         case .allow(let selected), .allowLasting(let selected, _): allowed = selected
-        case .deny, .dismissed: allowed = []
+        case .deny, .dismissed, .later: allowed = []
         }
-        if case .dismissed = decision {
+        if decision == .dismissed || decision == .later {
             let locked = vault.agentVaultLocked
             log(request, caller: caller, outcome: locked ? .locked : .timedOut, items: resolved.map(\.logLabel), delivery: resolved.map(\.deliveryLabel))
             return .error(locked ? .locked : .timeout, id: request.id)

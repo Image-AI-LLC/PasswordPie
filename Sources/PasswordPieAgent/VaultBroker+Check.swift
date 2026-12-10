@@ -128,7 +128,7 @@ extension VaultBroker {
             selected = ticked
         case .deny:
             selected = []
-        case .dismissed:
+        case .dismissed, .later:
             let locked = vault.agentVaultLocked
             return refuse(locked ? .locked : .timeout, locked ? .locked : .timedOut, items: labels)
         }

@@ -37,14 +37,15 @@ public enum AgentErrorCode: String, Codable, Sendable, CaseIterable {
 /// `AgentConstants.pasteWarning`. Built from the code and what the agent itself sent, so an item that is not shared and
 /// one that does not exist read the same, byte for byte.
 public enum AgentRefusal {
-    public static func line(_ code: AgentErrorCode, ref: String? = nil, refs: [String] = [], detail: String? = nil) -> String {
-        "PasswordPie: " + oneLine(sentence(code, ref: ref, refs: refs, detail: detail, mcp: false)) + " " + AgentConstants.pasteWarning
+    /// `note` follows the code's sentence ("Nothing was run.").
+    public static func line(_ code: AgentErrorCode, ref: String? = nil, refs: [String] = [], detail: String? = nil, note: String? = nil) -> String {
+        "PasswordPie: " + oneLine(sentence(code, ref: ref, refs: refs, detail: detail, mcp: false) + (note.map { " " + $0 } ?? "")) + " " + AgentConstants.pasteWarning
     }
 
     /// The text of an MCP tool error: it starts with the code's name, as the command-line tool's exit codes are named, then
     /// says what to do in the MCP tools' terms, and ends with `AgentConstants.mcpGuidance`.
-    public static func mcp(_ code: AgentErrorCode, ref: String? = nil, refs: [String] = [], detail: String? = nil) -> String {
-        "\(code.rawValue): PasswordPie: " + oneLine(sentence(code, ref: ref, refs: refs, detail: detail, mcp: true)) + " " + AgentConstants.mcpGuidance
+    public static func mcp(_ code: AgentErrorCode, ref: String? = nil, refs: [String] = [], detail: String? = nil, note: String? = nil) -> String {
+        "\(code.rawValue): PasswordPie: " + oneLine(sentence(code, ref: ref, refs: refs, detail: detail, mcp: true) + (note.map { " " + $0 } ?? "")) + " " + AgentConstants.mcpGuidance
     }
 
     /// What the agent typed can hold line breaks and other control characters: percent-encoded, so the line stays one.

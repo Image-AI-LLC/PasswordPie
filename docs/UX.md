@@ -2197,7 +2197,7 @@ not edit other apps' settings. The agent then has six tools:
 | `passwordpie_read` | The value itself, after **Show to Agent**, every time |
 | `passwordpie_status` | Running, locked, access on, who PasswordPie sees asking |
 | `passwordpie_login` | Signs in on a website in your browser, exactly like `passwordpie login` ("Agents log in on a website"): the agent gets how it went and the account's name, never the password |
-| `passwordpie_save` | Runs a command that prints a key the agent made and hands the output to PasswordPie, exactly like `passwordpie save` ("Agents save a new secret"): the agent gets saved or pending, never the value |
+| `passwordpie_save` | Runs a command that prints a key the agent made and saves the output in PasswordPie. You see the command and where its output will be saved, and it runs only after **Run and Save** and Touch ID ("Agents save a new secret"): the agent gets saved or pending, never the value |
 
 Nothing an MCP tool does shares an item, unlocks, or makes an approval last: those are only in PasswordPie, on your
 initiative. Every tool tells the agent that it never receives a password unless it uses `passwordpie_read` and you
@@ -2813,7 +2813,9 @@ lid, no sensor, a remote screen) asks for the password. If that Mac is locked, u
   is. The pane says so and does not turn it.
 - **Approving from your own Mac** without going to the other one's screen is not built: approve there over Screen
   Sharing, or give standing permissions for the jobs that run at night. A key an agent saves there is different: it
-  waits in the list of saves, which comes with the file ("Agents save a new secret").
+  waits in the list of saves, which comes with the file ("Agents save a new secret"). With **Keep “Agents.kdbx”
+  unlocked while this Mac is awake** on, `passwordpie save` opens no window there and the key waits in the list at
+  once; `passwordpie_save`, which runs a command, still waits for your approval at that Mac.
 
 ### Privacy
 
@@ -2851,8 +2853,9 @@ Two databases, `Personal.kdbx` and `Agents.kdbx`, each with its own master passw
 ## Agents save a new secret
 
 **In one line:** an agent that creates a key hands it to PasswordPie (`some-command | passwordpie save
-pp://Agents/Stripe/API key`), you see where it goes and never the value, and Touch ID saves it. Until then it waits in
-Preferences > Agents. Direct download only. The reference is "Saving a secret" in [AGENTS.md](AGENTS.md).
+pp://Agents/Stripe/API key`), you see where it goes and never the value, and Touch ID saves it. Nothing is kept until
+you answer; **Decide Later** keeps it waiting in Preferences > Agents. Direct download only. The reference is "Saving a
+secret" in [AGENTS.md](AGENTS.md).
 
 ### The problem
 
@@ -2864,9 +2867,9 @@ some folder. On a Mac nobody sits at, the file is the only choice.
 
 1. **The agent hands the value over.** It pipes the command that prints the key into
    `passwordpie save pp://Agents/Stripe/API key --reason "Webhook key for the shop"`, or calls the
-   `passwordpie_save` MCP tool with that command. The value goes from the command into PasswordPie; it is never an
-   argument, never printed, and never in the agent's conversation.
-2. **PasswordPie keeps it as a proposal** in the agents database and shows a window:
+   `passwordpie_save` MCP tool with that command, which you approve before it runs (below). The value goes from the
+   command into PasswordPie; it is never an argument, never printed, and never in the agent's conversation.
+2. **PasswordPie shows a window**, and keeps nothing yet:
 
         Claude Code wants to save a secret
 
@@ -2876,7 +2879,7 @@ some folder. On a Mac nobody sits at, the file is the only choice.
         Agent     Claude Code, signed by Anthropic PBC, started in Terminal   (pid 4182)
         The agent says:
         “Webhook key for the shop”
-        The value is not shown. It came from the agent: save it only if you expect this key.
+        The value is not shown. It came from the agent: save it only if you expect this secret.
 
         [ Reject ]        [ Decide Later ]        [ Save ]
 
@@ -2884,16 +2887,84 @@ some folder. On a Mac nobody sits at, the file is the only choice.
    not there) and shared with agents, so the agent can use it with `passwordpie run` and the usual approval. A change to
    an item that is already shared says "changes it: the value it has now goes into the item's history", and the history
    keeps it, as for any edit.
-4. **Reject** saves nothing and the agent hears `denied`. **Decide Later**, or no answer in 2 minutes, leaves it in the
-   list below: the agent hears `pending` and the proposal's id.
+4. **Reject** keeps nothing and the agent hears `denied`. **Decide Later**, or no answer in 2 minutes, keeps it in the
+   list below: the agent hears `pending` and the proposal's id. When the agent's tool stops before you answer, the
+   window closes and nothing is kept; locking PasswordPie with the window open keeps nothing either, and the agent hears
+   `locked`.
 
-**Saves waiting.** Preferences > Agents > **Saves waiting for you** lists each proposal that has not been answered:
-the agent, where it would go (folder, title, field, new item or a change), when, the agent's reason, and on which Mac it
-was made. **Save** (Touch ID) and **Reject** answer it. The list is in the database file, so it waits through a restart
-and comes with the file to your other Mac ("The same database on two Macs"): a key an agent made on the Mac nobody sits
-at can be saved from the Mac you are at. A proposal nobody answers is dropped after 30 days.
+On a Mac where **Keep “Agents.kdbx” unlocked while this Mac is awake** is on, nobody is there to answer: a save opens
+no window, waits in the list at once, and the agent hears `pending`.
+
+**Saves waiting.** Preferences > Agents > **Saves waiting for you** lists the saves you chose Decide Later on, those
+whose window nobody answered, and those made while a Mac kept the agents database unlocked: the agent, where it would
+go (folder, title, field, new item or a change), when, the agent's reason, and on which Mac it was made. **Save**
+(Touch ID) and **Reject** answer one. With two or more, **Reject All** rejects every save in the list, those made on
+your other Mac too, after one question and no Touch ID, like Reject:
+
+        Reject all 4 waiting saves? Their values are dropped and cannot be brought back.
+
+        [ Cancel ]        [ Reject All ]
+
+The list is in the database file, so it waits through a restart and comes with the file to your other Mac ("The same
+database on two Macs"): a key an agent made on the Mac nobody sits at can be saved from the Mac you are at. A proposal
+nobody answers is dropped after 30 days.
+
+**How many can wait.** An agent that keeps asking cannot fill the list. Past a limit, the save is refused before
+any window opens, nothing is kept, and the agent hears `too-many-requests` with the reason:
+
+| Limit | The agent hears |
+|---|---|
+| 5 saves from this agent waiting | "5 saves from this agent already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
+| 5 saves from this agent kept waiting in the last hour (one you saved in its window does not count) | "5 saves from this agent were kept waiting in the last hour and this one was not kept. Try again later." |
+| 20 saves waiting, from every agent and every Mac | "20 saves already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
 
 `passwordpie status` shows the agent its own proposals made on this Mac, waiting, saved or rejected, by id.
+
+### When the agent's command makes the key
+
+`passwordpie_save` runs a command that prints the key (`openssl rand -hex 16`, a provider's command-line tool), so you
+approve the command before it runs:
+
+        Claude Code wants to run a command and save what it prints
+
+        Demo  (Agents)
+          field token · a new item
+        PasswordPie runs this command as you, in the folder named below, and saves what it prints. The command is not
+        held to the limits your agent runs under. The value is not shown.
+        Command   openssl rand -hex 16
+        Program   /usr/bin/openssl
+        Folder    ~/projects/shop/api
+        Project   ~/projects/shop
+        Agent     Claude Code, signed by Anthropic PBC, started in Terminal   (pid 4182)
+                  through MCP; the client says it is “claude-code 2.1”
+        The agent says:
+        “Token for the demo”
+
+        [ Reject ]                              [ Run and Save ]
+
+- **Program** is the file that runs, as PasswordPie found it: `gh` on the agent's PATH can be another file than the
+  one you know. Hovering the command shows it too.
+- **Folder** is where the command runs: the folder the agent named, which may be one inside the project.
+- The command is shown in full, wrapped over as many lines as it needs. A character that does not print, a space
+  other than the plain one, a character that shows as blank, or one that turns text around, is shown as `\u{…}`, so
+  you read the command that will run; a `\u{` typed in the command shows its backslash as `\u{5C}`, so it never
+  reads the same as a real hidden character.
+- A command longer than 400 characters, as shown, is refused before any window opens, and does not run: the agent is
+  told to put it in a script file and run that.
+- **Run and Save** asks for Touch ID. The command runs, and what it prints is saved where the window says, with no
+  second window. **Reject**, or no answer in 2 minutes: the command does not run. There is no Decide Later: nothing
+  exists to keep until the command has run.
+- The command runs as you, outside whatever limits the agent's app puts on the agent: read it before you approve. What
+  it writes to its error output goes back to the agent, with the value concealed.
+- If PasswordPie locks between your approval and the command's end (or you turn off "Agents may use this database", or
+  choose another agents database), the key is not written into the item: it waits in
+  the list for you. So it does when, by the time the command ends, the place is no longer what you approved: a shared
+  item now at the place of a new one, or a value now in what was a new field. The list then shows the place as it is.
+  Since you approved the command, its key waits even when the limits on waiting saves are reached.
+  If PasswordPie is still locked a minute after the command ended, the key is dropped and the agent is told so: unlock
+  when the lock screen says an agent is waiting, or have the agent make the key again.
+- No standing permission covers it, and on a Mac that keeps the agents database unlocked the window still asks you. An
+  agent working there alone pipes its command into `passwordpie save` instead.
 
 ### Which item a reference names
 
@@ -2925,22 +2996,28 @@ with `/password`. When the reference could name two shared items, the agent hear
 - Reach an item that is not shared. `pp://id/` of one answers `not-available`, as for any reference; a path makes a new
   shared item beside it, which the window shows as a new item.
 - Save while locked. The request waits for you to unlock, as for a secret, then the agent hears `locked`. The command
-  in front of `passwordpie save` has already run by then: `passwordpie_save` asks first and runs its command only
-  while PasswordPie is unlocked and would take a save to that place (not one it would refuse, such as a field a save
-  cannot set, or 20 saves already waiting).
+  in front of `passwordpie save` has already run by then; `passwordpie_save` runs its command only after you approved
+  it, so a refusal (locked, a field a save cannot set, too many saves waiting) comes before it runs.
+- Keep a save you rejected, or one whose agent stopped before you answered. Its value is gone: the agent has to make
+  the key again.
+- Stop an agent from asking. Within the limits above it can still open a save window each time it asks; Reject counts
+  as a denial, and three in 10 minutes stop that agent session's windows for 10 minutes, as for any request.
 
 ### Activity
 
 Each save is one line, with no value: **saved** (in the window), **waiting for the owner**, **rejected**, and later
-**saved from the list** or **rejected** when you answer it in Preferences > Agents. The line names the folder, item and
-field and says new item, new field or a change.
+**saved from the list** or **rejected** when you answer it in Preferences > Agents (Reject All writes one for each
+save). The line names the folder, item and field and says new item, new field or a change. `passwordpie_save` adds its
+command to its lines, and two of its own: **command approved** when you press Run and Save, and **command failed,
+nothing saved** when the command then fails.
 
 ### Privacy
 
-The value travels from the tool to PasswordPie over `agent.sock`, the one message that carries a value that way. A
-waiting proposal is kept inside the database file, encrypted with it, and is not an item: it is not in the list,
-search, AutoFill or the browser, and agents cannot read it. Saving or rejecting removes the value from the proposal;
-the record that it was answered stays for 30 days so that another copy of the file cannot bring it back.
+The value travels from the tool to PasswordPie over `agent.sock`, the one message that carries a value that way. Until
+you answer, it is only in PasswordPie's memory. A waiting proposal is kept inside the database file, encrypted with it,
+and is not an item: it is not in the list, search, AutoFill or the browser, and agents cannot read it. Saving or
+rejecting removes the value from the proposal; the record that it was answered stays for 30 days so that another copy
+of the file cannot bring it back.
 
 ### Demo script
 
@@ -2953,10 +3030,13 @@ Use the direct download with agent access on and a folder **Agents** shared with
    history has the first value.
 3. Again, and press **Decide Later**: the tool prints `pending` and an id, exit code 79. `passwordpie status` lists it.
    Preferences > Agents > Saves waiting for you shows it; **Reject**: `passwordpie status` says rejected.
-4. Again, and press **Reject**: exit code 67.
-5. In Claude Code with the MCP server: "make a random token with `openssl rand -hex 16` and save it to PasswordPie as
-   pp://Agents/Demo/token". The window is the same; the agent's answer has `saved` and no token.
-6. `grep -r sk_test_demo ~/Library/Application\ Support/PasswordPie`: nothing.
+4. Again, and press **Reject**: exit code 67, and nothing new in the list.
+5. Twice more, **Decide Later** each time: **Reject All** appears, asks once, and both are rejected.
+6. In Claude Code with the MCP server: "make a random token with `openssl rand -hex 16` and save it to PasswordPie as
+   pp://Agents/Demo/token". The window says "wants to run a command and save what it prints" and shows
+   `openssl rand -hex 16`; nothing has run yet. **Run and Save**, Touch ID: no second window, and the agent's answer
+   has `saved` and no token. Again, and press **Reject**: the agent hears that nothing was run.
+7. `grep -r sk_test_demo ~/Library/Application\ Support/PasswordPie`: nothing.
 
 ## A folder of .env files becomes items
 

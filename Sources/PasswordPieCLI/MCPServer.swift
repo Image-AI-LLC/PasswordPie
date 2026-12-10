@@ -415,7 +415,8 @@ final class MCPServer: @unchecked Sendable {
     }
 
     /// `passwordpie save` as a tool: runs `command` and saves what it prints, so the value never passes through the
-    /// conversation. It runs nothing while PasswordPie is locked or off, and never returns the command's standard output.
+    /// conversation. The owner approves the command first, in a window that shows it and where its output goes; nothing
+    /// runs without that, and the command's standard output is never returned.
     private func save(_ arguments: [String: Any], cancellation: Cancellation) throws -> [String: Any] {
         let input = Input(arguments, allowed: ["ref", "command", "cwd", "reason", "timeoutSeconds"])
         guard let ref = try input.string("ref") else { throw Refusal(.usage, detail: "ref is required: where the value goes, pp://folder/item[/field].") }
@@ -432,22 +433,47 @@ final class MCPServer: @unchecked Sendable {
         guard let program = ProgramPath.resolve(command[0], path: environment["PATH"], cwd: cwd) else {
             throw Refusal(.usage, detail: "Command not found: \(command[0]).")
         }
-        // Before anything runs: a key made while PasswordPie cannot take a save to this reference would be lost. The app
-        // answers as it would to the save itself, without a value, and keeps nothing.
-        var asking = request(.save)
-        asking.secrets = [AgentSecretRequest(name: nil, ref: ref, delivery: .save)]
-        asking.validateOnly = true
-        asking.wait = 0
+        // Before anything runs: the owner sees the command, where its output goes, and approves with Touch ID. The answer
+        // is a ticket for the request that brings the output; the app keeps nothing yet.
+        var approval = request(.save)
+        approval.secrets = [AgentSecretRequest(name: nil, ref: ref, delivery: .save)]
+        approval.argv = command
+        approval.program = program
+        approval.reason = reason
+        approval.commandSeconds = timeout
+        let ticket: String
         do {
-            _ = try ask(asking, in: cwd, cancellation: cancellation)
+            guard let given = try ask(approval, in: cwd, cancellation: cancellation).ticket, !given.isEmpty else {
+                throw Refusal(.appUnavailable, detail: "PasswordPie gave no approval for the command.")
+            }
+            ticket = given
         } catch let refusal as Refusal {
-            throw Refusal(refusal.code, ref: refusal.ref, refs: refusal.refs, detail: refusal.detail.map { $0 + " Nothing was run." } ?? (refusal.code == .locked ? "Nothing was run." : nil))
+            throw Refusal(refusal.code, ref: refusal.ref, refs: refusal.refs, detail: refusal.detail, note: "Nothing was run.")
+        }
+        func output() -> AgentRequest {
+            var carrying = self.request(.save)
+            carrying.secrets = [AgentSecretRequest(name: nil, ref: ref, delivery: .save)]
+            carrying.ticket = ticket
+            return carrying
+        }
+        // Best effort: the app writes the failure to Activity and forgets the approval. Sent even when this call was
+        // cancelled, so on its own connection.
+        func reportFailure(_ why: AgentSaveCommandFailure) {
+            var failed = output()
+            failed.commandFailed = why
+            _ = try? exchange(failed, in: cwd, cancellation: Cancellation())
         }
 
-        let outcome = try CapturedRun.run(CapturedRun.Plan(
-            path: program, argv: command, environment: environment, cwd: cwd, stdin: nil, mask: [], timeout: TimeInterval(timeout),
-            raw: true, rawLimit: AgentConstants.maxSaveBytes + 2
-        ), cancellation: cancellation)
+        let outcome: CapturedRun.Outcome
+        do {
+            outcome = try CapturedRun.run(CapturedRun.Plan(
+                path: program, argv: command, environment: environment, cwd: cwd, stdin: nil, mask: [], timeout: TimeInterval(timeout),
+                raw: true, rawLimit: AgentConstants.maxSaveBytes + 2
+            ), cancellation: cancellation)
+        } catch {
+            reportFailure(cancellation.isCancelled ? .cancelled : .exit)
+            throw error
+        }
         let printed = outcome.raw[0]
         let attachment = RunFolder.namesAttachment(ref)
         let value = try? SaveInput.value(printed, attachment: attachment)
@@ -457,25 +483,25 @@ final class MCPServer: @unchecked Sendable {
         errors.append(masker.feed(outcome.raw[1]))
         errors.append(masker.finish(cut: outcome.rawDropped[1] > 0 || outcome.timedOut))
         let stderr = errors.text
-        func failed(_ why: String) -> Refusal {
+        func failed(_ why: String, _ failure: AgentSaveCommandFailure) -> Refusal {
+            reportFailure(cancellation.isCancelled ? .cancelled : failure)
             let end = stderr.isEmpty ? "" : " Its standard error ends: " + String(stderr.suffix(1000))
             return Refusal(.usage, detail: why + " Nothing was saved." + end)
         }
-        if outcome.timedOut { throw failed("The command did not finish in \(timeout) seconds and was ended.") }
-        guard outcome.exitCode == 0 else { throw failed("The command exited with \(outcome.exitCode).") }
-        guard outcome.rawDropped[0] == 0 else { throw failed("The command printed more than \(AgentConstants.maxSaveBytes / 1024) KiB.") }
+        if cancellation.isCancelled { throw failed("The call was cancelled.", .cancelled) }
+        if outcome.timedOut { throw failed("The command did not finish in \(timeout) seconds and was ended.", .timedOut) }
+        guard outcome.exitCode == 0 else { throw failed("The command exited with \(outcome.exitCode).", .exit) }
+        guard outcome.rawDropped[0] == 0 else { throw failed("The command printed more than \(AgentConstants.maxSaveBytes / 1024) KiB.", .tooLarge) }
         let bytes: Data
         do {
             bytes = try SaveInput.value(printed, attachment: attachment)
         } catch let problem as UsageError {
-            throw failed(problem.message)
+            throw failed(problem.message, .unusable)
         }
 
-        var request = request(.save)
-        request.secrets = [AgentSecretRequest(name: nil, ref: ref, delivery: .save)]
-        request.setSaved(bytes)
-        request.reason = reason
-        guard let save = try ask(request, in: cwd, cancellation: cancellation).save else { throw Refusal(.appUnavailable) }
+        var carrying = output()
+        carrying.setSaved(bytes)
+        guard let save = try ask(carrying, in: cwd, cancellation: cancellation).save else { throw Refusal(.appUnavailable) }
         var result: [String: Any] = [
             "outcome": save.outcome.rawValue,
             "proposal": save.proposal,
@@ -498,7 +524,8 @@ final class MCPServer: @unchecked Sendable {
     what the owner shared with agents. To sign in on a website in the owner's browser, open its sign-in page and use \
     passwordpie_login: PasswordPie fills the form, and you never see the password. When you create a key or token, \
     save it with passwordpie_save, which runs the command that prints it and hands the output to PasswordPie, rather \
-    than printing it or writing it to a file. Each use and each save asks the owner, who approves with Touch ID. \
+    than printing it or writing it to a file: the owner is shown the command and where its output goes, and approves \
+    with Touch ID before it runs. Each use and each save asks the owner, who approves with Touch ID. \
     \(AgentConstants.mcpGuidance)
     """
 
@@ -568,7 +595,7 @@ final class MCPServer: @unchecked Sendable {
             [
                 "name": "passwordpie_save",
                 "title": "Save a new secret",
-                "description": "Saves a key or token you created into PasswordPie without it passing through this conversation: runs `command` (an argument array, without a shell; [\"sh\", \"-c\", \"…\"] for a pipeline) in `cwd`, and hands what it prints on standard output (one line break at the end dropped; at most 64 KiB) to PasswordPie for `ref`. Nothing runs while PasswordPie is locked, or when it would refuse the save (a reference it cannot save to, too many saves already waiting). The owner sees where it goes, never the value, and saves it with Touch ID. A shared item at that place is changed and its old value kept in its history; else a new item is made, shared with agents: with three parts or more the last part of ref is the field (pp://Agents/Stripe/API key), with two the item's password. The result has `outcome` (saved, or pending: the owner answers later in PasswordPie, and passwordpie_status lists it), `proposal`, the item's `ref` when saved, the exit code and the command's standard error with the value concealed. Never the value. Do not print the value yourself first." + guidance,
+                "description": "Saves a key or token you created into PasswordPie without it passing through this conversation. The owner is shown `command` (an argument array, run without a shell; [\"sh\", \"-c\", \"…\"] for a pipeline), the folder it runs in, and where its output goes, and approves with Touch ID before anything runs; rejected, or not answered in 2 minutes, means it did not run. Once approved it runs in `cwd`, and what it prints on standard output (one line break at the end dropped; at most 64 KiB) is saved to `ref` with no second question. Nothing runs while PasswordPie is locked, or when it would refuse the save (a reference it cannot save to, a command longer than 400 characters as shown, too many saves already waiting). The owner never sees the value. A shared item at that place is changed and its old value kept in its history; else a new item is made, shared with agents: with three parts or more the last part of ref is the field (pp://Agents/Stripe/API key), with two the item's password. The result has `outcome` (saved, or pending: the owner answers later in PasswordPie, and passwordpie_status lists it), `proposal`, the item's `ref` when saved, the exit code and the command's standard error with the value concealed. Never the value. Do not print the value yourself first." + guidance,
                 "inputSchema": [
                     "type": "object",
                     "properties": [

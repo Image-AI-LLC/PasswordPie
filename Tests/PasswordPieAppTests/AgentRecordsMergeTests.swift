@@ -105,6 +105,20 @@ final class AgentRecordsMergeTests: XCTestCase {
         }
     }
 
+    /// A save the owner made in its window is marked so, and the mark comes through a merge with a copy that does not
+    /// have the record, whichever copy is merged into which.
+    func testASaveMadeInItsWindowKeepsItsMarkThroughAMerge() throws {
+        var inWindow = proposal("EEEE0005").answered(.saved, at: now, item: UUID())
+        inWindow.savedInWindow = true
+        let onPro = try copy { AgentProposals([inWindow]).write(into: &$0) }
+        let onAir = try copy { AgentProposals([proposal("FFFF0006")]).write(into: &$0) }
+        for (base, source) in [(onPro, onAir), (onAir, onPro)] {
+            let merged = AgentProposals(customData: try VaultMerge.merge(source, into: base).vault.customData)
+            XCTAssertEqual(merged.all.first { $0.id == "EEEE0005" }, inWindow)
+            XCTAssertEqual(merged.all.first { $0.id == "EEEE0005" }?.savedInWindow, true)
+        }
+    }
+
     /// The answered record wins by its state, not by how its text happens to sort: here the pending one sorts first.
     func testAnAnsweredProposalWinsWhicheverSortsFirst() {
         let pending = #"{"proposals":[{"a":"0","id":"X1","state":"pending","value":"UExBTlRFRA=="}],"version":1}"#

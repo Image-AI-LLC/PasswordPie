@@ -9,16 +9,19 @@ struct Refusal: Error, Equatable {
     var ref: String?
     var refs: [String] = []
     var detail: String?
+    /// Said after the code's own sentence: "Nothing was run."
+    var note: String?
 
-    init(_ code: AgentErrorCode, ref: String? = nil, refs: [String] = [], detail: String? = nil) {
+    init(_ code: AgentErrorCode, ref: String? = nil, refs: [String] = [], detail: String? = nil, note: String? = nil) {
         self.code = code
         self.ref = ref
         self.refs = refs
         self.detail = detail
+        self.note = note
     }
 
-    var line: String { AgentRefusal.line(code, ref: ref, refs: refs, detail: detail) }
-    var mcpText: String { AgentRefusal.mcp(code, ref: ref, refs: refs, detail: detail) }
+    var line: String { AgentRefusal.line(code, ref: ref, refs: refs, detail: detail, note: note) }
+    var mcpText: String { AgentRefusal.mcp(code, ref: ref, refs: refs, detail: detail, note: note) }
 }
 
 extension AppConnection {

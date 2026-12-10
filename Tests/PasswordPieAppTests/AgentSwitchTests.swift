@@ -621,8 +621,8 @@ final class AgentSwitchTests: XCTestCase {
 
     // MARK: Saves
 
-    /// A save while the switch is off is refused before anything is proposed or any window opens, also the question an
-    /// MCP save asks before its command runs.
+    /// A save while the switch is off is refused before anything is proposed or any window opens, also the approval an
+    /// MCP save asks for before its command runs.
     func testASaveIsRefusedWithTheSwitchOffAndNothingIsWritten() async throws {
         let session = oneDatabase()
         let path = agents.path
@@ -632,18 +632,26 @@ final class AgentSwitchTests: XCTestCase {
         let before = try onDisk(agents, "agents-pw")
         let project = try project()
         let (access, windows) = try access(session) { $0.allow() }
-        func save(validateOnly: Bool, _ ref: String) async -> AgentResponse {
+        func save(command: Bool, _ ref: String) async -> AgentResponse {
             var request = AgentRequest(type: .save, id: 3)
             request.secrets = [AgentSecretRequest(name: nil, ref: ref, delivery: .save)]
-            if validateOnly { request.validateOnly = true } else { request.setSaved(Data("PLANTED-save-1".utf8)) }
+            if command {
+                request.argv = ["openssl", "rand", "-hex", "32"]
+                request.program = "/usr/bin/openssl"
+                request.commandSeconds = 120
+                request.client = "mcp"
+            } else {
+                request.setSaved(Data("PLANTED-save-1".utf8))
+            }
             request.wait = 0
             return await access.broker.handle(request, from: caller(in: project))
         }
         for ref in ["pp://Agents/Token/API key", "pp://Agents/New item/token"] {
-            for validateOnly in [true, false] {
-                let answer = await save(validateOnly: validateOnly, ref)
-                XCTAssertEqual(answer.code, AgentErrorCode.notAvailable.rawValue, "\(ref) validateOnly \(validateOnly)")
+            for command in [true, false] {
+                let answer = await save(command: command, ref)
+                XCTAssertEqual(answer.code, AgentErrorCode.notAvailable.rawValue, "\(ref) command \(command)")
                 XCTAssertNil(answer.save)
+                XCTAssertNil(answer.ticket, "no approval for a command")
             }
         }
         XCTAssertEqual(windows.shown, 0, "no window")
@@ -653,10 +661,82 @@ final class AgentSwitchTests: XCTestCase {
         XCTAssertEqual(after.entries.map(\.id), before.entries.map(\.id), "nothing made")
         XCTAssertEqual(access.saves.proposals, nil)
 
-        // On, the same question is accepted: the switch is what refused it.
+        // On, the same command is shown and approved: the switch is what refused it.
         await turn(session, path, true)
-        let accepted = await save(validateOnly: true, "pp://Agents/Token/API key")
+        let accepted = await save(command: true, "pp://Agents/Token/API key")
         XCTAssertNil(accepted.code)
+        XCTAssertNotNil(accepted.ticket)
+        XCTAssertEqual(windows.shown, 1)
+
+        // Turned off and on again between the approval and the output: a lock to agents, so the approval is void and the
+        // output waits for the owner's Save instead of being written.
+        // The app hears of each turn on the main queue: let it hear the off before the on.
+        func heard() async { await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } } }
+        await turn(session, path, false)
+        await heard()
+        await turn(session, path, true)
+        await heard()
+        var output = AgentRequest(type: .save, id: 4)
+        output.secrets = [AgentSecretRequest(name: nil, ref: "pp://Agents/Token/API key", delivery: .save)]
+        output.ticket = accepted.ticket
+        output.client = "mcp"
+        output.setSaved(Data("PLANTED-save-2".utf8))
+        output.wait = 0
+        let written = await access.broker.handle(output, from: caller(in: project))
+        XCTAssertNil(written.code, written.detail ?? "")
+        XCTAssertEqual(written.save?.outcome, .pending, "the approval did not outlive the switch")
+
+        // Agent access turned off and on again: the same.
+        let again = await save(command: true, "pp://Agents/Token/API key")
+        output.ticket = try XCTUnwrap(again.ticket, again.detail ?? "approved again")
+        access.setEnabled(false)
+        access.setEnabled(true)
+        let afterOff = await access.broker.handle(output, from: caller(in: project))
+        XCTAssertNil(afterOff.code, afterOff.detail ?? "")
+        XCTAssertEqual(afterOff.save?.outcome, .pending, "the approval did not outlive agent access turned off")
+    }
+
+    /// Another agents database chosen while both stay open is a lock to agents for the one before: a command approved for
+    /// a new item there is not written into the other database at the same place, but waits for the owner's Save.
+    func testAnotherAgentsDatabaseVoidsTheApprovalOfTheOneBefore() async throws {
+        let session = twoDatabases()
+        _ = await unlockAlongside(session, agents.path, "agents-pw")
+        func share() async { await withCheckedContinuation { done in session.setFolderSharedWithAgents(["Agents"], true) { _ in done.resume() } } }
+        func heard() async { await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } } }
+        session.chooseAgentDatabase(personal.path)
+        await turn(session, personal.path, true)
+        await share()
+        session.chooseAgentDatabase(agents.path)
+        await turn(session, agents.path, true)
+        await share()
+        let project = try project()
+        let (access, _) = try access(session) { $0.allow() }
+        await heard()
+        let ref = "pp://Agents/New item/token"
+        var command = AgentRequest(type: .save, id: 5)
+        command.secrets = [AgentSecretRequest(name: nil, ref: ref, delivery: .save)]
+        command.argv = ["openssl", "rand", "-hex", "32"]
+        command.program = "/usr/bin/openssl"
+        command.commandSeconds = 120
+        command.client = "mcp"
+        command.wait = 0
+        let approved = await access.broker.handle(command, from: caller(in: project))
+        let ticket = try XCTUnwrap(approved.ticket, approved.detail ?? "approved")
+
+        session.chooseAgentDatabase(personal.path)
+        await heard()
+        XCTAssertEqual(session.agentDatabasePath, personal.path)
+        var output = AgentRequest(type: .save, id: 6)
+        output.secrets = [AgentSecretRequest(name: nil, ref: ref, delivery: .save)]
+        output.ticket = ticket
+        output.client = "mcp"
+        output.setSaved(Data("PLANTED-save-3".utf8))
+        output.wait = 0
+        let answer = await access.broker.handle(output, from: caller(in: project))
+        XCTAssertNil(answer.code, answer.detail ?? "")
+        XCTAssertEqual(answer.save?.outcome, .pending, "approved for the other database: waits for the owner's Save")
+        await session.savesSettled()
+        XCTAssertFalse(try onDisk(personal, "personal-pw").entries.contains { $0.title == "New item" }, "nothing written")
     }
 }
 

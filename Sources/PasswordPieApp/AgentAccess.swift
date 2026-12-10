@@ -23,6 +23,8 @@ final class AgentAccess: ObservableObject {
     @Published private(set) var waitingSaves: [AgentProposal] = []
     /// Why saving one from the list did not work, by its id.
     @Published private(set) var saveProblems: [String: String] = [:]
+    /// Why Reject All did not work.
+    @Published private(set) var rejectAllProblem: String?
 
     let session: VaultSession
     let broker: VaultBroker
@@ -96,6 +98,8 @@ final class AgentAccess: ObservableObject {
             peerCheck: peerCheck ?? AgentServer.isPasswordPieCLI
         )
         broker.isEnabled = { [weak self] in self?.enabled ?? false }
+        // "Keep unlocked while this Mac is awake" in force: nobody is at this Mac to answer a save's window.
+        broker.isUnattended = { [weak session] in session?.keepsAgentDatabaseUnlocked ?? false }
         broker.onWaitingChanged = { [weak session] waiting in session?.agentWaitingLine = AgentWaiting.lockScreenLine(waiting) }
         relay.appended = { [weak self] record in
             self?.activity.insert(record, at: 0)
@@ -162,15 +166,18 @@ final class AgentAccess: ObservableObject {
             problem = nil
             // "This agent session" permissions end; the others stay and do nothing until it is on again.
             grants.endSessions()
+            // An approved command's output that arrives after access is on again waits for the owner's Save.
+            broker.vaultStateChanged(voidingApprovals: true)
         }
     }
 
     var isListening: Bool { server.isRunning }
 
-    /// The vault locked or unlocked. Locking withdraws every prompt: nothing is handed out while locked.
-    func vaultStateChanged(locked: Bool) {
+    /// The vault locked or unlocked. Locking withdraws every prompt: nothing is handed out while locked. Locked, or another
+    /// agents database in its place, voids every approval of a command save.
+    func vaultStateChanged(locked: Bool, anotherDatabase: Bool = false) {
         if locked { approver.withdrawAll() } else { grants.unlocked() }
-        broker.vaultStateChanged()
+        broker.vaultStateChanged(voidingApprovals: locked || anotherDatabase)
         refreshStanding()
     }
 
@@ -198,7 +205,7 @@ final class AgentAccess: ObservableObject {
         let switched = servedPath != nil && path != nil
         servedPath = path
         if switched { approver.withdrawAll() }
-        vaultStateChanged(locked: path == nil)
+        vaultStateChanged(locked: path == nil, anotherDatabase: switched)
     }
 
     // MARK: Standing permissions
@@ -221,7 +228,11 @@ final class AgentAccess: ObservableObject {
         if let last = readSaves, last.path == read.0, last.text == read.1, !session.agentVaultLocked { return }
         readSaves = session.agentVaultLocked ? nil : read
         let waiting = (saves.proposals ?? []).filter { $0.state == .pending }
-        if waiting != waitingSaves { waitingSaves = waiting }
+        if waiting != waitingSaves {
+            waitingSaves = waiting
+            // What Reject All could not do was about the saves that waited then.
+            rejectAllProblem = nil
+        }
         let ids = Set(waiting.map(\.id))
         if saveProblems.keys.contains(where: { !ids.contains($0) }) { saveProblems = saveProblems.filter { ids.contains($0.key) } }
     }
@@ -229,15 +240,28 @@ final class AgentAccess: ObservableObject {
     /// Save in the list: Touch ID (or the login password), then the item is written. Returns when it is done.
     func saveProposal(_ proposal: AgentProposal) async {
         guard await confirmation.confirm(reason: "save a secret from \(proposal.agentName)") else { return }
+        rejectAllProblem = nil
         if case .failed(let why) = await broker.saveProposal(proposal.id) { saveProblems[proposal.id] = why }
         refreshSaves()
     }
 
     /// Reject in the list. No Touch ID: nothing is written but the answer.
     func rejectProposal(_ proposal: AgentProposal) async {
+        rejectAllProblem = nil
         if !(await broker.rejectProposal(proposal.id)) { saveProblems[proposal.id] = "PasswordPie could not write the agents database." }
         refreshSaves()
     }
+
+    /// Reject All in the list, once the owner said yes to `rejectAllQuestion`. No Touch ID, as for one Reject: every
+    /// waiting save, of every agent and Mac, in one write.
+    func rejectAllProposals() async {
+        let rejected = await broker.rejectAllProposals()
+        refreshSaves()
+        rejectAllProblem = rejected == nil ? "PasswordPie could not write the agents database." : nil
+    }
+
+    static func rejectAllQuestion(_ count: Int) -> String { "Reject all \(count) waiting saves?" }
+    static let rejectAllWarning = "Their values are dropped and cannot be brought back."
 
     /// "this Mac", or "another Mac" for one made where the same file is used.
     func macText(_ proposal: AgentProposal) -> String {

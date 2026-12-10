@@ -182,18 +182,34 @@ final class AgentApprovalModel: ObservableObject {
     /// `passwordpie save`: the agent hands a value in. Save writes it, Reject drops it, Decide Later leaves it in the list.
     var isSave: Bool { prompt.kind == .save }
 
+    /// `passwordpie_save`: a command whose output is saved. Run and Save, or Reject; no Decide Later, as there is no value yet.
+    var isCommandSave: Bool { isSave && prompt.command != nil }
+
+    /// Decide Later is offered: a save that holds its value.
+    var offersLater: Bool { isSave && !isCommandSave }
+
+    /// How many lines the Command row shows, nil for no limit. A command save shows its command whole, wrapped: the owner
+    /// approves running all of it, and the broker refuses one longer than `AgentConstants.maxSaveCommandCharacters`.
+    /// Other windows show one line, cut in the middle, with the whole command on hover.
+    var commandLineLimit: Int? { isCommandSave ? nil : 1 }
+
+    /// The program a command save runs, as the app resolved it, for a row of its own under the command: the owner
+    /// approves running that file. Nil for every other window, which shows it on hovering the command only.
+    var programRow: String? { isCommandSave ? prompt.program : nil }
+
     var answered: Bool { finish == nil }
 
     /// "Claude Code wants to use 2 secrets" / "… wants to see 1 secret".
     var title: String {
         if isLogin { return "\(prompt.agent) wants to log in to \(prompt.site ?? "a website")" }
+        if isCommandSave { return "\(prompt.agent) wants to run a command and save what it prints" }
         if isSave { return "\(prompt.agent) wants to save a secret" }
         let count = prompt.rows.count == 1 ? "1 secret" : "\(prompt.rows.count) secrets"
         if isCheck { return "\(prompt.agent) wants to compare \(count) with files" }
         return "\(prompt.agent) wants to \(prompt.raw ? "see" : "use") \(count)"
     }
 
-    var allowTitle: String { isSave ? "Save" : prompt.raw ? "Show to Agent" : "Allow Once" }
+    var allowTitle: String { isCommandSave ? "Run and Save" : isSave ? "Save" : prompt.raw ? "Show to Agent" : "Allow Once" }
 
     var denyTitle: String { isSave ? "Reject" : "Deny" }
 
@@ -266,6 +282,14 @@ final class AgentApprovalModel: ObservableObject {
     /// What a check tells the agent, said in the window: an answer about each value, never the value.
     static let saveNote = "The value is not shown. It came from the agent: save it only if you expect this secret."
 
+    static let commandSaveNote = "PasswordPie runs this command as you, in the folder named below, and saves what it prints. The command is not held to the limits your agent runs under. The value is not shown."
+
+    /// The line under a save's rows.
+    var note: String? {
+        if isCommandSave { return Self.commandSaveNote }
+        return isSave ? Self.saveNote : nil
+    }
+
     static let checkNote = "PasswordPie compares each one with the file and tells the agent only “same”, “differs” or “missing”. No value leaves PasswordPie, but the agent learns whether the file holds the same value."
 
     /// "password · environment variable T"; for a login "octocat · username and password, filled in, then the form is sent".
@@ -299,6 +323,7 @@ final class AgentApprovalModel: ObservableObject {
         let counted = rows.count == 1 ? "1 secret" : "\(rows.count) secrets"
         let reason = isLogin ? "let \(prompt.agent) log in to \(prompt.site ?? "a website")"
             : isCheck ? "let \(prompt.agent) compare \(counted) with files"
+            : isCommandSave ? "let \(prompt.agent) run a command and save what it prints"
             : isSave ? "save a secret from \(prompt.agent)"
             : prompt.raw ? "show a secret to \(prompt.agent)" : "let \(prompt.agent) use \(counted)"
         confirm(reason) { .allow(rows) }
@@ -339,10 +364,11 @@ final class AgentApprovalModel: ObservableObject {
         }
     }
 
-    /// Decide Later, in a save's window: nothing is written, and the proposal waits in Preferences > Agents.
+    /// Decide Later, in a save's window: the save waits in Preferences > Agents.
     func later() {
-        guard isSave else { return }
-        dismiss()
+        guard offersLater else { return }
+        if confirming { confirmation.cancel() }
+        resolve(.later)
     }
 
     /// The broker withdrew it, or the vault locked.
@@ -365,7 +391,7 @@ final class AgentApprovalModel: ObservableObject {
             "rows": prompt.rows.map { "\($0.title) (\($0.folder)): \(rowLine($0))" },
             "allow": allowTitle,
             "deny": denyTitle,
-            "note": isSave ? AgentApprovalModel.saveNote : NSNull(),
+            "note": note ?? NSNull(),
             "lasting": offersLasting ? lastingTitle : NSNull(),
             "lastingMenu": offersLasting ? lengths.map(lengthTitle) : [],
             "lastingUnavailable": lastingUnavailable ?? NSNull(),
@@ -503,8 +529,8 @@ struct AgentApprovalView: View {
             .scrollIndicators(.visible)
             .frame(maxHeight: 320)
             .fixedSize(horizontal: false, vertical: true)
-            if model.isSave {
-                Text(AgentApprovalModel.saveNote)
+            if let note = model.note {
+                Text(note)
                     .font(.system(size: 12))
                     .foregroundStyle(Palette.secondaryText(dark: dark))
                     .fixedSize(horizontal: false, vertical: true)
@@ -529,6 +555,7 @@ struct AgentApprovalView: View {
                 if let command = model.prompt.command {
                     detail("Command", command, full: [command, model.prompt.program].compactMap { $0 }.joined(separator: "\n"))
                 }
+                if let program = model.programRow { detail("Program", abbreviated(program), full: program) }
                 if let folder = model.prompt.folder { detail("Folder", abbreviated(folder), full: folder) }
                 if !model.isLogin { detail("Project", abbreviated(model.prompt.project), full: model.prompt.project) }
                 detail("Agent", model.agentLine, full: model.agentLine)
@@ -558,7 +585,7 @@ struct AgentApprovalView: View {
                 Button(model.denyTitle) { model.deny() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                if model.isSave {
+                if model.offersLater {
                     Button("Decide Later") { model.later() }
                         .help("Keep it in Preferences > Agents > Saves waiting for you, and answer it there")
                 }
@@ -711,8 +738,10 @@ struct AgentApprovalView: View {
             Text(label).font(.system(size: 11)).foregroundStyle(.secondary)
             Text(value)
                 .font(.system(size: 12, design: label == "Command" ? .monospaced : .default))
-                // Only the command is cut (in the middle, full text on hover): who signed the agent is never hidden.
-                .lineLimit(label == "Command" ? 1 : 3)
+                // Only a command is cut (in the middle, full text on hover), and not a command save's, which is shown
+                // whole: who signed the agent is never hidden.
+                // The program's path takes two lines at most, so the longest command still leaves the buttons on screen.
+                .lineLimit(label == "Command" ? model.commandLineLimit : label == "Program" ? 2 : 3)
                 .truncationMode(.middle)
                 .fixedSize(horizontal: false, vertical: true)
                 .help(full)

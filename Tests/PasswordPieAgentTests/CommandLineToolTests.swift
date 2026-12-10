@@ -165,11 +165,11 @@ final class CommandLineToolTests: XCTestCase {
         ps.waitUntilExit()
         XCTAssertTrue(listing.contains("save pp://Agents/Waiting"), "the tool is running")
         XCTAssertFalse(listing.contains(value))
-        approver.answer(.dismissed)
+        approver.answer(.later)
     }
 
     func testSavePendingExits79AndStatusListsIt() async throws {
-        approver.onPresent = { [unowned self] _ in DispatchQueue.main.async { self.approver.answer(.dismissed) } }
+        approver.onPresent = { [unowned self] _ in DispatchQueue.main.async { self.approver.answer(.later) } }
         let ran = try await run(["save", "pp://Agents/Later"], input: Data("PLANTED-later".utf8))
         XCTAssertEqual(ran.code, 79, ran.err)
         let id = try XCTUnwrap(saves.kept.first?.id)
