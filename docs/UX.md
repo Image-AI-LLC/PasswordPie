@@ -2292,16 +2292,24 @@ It warns; it cannot stop it, and a process that starts and ends within a quarter
   prompt injection; the window never puts it in its own words.
 - **Agent** is worked out by PasswordPie from the processes that started the tool, with their code signature, never from
   anything the agent says. With only shells between the tool and a terminal it says "A command in Terminal, no agent
-  found": an agent can start a command in a Terminal window too, so this is not proof that you typed it. "not signed: /opt/homebrew/bin/node" means PasswordPie cannot tell that agent from other node
-  programs.
+  found", whichever shell you use (Apple's zsh, or fish or tmux from Homebrew): an agent can start a command in a
+  Terminal window too, so this is not proof that you typed it.
+  - An agent that runs on an interpreter says so, with its script: "Codex, runs on node:
+    /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js". That agent is node **and that script**; another
+    program on the same node is another agent. The signature of node itself is never shown as the agent's.
+  - "runs on node, script not known" means the interpreter was started with something that loads other code (an option
+    such as `--require`, or a variable such as `NODE_OPTIONS`), so PasswordPie does not say whose program it is.
+  - "not signed: /usr/local/bin/mytool" means PasswordPie knows that program only by where it is.
 - Hovering the command shows it in full and the program it resolves to.
 - A raw read (`passwordpie read`, or `run --no-masking`) says **wants to see**, has **Show to Agent** instead of Allow
   Once, and the line "The agent will see the value. It stays in the conversation, and in the model provider's records if
   the model is hosted."
 - Every Allow asks for Touch ID. A program can click a button; it cannot touch the sensor.
 - Esc is Deny. Nothing is approved by Return.
-- The window waits 2 minutes, then the agent hears `timeout`. One window at a time per agent session; three denials in 10
-  minutes and that session gets `too-many-requests` without a window for 10 minutes.
+- The window waits 2 minutes, then the agent hears `timeout`. One window at a time per agent session, and at most three
+  on screen at once from all agents together: a fourth request waits its turn. Three denials in 10 minutes and that
+  session gets `too-many-requests` without a window for 10 minutes. The denials count for the agent program as well,
+  so starting the same agent again does not bring the windows back; what a standing permission covers still runs.
 
 ### Do not ask me every time (Premium)
 
@@ -2315,7 +2323,7 @@ A standing permission covers a later request only when all of these are the same
 |---|---|---|
 | Items and fields | Token › password | Another item, or another field of it |
 | How it is handed over | environment variable `T` | `$TOKEN` instead of `$T`, a file, standard input, or a raw read |
-| Agent | Claude Code, signed by Anthropic PBC | Codex, or an unsigned program |
+| Agent | Claude Code, signed by Anthropic PBC; or Codex on node with its script | Codex, another script on the same node, or an unsigned program |
 | Project | ~/projects/PasswordPie/swift | The same agent in another project |
 | Program | `Scripts/release-direct.sh`, as it is now | `Scripts/other.sh`, `curl`, or the same script after an edit |
 | Time | until 26 Nov, 16:02 | after that |
@@ -2336,8 +2344,12 @@ The program, in detail:
   whether the agent's shell set it or the project's `.env.pp`. For these the button is grey and a
   line under it says why; Allow Once still works.
 - A raw read and `run --no-masking` never get one: the agent would see the value.
-- With no agent found (a command typed in Terminal), the menu offers only **This Agent Session**, which then means this
-  Terminal session.
+- Longer than the session is offered only for an agent PasswordPie can tell from other programs: an agent it knows
+  (Claude Code, Codex, Cursor, Gemini CLI…), or a program signed by its developer. For everything else the menu offers
+  only **This Agent Session**, and the button's help says why: a command typed in Terminal (no agent found; it then
+  means this Terminal session), a program that is not signed (a tool of your own, or one built by Homebrew), and a
+  script on node or python that is not a known agent's. A permission for 30 days bound to "whatever runs from this
+  path" would cover more than you meant.
 
 **Without Premium** the button reads **Allow for 7 days · Premium**, and each length in its menu says Premium. Choosing
 one opens the Premium window; nothing is approved, and the approval window stays open for Allow Once or Deny. Allow Once
@@ -2360,8 +2372,8 @@ items, the program and project, and when it ends ("until 26 Nov, 16:02", or "unt
 
 - Locked: the list says to unlock first (it is kept in the database). Nothing is used while locked.
 - Unsharing an item or a folder ends every standing permission that names an item no longer shared.
-- Turning agent access off ends every "this agent session" permission; the others stay listed and do nothing until it
-  is on again.
+- Turning agent access off ends every "this agent session" permission of this Mac; the others stay listed and do
+  nothing until it is on again. Another Mac's are not touched: its own switch ends them.
 - A revoke counts from the next request. A command already running keeps what it was given.
 
 ### Locked

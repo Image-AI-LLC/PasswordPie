@@ -136,7 +136,7 @@ final class VaultBrokerTests: XCTestCase {
     }
 
     /// The denials count for the agent program as well: starting a new session of it does not start the count again.
-    /// Requests with no agent are one program.
+    /// Callers the app cannot tell from other programs (no agent, or one that is not signed) are one program.
     func testDenialsCountForTheAgentProgramAcrossItsSessions() async {
         let broker = broker()
         approver.script = [.deny, .deny, .deny]
@@ -161,6 +161,8 @@ final class VaultBrokerTests: XCTestCase {
         }
         let again = await broker.handle(.use([env("pp://Agents/Token")]), from: typed(600))
         XCTAssertEqual(again.errorCode, .tooManyRequests, "a new POSIX session with no agent")
+        let renamed = await broker.handle(.use([env("pp://Agents/Token")]), from: Callers.make(session: "agent:650:1", agent: "mytool"))
+        XCTAssertEqual(renamed.errorCode, .tooManyRequests, "a program that is not signed, from a path not seen before")
         XCTAssertEqual(approver.prompts.count, 6)
         approver.script = [.allow([0])]
         let other = await broker.handle(.use([env("pp://Agents/Token")]), from: Callers.make(session: "agent:700:1", agent: "codex"))

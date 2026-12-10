@@ -198,9 +198,10 @@ public struct AgentWaiting: Equatable, Sendable {
 }
 
 /// After 3 denials in 10 minutes, one agent session gets `too-many-requests` without a prompt for 10 minutes. The same
-/// count is kept for the agent program across its sessions (`AgentCaller.grantIdentity`; every request with no agent
-/// is one program): a new session of a blocked program gets no window either. A session is a process the agent can
-/// start again; what it is cannot be changed that way.
+/// count is kept for the agent program across its sessions (`AgentCaller.grantIdentity`): a new session of a blocked
+/// program gets no window either. A session is a process the agent can start again; what it is cannot be changed that
+/// way. Every caller the app cannot tell from other programs (no agent, one that is not signed, an interpreter running
+/// anything but a known agent's script) is counted as one program: a path or a script is as easily had as a session.
 public struct DenialLimiter: Sendable {
     public static let denials = 3
     public static let window: TimeInterval = 600
@@ -217,7 +218,9 @@ public struct DenialLimiter: Sendable {
     }
 
     /// The key the agent program's denials are counted under. A session key starts with "agent:" or "session:".
-    static func programKey(_ caller: AgentCaller) -> String { "program:\(caller.grantIdentity)" }
+    static func programKey(_ caller: AgentCaller) -> String {
+        caller.holdsLongGrants ? "program:\(caller.grantIdentity)" : "program, not told apart"
+    }
 
     /// No window for this caller: its session is blocked, or its agent program is.
     public func blocksPrompt(for caller: AgentCaller, now: Date) -> Bool {
