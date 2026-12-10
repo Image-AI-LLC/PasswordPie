@@ -23,6 +23,10 @@ public enum VaultMove {
         case differentVersionThere
         /// The source holds a record of moved items that this version cannot read, so the move could not be recorded.
         case unreadableRecord
+        /// The item, or an earlier version that would go with it, has an attachment that is not in the file's own list
+        /// of binaries: a reference to bytes the file does not hold, or a file that also keeps KDBX 3 `Meta/Binaries`.
+        /// Moving it could lose the bytes, so nothing is moved.
+        case attachmentsNotSupported
     }
 
     public struct Placed: Equatable, Sendable {
@@ -48,6 +52,22 @@ public enum VaultMove {
 
         let found = locate(id, in: from)
         guard let item = found.live.first else { throw found.trashed.isEmpty ? Problem.notFound : Problem.inRecycleBin }
+
+        // What goes: the item, its earlier versions if chosen, never the group it was in before in the source's tree.
+        guard let copy = item.element.copy() as? XMLElement else { throw KDBXError.xml("Could not copy an item.") }
+        if !keepingHistory {
+            for history in direct(copy, "History") { history.detach() }
+            for field in direct(copy, "String") where direct(field, "Key").first?.stringValue == PreviousPasswords.key {
+                field.detach()
+            }
+        }
+        var previousParents: [XMLElement] = []
+        walkElements(copy) { element in
+            if element.name == "PreviousParentGroup", element.parent?.name == "Entry" { previousParents.append(element) }
+        }
+        for element in previousParents { element.detach() }
+        guard attachmentsCarry(copy, from: from, into: into) else { throw Problem.attachmentsNotSupported }
+
         let carrier = KDBXMerger(target: into, source: from)
         let there = locate(id, in: into)
         if let existing = there.live.first {
@@ -58,13 +78,6 @@ public enum VaultMove {
             return Placed(vault: destination, alreadyThere: true)
         }
 
-        guard let copy = item.element.copy() as? XMLElement else { throw KDBXError.xml("Could not copy an item.") }
-        if !keepingHistory {
-            for history in direct(copy, "History") { history.detach() }
-            for field in direct(copy, "String") where direct(field, "Key").first?.stringValue == PreviousPasswords.key {
-                field.detach()
-            }
-        }
         guard let arriving = try carrier.cloned(copy) else { throw KDBXError.xml("Could not copy an item.") }
         let sample = into.timeSample
         writeTimes(in: arriving, like: sample)
@@ -116,7 +129,8 @@ public enum VaultMove {
     }
 
     /// Second half. The source without the item: deleted for good, not put in the Recycle Bin, listed in the file's
-    /// `DeletedObjects` as any KeePass app lists a deletion, and recorded as moved away.
+    /// `DeletedObjects` as any KeePass app lists a deletion, and recorded as moved away. Attachment bytes that only the
+    /// item named leave the file with it: one copy of a key file, not a second one nothing points at.
     public static func remove(_ id: UUID, from source: Vault, now: Date) throws -> Vault {
         guard source.preserve != nil else { throw Problem.notADatabase }
         let document = try VaultMerge.settledDocument(of: source)
@@ -126,11 +140,74 @@ public enum VaultMove {
         var moved = MovedAway(customData: document.metaCustomData())
         guard moved.isReadable else { throw Problem.unreadableRecord }
 
+        let named = binaryReferences(in: document)
         for item in found.live { item.element.detach() }
+        purgeBinaries(named.subtracting(binaryReferences(in: document)), in: document)
         try listDeletion(of: id, at: stamp, in: document)
         moved.set(id, away: true, at: stamp)
         document.setMetaCustomData(moved.text, forKey: MovedAway.customDataKey)
         return vault(of: document, from: source)
+    }
+
+    // MARK: Attachments
+
+    /// Every `Binary` reference of the element, its earlier versions' included.
+    private static func references(in element: XMLElement) -> [String] {
+        var found: [String] = []
+        walkElements(element) { value in
+            guard value.name == "Value", value.parent?.name == "Binary", let ref = value.attribute(forName: "Ref")?.stringValue else { return }
+            found.append(ref)
+        }
+        return found
+    }
+
+    /// Whether every attachment of `entry` can be carried as a merge carries one. Inline bytes travel inside the element.
+    /// A reference must name bytes in the source's inner-header binaries, and neither file may keep KDBX 3
+    /// `Meta/Binaries`, which a reference could mean instead.
+    private static func attachmentsCarry(_ entry: XMLElement, from source: KDBXPreserve, into destination: KDBXPreserve) -> Bool {
+        let refs = references(in: entry)
+        guard !refs.isEmpty else { return true }
+        if hasMetaBinaries(source) || hasMetaBinaries(destination) { return false }
+        let count = source.binaryPayloads.count
+        return refs.allSatisfy { Int($0).map { (0..<count).contains($0) } ?? false }
+    }
+
+    private static func hasMetaBinaries(_ preserve: KDBXPreserve) -> Bool {
+        preserve.document.rootElement().flatMap { direct($0, "Meta").first }.map { !direct($0, "Binaries").isEmpty } ?? false
+    }
+
+    /// The indexes of the inner header's binaries that something in the document names: any item, in the Recycle Bin
+    /// too, and any earlier version.
+    private static func binaryReferences(in preserve: KDBXPreserve) -> Set<Int> {
+        guard let root = preserve.document.rootElement() else { return [] }
+        let count = preserve.binaryPayloads.count
+        return Set(references(in: root).compactMap { Int($0) }.filter { (0..<count).contains($0) })
+    }
+
+    /// Takes the binaries at `indexes` out of the inner header and renumbers every reference to the ones after them.
+    /// Left alone in a file that also keeps `Meta/Binaries`, where a reference may mean those.
+    private static func purgeBinaries(_ indexes: Set<Int>, in preserve: KDBXPreserve) {
+        guard !indexes.isEmpty, !hasMetaBinaries(preserve), let root = preserve.document.rootElement() else { return }
+        var renumbered: [Int: Int] = [:]
+        var pieces: [InnerPiece] = []
+        var index = 0
+        for piece in preserve.pieces {
+            guard case .binary = piece else {
+                pieces.append(piece)
+                continue
+            }
+            if !indexes.contains(index) {
+                renumbered[index] = renumbered.count
+                pieces.append(piece)
+            }
+            index += 1
+        }
+        preserve.pieces = pieces
+        walkElements(root) { value in
+            guard value.name == "Value", value.parent?.name == "Binary", let ref = value.attribute(forName: "Ref"),
+                  let old = Int(ref.stringValue ?? ""), let new = renumbered[old], new != old else { return }
+            ref.stringValue = String(new)
+        }
     }
 
     // MARK: Finding the item

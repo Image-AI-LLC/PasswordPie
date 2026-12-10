@@ -92,14 +92,26 @@ final class VaultMoveTests: XCTestCase {
             .map { Int($0.timeIntervalSince1970) - 1_780_272_000 }
     }
 
-    /// Everything about the items other than `except`: their XML, as the file holds them, and their attachments' bytes.
+    /// The element's XML with each attachment reference replaced by the bytes it names in `vault`'s binaries.
+    private func withBytes(_ entry: XMLElement, in vault: Vault) -> String {
+        let payloads = vault.preserve?.binaryPayloads ?? []
+        guard let copy = entry.copy() as? XMLElement else { return "" }
+        walkElements(copy) { value in
+            guard value.name == "Value", value.parent?.name == "Binary", let ref = value.attribute(forName: "Ref") else { return }
+            ref.stringValue = Int(ref.stringValue ?? "").flatMap { payloads.indices.contains($0) ? payloads[$0].base64EncodedString() : nil } ?? "dangling"
+        }
+        return copy.xmlString
+    }
+
+    /// Everything about the items other than `except`: their XML, as the file holds them, with each attachment reference
+    /// replaced by the bytes it names (a removal may renumber the file's binaries), and their attachments' bytes.
     private func others(_ vault: Vault, except: Int) -> [String] {
         guard let file = vault.preserve?.document.rootElement() else { return [] }
         var lines: [String] = []
         walkElements(file) { candidate in
             guard candidate.name == "Entry", candidate.parent?.name == "Group",
                   let id = direct(candidate, "UUID").first.flatMap({ uuidFromBase64($0.stringValue ?? "") }), id != mergeID(except) else { return }
-            lines.append(candidate.xmlString)
+            lines.append(withBytes(candidate, in: vault))
             for name in vault.attachmentNames(of: id) {
                 lines.append("\(id) \(name)=\(vault.attachment(named: name, of: id)?.base64EncodedString() ?? "?")")
             }
@@ -497,7 +509,8 @@ final class VaultMoveTests: XCTestCase {
             XCTAssertTrue(outcome.report.changed)
         }
         XCTAssertEqual(mergeContents(one.vault), mergeContents(two.vault))
-        XCTAssertEqual(try element(0xA1, in: one.vault).xmlString, try element(0xA1, in: two.vault).xmlString)
+        // The same element, attachment references aside: each file numbers its own binaries.
+        XCTAssertEqual(try withBytes(element(0xA1, in: one.vault), in: one.vault), try withBytes(element(0xA1, in: two.vault), in: two.vault))
         // Again, with any of the copies: nothing changes, nothing is listed again.
         for again in [source, other, two.vault] {
             let outcome = try merged(again, into: one.vault)
@@ -628,11 +641,147 @@ final class VaultMoveTests: XCTestCase {
         }
     }
 
+    // MARK: The moved item's attachments leave the source
+
+    private let shared = Data("shared".utf8), historyOnly = Data("history only".utf8), binned = Data("binned".utf8)
+    private let stray = Data("stray, named by nothing".utf8), current = Data("current".utf8)
+
+    /// Binaries: 0 the item's own, 1 shared by the item and two others, 2 the item's earlier version's, 3 another item's
+    /// earlier version's, 4 an item in the Recycle Bin's, 5 named by nothing before the move, 6 another item's current.
+    private func attachmentsCopy() -> MergeCopy {
+        var copy = MergeCopy(
+            items: [
+                MergeItem(0xA1, "Deploy", modified: 20, binaries: [("deploy.pem", 0), ("shared.txt", 1)], history: [original]),
+                MergeItem(0xA2, "Shares", binaries: [("shared.txt", 1)]),
+                MergeItem(0xA3, "Shares too", binaries: [("same.txt", 1)]),
+                MergeItem(0xA4, "Has history", modified: 9, binaries: [("current.bin", 6)], history: [MergeItem(0xA4, "Has history", binaries: [("old.bin", 3)])])
+            ],
+            groups: [mergeBin([MergeItem(0xA7, "Binned", located: 3, binaries: [("binned.bin", 4)])])]
+        )
+        copy.binaries = [deployBytes, shared, oldBytes, historyOnly, binned, stray, current]
+        return copy
+    }
+
+    /// The bytes each `Binary` of the item and of its earlier versions names, by version and name.
+    private func attachmentBytes(_ id: Int, in vault: Vault) throws -> [String: Data] {
+        let payloads = vault.preserve?.binaryPayloads ?? []
+        var found: [String: Data] = [:]
+        let entry = try element(id, in: vault)
+        let versions = [entry] + direct(entry, "History").flatMap { direct($0, "Entry") }
+        for (index, version) in versions.enumerated() {
+            for binary in direct(version, "Binary") {
+                let name = direct(binary, "Key").first?.stringValue ?? ""
+                let ref = try XCTUnwrap(direct(binary, "Value").first?.attribute(forName: "Ref")?.stringValue.flatMap { Int($0) })
+                found["\(index) \(name)"] = payloads.indices.contains(ref) ? payloads[ref] : Data("dangling".utf8)
+            }
+        }
+        return found
+    }
+
+    func testRemoveTakesTheBytesOnlyTheMovedItemNamedOutOfTheFile() throws {
+        let source = try attachmentsCopy().vault()
+        let before = try [0xA2, 0xA3, 0xA4, 0xA7].map { try attachmentBytes($0, in: source) }
+        let vault = try reopen(try VaultMove.remove(mergeID(0xA1), from: source, now: mergeDate(moveTime)))
+
+        // The item's own bytes and its earlier version's are gone; what anything else names stays, and so does what
+        // nothing named before the move: only this removal's leftovers are taken out.
+        XCTAssertEqual(vault.preserve?.binaryPayloads, [shared, historyOnly, binned, stray, current])
+        XCTAssertEqual(try [0xA2, 0xA3, 0xA4, 0xA7].map { try attachmentBytes($0, in: vault) }, before)
+        XCTAssertEqual(vault.attachment(named: "shared.txt", of: mergeID(0xA2)), shared)
+        XCTAssertEqual(vault.attachment(named: "same.txt", of: mergeID(0xA3)), shared)
+        XCTAssertEqual(vault.attachment(named: "current.bin", of: mergeID(0xA4)), current)
+        XCTAssertEqual(try attachmentBytes(0xA4, in: vault)["1 old.bin"], historyOnly)
+        XCTAssertEqual(try attachmentBytes(0xA7, in: vault)["0 binned.bin"], binned)
+    }
+
+    /// The source merged with an older copy of itself that still has the item, unchanged: the deletion removes it either
+    /// way. Merged into the source, the bytes do not come back. Merged into the older copy, that copy's pool keeps them,
+    /// named by nothing, as a merge keeps the bytes of any item a deletion removes (the merge never purges).
+    func testMergingWithAnOlderCopyDoesNotBringTheItemBack() throws {
+        let older = try attachmentsCopy().vault()
+        let removed = try reopen(try VaultMove.remove(mergeID(0xA1), from: try attachmentsCopy().vault(), now: mergeDate(moveTime)))
+        let intoSource = try merged(older, into: removed)
+        XCTAssertEqual(elements(mergeID(0xA1), in: intoSource.vault), [])
+        XCTAssertFalse(intoSource.report.changed)
+        XCTAssertEqual(intoSource.vault.preserve?.binaryPayloads.contains(deployBytes), false)
+        XCTAssertEqual(intoSource.vault.preserve?.binaryPayloads.contains(oldBytes), false)
+
+        let intoOlder = try merged(removed, into: older)
+        XCTAssertEqual(elements(mergeID(0xA1), in: intoOlder.vault), [])
+        XCTAssertEqual(intoOlder.vault.preserve?.binaryPayloads.contains(deployBytes), true, "the older copy's own pool, as merges leave it")
+        XCTAssertEqual(mergeContents(intoSource.vault), mergeContents(intoOlder.vault))
+    }
+
+    // MARK: Attachments the file's binaries do not hold
+
+    private let metaBinaries = "<Binaries><Binary ID=\"0\" Compressed=\"False\">ZGF0YQ==</Binary></Binaries>"
+
+    func testAnAttachmentNotInTheFilesBinariesIsRefusedBeforeAnythingIsMoved() throws {
+        let destination = try destinationCopy().vault()
+        func refused(_ copy: MergeCopy, into: Vault? = nil, keepingHistory: Bool = true, line: UInt = #line) throws {
+            XCTAssertThrowsError(try VaultMove.place(mergeID(0xA1), from: try copy.vault(), into: into ?? destination, keepingHistory: keepingHistory, now: mergeDate(moveTime)), line: line) {
+                XCTAssertEqual($0 as? VaultMove.Problem, .attachmentsNotSupported, line: line)
+            }
+        }
+        // A KDBX 3 style `Meta/Binaries` in the source, which a reference might mean.
+        var oldStyle = sourceCopy()
+        oldStyle.metaExtra += metaBinaries
+        try refused(oldStyle)
+        // A reference to bytes the file does not hold.
+        var dangling = sourceCopy(item: MergeItem(0xA1, "Deploy", modified: 20, binaries: [("gone.pem", 9)]))
+        dangling.binaries = []
+        try refused(dangling)
+        // In an earlier version only: refused with the history, moved without it.
+        let inHistory = sourceCopy(item: MergeItem(0xA1, "Deploy", modified: 20, history: [MergeItem(0xA1, "Deploy", binaries: [("gone.pem", 9)])]))
+        try refused(inHistory)
+        let current = try VaultMove.place(mergeID(0xA1), from: try inHistory.vault(), into: destination, keepingHistory: false, now: mergeDate(moveTime))
+        XCTAssertNotNil(current.vault.item(0xA1))
+        // A destination with `Meta/Binaries`, where a new reference could mean those.
+        var oldDestination = destinationCopy()
+        oldDestination.metaExtra += metaBinaries
+        try refused(sourceCopy(), into: try oldDestination.vault())
+        // An item without attachments still moves from such a file.
+        var plain = sourceCopy(item: MergeItem(0xA1, "Deploy", modified: 20))
+        plain.metaExtra += metaBinaries
+        let moved = try reopen(try VaultMove.place(mergeID(0xA1), from: try plain.vault(), into: destination, keepingHistory: true, now: mergeDate(moveTime)).vault)
+        XCTAssertEqual(moved.item(0xA1)?.title, "Deploy")
+    }
+
+    /// A reference in such a file may mean `Meta/Binaries`: nothing is renumbered or taken out there.
+    func testRemoveLeavesTheBinariesOfAFileThatAlsoKeepsMetaBinaries() throws {
+        var oldStyle = sourceCopy()
+        oldStyle.metaExtra += metaBinaries
+        let vault = try reopen(try VaultMove.remove(mergeID(0xA1), from: try oldStyle.vault(), now: mergeDate(moveTime)))
+        XCTAssertNil(vault.item(0xA1))
+        XCTAssertEqual(vault.preserve?.binaryPayloads, [deployBytes, mailBytes, oldBytes])
+        XCTAssertEqual(vault.attachment(named: "mail.pem", of: mergeID(0xA2)), mailBytes)
+    }
+
+    func testAnAttachmentHeldInTheItemItselfComesWithIt() throws {
+        let zipped = try gzipCompress(Data("zipped key".utf8)).base64EncodedString()
+        let item = MergeItem(0xA1, "Deploy", modified: 20, extra: "<Binary><Key>inline.pem</Key><Value>\(Data("inline key".utf8).base64EncodedString())</Value></Binary><Binary><Key>zipped.pem</Key><Value Compressed=\"True\">\(zipped)</Value></Binary>")
+        let vault = try reopen(try VaultMove.place(mergeID(0xA1), from: try sourceCopy(item: item).vault(), into: try destinationCopy().vault(), keepingHistory: true, now: mergeDate(moveTime)).vault)
+        XCTAssertEqual(vault.attachment(named: "inline.pem", of: mergeID(0xA1)), Data("inline key".utf8))
+        XCTAssertEqual(vault.attachment(named: "zipped.pem", of: mergeID(0xA1)), Data("zipped key".utf8))
+        XCTAssertEqual(vault.preserve?.binaryPayloads, [theirBytes])
+    }
+
+    func testThePreviousParentGroupOfAnotherDatabaseIsNotCarried() throws {
+        let previous = "<PreviousParentGroup>\(base64UUID(mergeID(0x10)))</PreviousParentGroup>"
+        var item = moving
+        item.extra += previous
+        item.history = [MergeItem(0xA1, "Deploy", password: "v1", modified: 10, extra: previous)]
+        let vault = try reopen(try VaultMove.place(mergeID(0xA1), from: try sourceCopy(item: item).vault(), into: try destinationCopy().vault(), keepingHistory: true, now: mergeDate(moveTime)).vault)
+        var found: [XMLElement] = []
+        walkElements(try element(0xA1, in: vault)) { if $0.name == "PreviousParentGroup" { found.append($0) } }
+        XCTAssertEqual(found, [])
+        XCTAssertEqual(vault.historyPasswords(0xA1), ["v1"])
+    }
+
     // MARK: KeePassXC
 
-    /// KeePassXC opens a destination written by `place` and a source written by `remove`. The one thing it notes is that
-    /// the source still holds the moved item's attachment bytes, which no item names any more: a save does not drop
-    /// binaries from the pool, so the indexes of every other attachment stay as they are.
+    /// KeePassXC opens a destination written by `place` and a source written by `remove` and says nothing, in particular
+    /// not that a binary is named by no item: the moved item's attachment bytes left the source.
     func testKeePassXCOpensBothFilesOfAMove() throws {
         let cli = ["/opt/homebrew/bin/keepassxc-cli", "/usr/local/bin/keepassxc-cli", "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli"]
             .first { FileManager.default.isExecutableFile(atPath: $0) }
@@ -644,7 +793,7 @@ final class VaultMoveTests: XCTestCase {
         var item = moving
         item.extra = "<Tags>ops;keys</Tags><CustomIconUUID>\(base64UUID(mergeID(0xC1)))</CustomIconUUID>"
         let moved = try move(from: try sourceCopy(item: item).vault(), into: try destinationCopy(bin: [MergeItem(0xA1, "Deploy", password: "binned", modified: 12, located: 13)]).vault())
-        let notes = ["destination": [String](), "source": ["KdbxXmlReader::readDatabase: found unused key \"0\"", "KdbxXmlReader::readDatabase: found unused key \"2\""]]
+        let notes = ["destination": [String](), "source": [String]()]
         for (name, vault, expect, absent) in [("destination", moved.destination, "Deploy", ""), ("source", moved.source, "Mail", "Deploy")] {
             var saved = vault
             let url = directory.appendingPathComponent("\(name).kdbx")
