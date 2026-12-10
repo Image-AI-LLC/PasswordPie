@@ -776,6 +776,10 @@ login password. Checked on the M2 (a MacBook Air with Touch ID) on 2026-11-20: t
 by an agent: that macOS shows the password sheet in a Screen Sharing session and takes the password typed there. The
 owner tries it once (the demo script in UX.md, step 7).
 
+**Approving from another Mac.** Planned for 0.4.0, not built: when this Mac's setting for it is on, a run that could
+hold a standing permission and that nobody answers within the 2 minutes is recorded in the database and approved on the
+Mac the owner is at ([WAITING_REQUESTS.md](WAITING_REQUESTS.md)). Until then such a request answers `timeout`.
+
 **Activity from another Mac (R2.5).** The activity file is on the Mac where the request was made, one JSON line each,
 no values. From the owner's Mac:
 
