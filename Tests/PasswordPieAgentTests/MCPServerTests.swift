@@ -20,6 +20,7 @@ final class MCPServerTests: XCTestCase {
     private var logins = FakeLogins()
     /// Where `passwordpie_save` proposals go.
     private var saves: FakeSaves!
+    private var broker: VaultBroker?
     /// Every request the MCP server sent to the app.
     private var sent: [AgentRequest] = []
     private let planted = "planted-secret-4b7d2a"
@@ -56,6 +57,7 @@ final class MCPServerTests: XCTestCase {
         let broker = VaultBroker(vault: vault, approver: approver, grants: grants, activity: activity) { true }
         broker.logins = logins
         broker.saves = saves
+        self.broker = broker
         server = AgentServer(handler: { [unowned self] request, caller in
             sent.append(request)
             return await broker.handle(request, from: caller)
@@ -155,17 +157,27 @@ final class MCPServerTests: XCTestCase {
 
     // MARK: passwordpie_save
 
-    /// The command's output is the value: it goes to the app as a save, and the result never holds it, nor does anything
-    /// the window or Activity was given. Its standard error is returned with the value concealed.
-    func testSaveRunsTheCommandAndStoresWhatItPrintsWithoutReturningIt() async throws {
-        let made = "PLANTED-mcp-made-\(UUID().uuidString.prefix(8))"
-        approver.onPresent = { [unowned self] _ in DispatchQueue.main.async { self.approver.answer(.allow([0])) } }
+    /// The owner approves the command before it runs; its output is the value: it goes to the app with the approval's
+    /// ticket, and the result never holds it, nor does anything the window or Activity was given. Its standard error is
+    /// returned with the value concealed.
+    func testSaveRunsTheCommandOnlyAfterApprovalAndStoresWhatItPrintsWithoutReturningIt() async throws {
+        let suffix = "made-\(UUID().uuidString.prefix(8))"
+        let made = "PLANTED-mcp-" + suffix
+        let marker = folder.appendingPathComponent("ran")
+        var ranBeforeApproval: Bool?
+        approver.onPresent = { [unowned self] _ in
+            ranBeforeApproval = FileManager.default.fileExists(atPath: marker.path)
+            DispatchQueue.main.async { self.approver.answer(.allow([0])) }
+        }
         try await connect()
+        // The command makes the value: it is not in the command's own text, which the window and Activity show.
+        let script = "echo x >> '\(marker.path)'; v=$(printf '%s%s' PLANTED-mcp- \(suffix)); printf '%s\\n' \"$v\"; echo \"made $v\" >&2"
         let result = try await call("passwordpie_save", [
-            "ref": "pp://Agents/Shop/API key", "cwd": inside.path, "reason": "new key",
-            "command": ["sh", "-c", "printf '%s\\n' '\(made)'; echo \"made \(made)\" >&2"],
+            "ref": "pp://Agents/Shop/API key", "cwd": inside.path, "reason": "new key", "command": ["sh", "-c", script],
         ])
         XCTAssertFalse(result.isError, result.text)
+        XCTAssertEqual(ranBeforeApproval, false, "nothing ran before the owner approved")
+        XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "x\n", "it ran once")
         XCTAssertEqual(result.structured["outcome"] as? String, "saved")
         XCTAssertEqual(result.structured["change"] as? String, "new item")
         XCTAssertEqual(result.structured["exitCode"] as? Int, 0)
@@ -173,29 +185,66 @@ final class MCPServerTests: XCTestCase {
         XCTAssertFalse(result.raw.contains(made), "the value is not in the result")
         let item = try XCTUnwrap(vault.agentSharedItems().first { $0.title == "Shop" })
         XCTAssertEqual(vault.values[item.id]?[.custom("API key")], Data(made.utf8), "stored without its line break")
-        XCTAssertEqual(sent.map(\.type), [.save, .save], "asked without a value before it ran, then saved")
-        XCTAssertEqual(sent.first?.validateOnly, true)
+        XCTAssertEqual(approver.prompts.count, 1, "one window")
+        let prompt = try XCTUnwrap(approver.prompts.first)
+        XCTAssertEqual(prompt.command, "sh -c " + "'" + script.replacingOccurrences(of: "'", with: "'\\''") + "'")
+        XCTAssertEqual(prompt.program, "/bin/sh")
+        XCTAssertEqual(prompt.rows.map(\.title), ["Shop"])
+        XCTAssertEqual(prompt.via, "through MCP; the client says it is “test-client 9.9”")
+        XCTAssertEqual(sent.map(\.type), [.save, .save], "approved, then the output")
+        XCTAssertEqual(sent.first?.argv, ["sh", "-c", script])
+        XCTAssertEqual(sent.first?.program, "/bin/sh")
+        XCTAssertEqual(sent.first?.commandSeconds, 120)
         XCTAssertNil(sent.first?.value)
+        XCTAssertNil(sent.first?.base64)
+        XCTAssertNil(sent.first?.ticket)
+        XCTAssertNil(sent.first?.wait, "it waits for an unlock as any request")
+        XCTAssertNotNil(sent.last?.ticket)
+        XCTAssertEqual(sent.last?.value, made)
+        XCTAssertNil(sent.last?.argv, "the command is not part of the second request")
         XCTAssertEqual(sent.last?.client, "mcp")
-        XCTAssertNil(sent.last?.argv, "the command is not part of the request")
-        XCTAssertEqual(approver.prompts.first?.via, "through MCP; the client says it is “test-client 9.9”")
+        XCTAssertEqual(activity.records.map(\.outcome), [.commandApproved, .saved])
         let everything = approver.prompts.map { String(describing: $0) }.joined()
             + activity.records.map { String(decoding: (try? JSONEncoder().encode($0)) ?? Data(), as: UTF8.self) }.joined()
         XCTAssertFalse(everything.contains(made))
     }
 
-    func testSaveRunsNothingWhileLocked() async throws {
-        vault.locked = true
+    /// Rejected, not answered, locked, or over a limit: the command does not run, and the agent is told so.
+    func testSaveRunsNothingUnlessTheOwnerApproves() async throws {
         let marker = folder.appendingPathComponent("ran")
+        let command = ["sh", "-c", "touch '\(marker.path)'; echo PLANTED-x"]
         try await connect()
-        let result = try await call("passwordpie_save", [
-            "ref": "pp://Agents/Shop/API key", "cwd": inside.path, "command": ["sh", "-c", "touch '\(marker.path)'; echo PLANTED-x"],
-        ])
-        XCTAssertTrue(result.isError)
-        XCTAssertTrue(result.text.hasPrefix("locked: "), result.text)
-        XCTAssertTrue(result.text.contains("Nothing was run."))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the command did not run")
-        XCTAssertEqual(sent.map(\.type), [.save])
+        approver.onPresent = { [unowned self] _ in DispatchQueue.main.async { self.approver.answer(.deny) } }
+        let denied = try await call("passwordpie_save", ["ref": "pp://Agents/A", "cwd": inside.path, "command": command])
+        XCTAssertTrue(denied.text.hasPrefix("denied: "), denied.text)
+        XCTAssertTrue(denied.text.contains("Nothing was run."), denied.text)
+        approver.onPresent = { [unowned self] _ in
+            vault.locked = true
+            DispatchQueue.main.async { self.approver.answer(.dismissed) }
+        }
+        let locked = try await call("passwordpie_save", ["ref": "pp://Agents/B", "cwd": inside.path, "command": command])
+        XCTAssertTrue(locked.text.hasPrefix("locked: "), locked.text)
+        XCTAssertTrue(locked.text.contains("Nothing was run."), locked.text)
+        vault.locked = false
+        approver.onPresent = { [unowned self] _ in DispatchQueue.main.async { self.approver.answer(.later) } }
+        let unanswered = try await call("passwordpie_save", ["ref": "pp://Agents/C", "cwd": inside.path, "command": command])
+        XCTAssertTrue(unanswered.text.hasPrefix("timeout: "), unanswered.text)
+        XCTAssertTrue(unanswered.text.contains("Nothing was run."), unanswered.text)
+        for index in 0..<AgentProposals.maxPending { saves.kept.append(Self.waiting(index)) }
+        let full = try await call("passwordpie_save", ["ref": "pp://Agents/D", "cwd": inside.path, "command": command])
+        XCTAssertTrue(full.text.hasPrefix("too-many-requests: "), full.text)
+        XCTAssertTrue(full.text.contains("20 saves already wait"), full.text)
+        XCTAssertTrue(full.text.contains("Nothing was run."), full.text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the command never ran")
+        XCTAssertTrue(sent.allSatisfy { $0.ticket == nil && $0.savedBytes == nil }, "no second request")
+        XCTAssertEqual(approver.prompts.count, 3, "over the limit, no window")
+    }
+
+    private static func waiting(_ index: Int) -> AgentProposal {
+        AgentProposal(
+            id: "W\(index)", created: Date(), mac: "m", agent: "other\(index)", agentName: "a", signature: "s", project: "/p", reason: nil, via: nil,
+            item: nil, folder: ["Agents"], title: "W\(index)", field: .password, change: .newItem, value: Data("PLANTED-w".utf8)
+        )
     }
 
     func testSaveRunsNothingWhenTheAppWouldRefuseIt() async throws {
@@ -209,6 +258,7 @@ final class MCPServerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the command did not run")
         XCTAssertEqual(sent.map(\.type), [.save])
         XCTAssertTrue(saves.kept.isEmpty)
+        XCTAssertTrue(approver.prompts.isEmpty)
     }
 
     func testSaveRunsNothingForASessionWithTooManyDenialsAndSaysToWait() async throws {
@@ -224,28 +274,54 @@ final class MCPServerTests: XCTestCase {
         ])
         XCTAssertTrue(blocked.text.hasPrefix("too-many-requests: "), blocked.text)
         XCTAssertTrue(blocked.text.contains("Wait 10 minutes"), blocked.text)
+        XCTAssertTrue(blocked.text.contains("Nothing was run."), blocked.text)
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "the command did not run")
     }
 
-    func testAFailingCommandSavesNothing() async throws {
+    /// An approved command that fails saves nothing: the app hears that it failed, and Activity has both lines.
+    func testAFailingCommandSavesNothingAndActivitySaysSo() async throws {
+        allowEverything()
         try await connect()
         let failed = try await call("passwordpie_save", [
-            "ref": "pp://Agents/Shop/API key", "cwd": inside.path, "command": ["sh", "-c", "echo PLANTED-half; echo 'went wrong: PLANTED-half' >&2; exit 3"],
+            "ref": "pp://Agents/Shop/API key", "cwd": inside.path,
+            "command": ["sh", "-c", "v=$(printf '%s%s' PLANTED -half); echo $v; echo \"went wrong: $v\" >&2; exit 3"],
         ])
         XCTAssertTrue(failed.isError)
         XCTAssertTrue(failed.text.contains("exited with 3"), failed.text)
         XCTAssertFalse(failed.raw.contains("PLANTED-half"), "what it printed is concealed in its error output too")
+        XCTAssertEqual(sent.map(\.commandFailed), [nil, .exit])
+        XCTAssertNil(sent.last?.savedBytes, "no value reached the app")
+        XCTAssertEqual(activity.records.map(\.outcome), [.commandApproved, .commandFailed])
         let empty = try await call("passwordpie_save", ["ref": "pp://Agents/Shop/API key", "cwd": inside.path, "command": ["true"]])
         XCTAssertTrue(empty.isError)
-        XCTAssertEqual(sent.map(\.type), [.save, .save], "no save with a value reached the app")
-        XCTAssertEqual(sent.compactMap(\.validateOnly), [true, true])
+        XCTAssertEqual(sent.last?.commandFailed, .unusable)
         XCTAssertTrue(saves.kept.isEmpty)
+        XCTAssertTrue(sent.allSatisfy { $0.savedBytes == nil })
+        XCTAssertNil(vault.agentSharedItems().first { $0.title == "Shop" })
+        let everything = activity.records.map { String(decoding: (try? JSONEncoder().encode($0)) ?? Data(), as: UTF8.self) }.joined()
+        XCTAssertFalse(everything.contains("PLANTED-half"))
     }
 
-    func testASaveNobodyAnswersIsPendingAndStatusListsIt() async throws {
-        approver.onPresent = { [unowned self] _ in DispatchQueue.main.async { self.approver.answer(.dismissed) } }
+    /// The database locked after the owner approved: the output waits in the list rather than going into the item.
+    func testASaveApprovedBeforeALockWaitsForTheOwner() async throws {
+        approver.onPresent = { [unowned self] _ in DispatchQueue.main.async { self.approver.answer(.allow([0])) } }
         try await connect()
-        let result = try await call("passwordpie_save", ["ref": "pp://Agents/Later", "cwd": inside.path, "command": ["echo", "PLANTED-later"]])
+        let marker = folder.appendingPathComponent("go")
+        // The command waits for the test to lock and unlock the database before it prints.
+        let task = Task { @MainActor in
+            try await self.call("passwordpie_save", [
+                "ref": "pp://Agents/Later", "cwd": self.inside.path,
+                "command": ["sh", "-c", "while [ ! -f '\(marker.path)' ]; do sleep 0.05; done; echo PLANTED-later"],
+            ])
+        }
+        let approved = await eventually(timeout: 10) { self.activity.records.contains { $0.outcome == .commandApproved } }
+        XCTAssertTrue(approved)
+        vault.locked = true
+        broker?.vaultStateChanged()
+        vault.locked = false
+        broker?.vaultStateChanged()
+        FileManager.default.createFile(atPath: marker.path, contents: Data())
+        let result = try await task.value
         XCTAssertFalse(result.isError, result.text)
         XCTAssertEqual(result.structured["outcome"] as? String, "pending")
         let id = try XCTUnwrap(result.structured["proposal"] as? String)
@@ -255,6 +331,28 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(proposals.compactMap { $0["id"] as? String }, [id])
         XCTAssertEqual(proposals.first?["state"] as? String, "pending")
         XCTAssertFalse(status.raw.contains("PLANTED"))
+        XCTAssertEqual(approver.prompts.count, 1)
+    }
+
+    /// A save request with no value, no command and no approval, as an older `passwordpie_save` sends to ask: nothing runs.
+    func testTheQuestionWithoutAValueIsGone() throws {
+        let fields = Mirror(reflecting: AgentRequest(type: .save, id: 1)).children.compactMap(\.label)
+        XCTAssertFalse(fields.contains("validateOnly"))
+        let old = Data(#"{"type":"save","id":1,"secrets":[{"ref":"pp://Agents/A","as":"save"}],"validateOnly":true,"wait":0}"#.utf8)
+        XCTAssertNotNil(AgentCoding.decode(AgentRequest.self, from: old), "an older request still reads, and is answered usage")
+    }
+
+    /// passwordpie_run with no reference is refused before the app is asked: it is not a way to run a command.
+    func testRunWithNoReferenceIsRefusedAndRunsNothing() async throws {
+        let marker = folder.appendingPathComponent("ran")
+        try await connect()
+        let result = try await call("passwordpie_run", ["command": ["sh", "-c", "touch '\(marker.path)'"], "cwd": inside.path])
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.text.hasPrefix("usage: "), result.text)
+        XCTAssertTrue(result.text.contains("needs at least one secret"), result.text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(approver.prompts.isEmpty)
     }
 
     func testUnknownToolsAndOptionsAreRefused() async throws {

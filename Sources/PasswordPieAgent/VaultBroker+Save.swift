@@ -1,10 +1,16 @@
 import Foundation
+import Security
 
 // `save`: an agent hands PasswordPie a value it made (`passwordpie save`, `passwordpie_save`). See docs/AGENTS.md,
-// "Saving a secret". The value is kept as a proposal in the agents database, the owner sees where it goes (folder, title,
-// field, new or a change) and never the value, and only the owner's Save, with Touch ID, writes it into an item. No
-// standing permission covers a save, and none is made by one. The answer never says anything about the value an item
-// holds now.
+// "Saving a secret". The owner is asked first and sees where it goes (folder, title, field, new or a change), never the
+// value; only the owner's Save, with Touch ID, writes it into an item. Nothing is kept before the owner answers: Decide
+// Later, a window nobody answered, or a Mac that keeps the agents database unlocked with nobody at it keep it waiting in
+// the agents database, within the limits in `AgentProposals`. No standing permission covers a save, and none is made by
+// one. The answer never says anything about the value an item holds now.
+//
+// `passwordpie_save` runs a command and saves what it prints, in two requests: the command is approved first (a window
+// that shows it, no value yet), and the answer carries a ticket; the request with the command's output, or with why it
+// failed, carries the ticket back and opens no second window.
 
 extension VaultBroker {
     /// Where a save goes.
@@ -15,33 +21,37 @@ extension VaultBroker {
     }
 
     func save(_ request: AgentRequest, caller: AgentCaller) async -> AgentResponse {
+        let asked = request.secrets ?? []
+        let argv = request.argv ?? []
+        // `passwordpie_save` before its command runs: the command, no value.
+        let command = request.ticket == nil && request.savedBytes == nil && !argv.isEmpty
+        let shownCommand = command ? Self.saveCommandText(argv) : nil
         func refuse(_ code: AgentErrorCode, _ outcome: AgentOutcome, detail: String? = nil, ref: String? = nil, refs: [String]? = nil, items: [String] = []) -> AgentResponse {
-            log(request, caller: caller, outcome: outcome, items: items, delivery: [])
+            logSave(request, caller: caller, outcome: outcome, command: shownCommand, items: items, delivery: [])
             var answer = AgentResponse.error(code, id: request.id, ref: ref, refs: refs)
             answer.detail = detail
             return answer
         }
-        let asked = request.secrets ?? []
         guard let saves else { return refuse(.usage, .usage, detail: "This copy of PasswordPie cannot save secrets.") }
         guard asked.count == 1, asked[0].delivery == .save else {
             return refuse(.usage, .usage, detail: "save takes one reference: where the value goes.")
         }
         let ref = asked[0].ref
         guard let reference = try? AgentReference(ref) else { return refuse(.usage, .usage, ref: ref, items: [ref]) }
-        let validating = request.validateOnly == true
+        if let ticket = request.ticket { return await saveOutput(request, caller: caller, ticket: ticket, ref: ref, saves: saves) }
         let bytes = request.savedBytes ?? Data()
-        if !validating {
+        if !command {
+            // Also what a request of an older `passwordpie_save` gets, which asked without a value: nothing runs.
             guard !bytes.isEmpty else {
                 return refuse(.usage, .usage, detail: "Nothing to save: the value was empty.", ref: ref, items: [ref])
             }
-            guard bytes.count <= AgentConstants.maxSaveBytes else {
-                return refuse(.usage, .usage, detail: "The value is larger than \(AgentConstants.maxSaveBytes / 1024) KiB.", ref: ref, items: [ref])
-            }
+            if let problem = Self.unsavableValue(bytes) { return refuse(.usage, .usage, detail: problem, ref: ref, items: [ref]) }
         }
         if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: [ref]) }
-        // The question before a command runs opens no window: locked is its answer.
-        if validating, vault.agentVaultLocked { return refuse(.locked, .locked, items: [ref]) }
-        guard await waitForUnlock(request, caller: caller, count: 1) else { return refuse(.locked, .locked, items: [ref]) }
+        guard await waitForUnlock(request, caller: caller, count: 1) else {
+            // The tool hung up while it waited: nothing is kept, and the line says so as for a use.
+            return Task.isCancelled ? refuse(.timeout, .timedOut, items: [ref]) : refuse(.locked, .locked, items: [ref])
+        }
 
         let target: SaveTarget
         switch Self.saveTarget(reference, in: vault.agentSharedItems()) {
@@ -65,7 +75,7 @@ extension VaultBroker {
         if named.contains(where: Self.hasMisleadingCharacter) {
             return refuse(.usage, .usage, detail: "A name in the reference holds a control or direction-changing character.", ref: ref, items: [ref])
         }
-        if validating {} else if case .attachment = field {} else if String(data: bytes, encoding: .utf8) == nil {
+        if !command, !field.isAttachment, String(data: bytes, encoding: .utf8) == nil {
             return refuse(.usage, .usage, detail: "The value is not text. Save a file as an attachment: …/attachment/<name>.", ref: ref, items: [ref])
         }
         // Whether the field holds something now decides the words "a change", never the answer's: the agent hears the
@@ -77,42 +87,39 @@ extension VaultBroker {
         } else {
             change = .newItem
         }
-        let kept = saves.proposals ?? []
-        let now = clock()
-        func tooMany() -> AgentResponse {
-            refuse(.tooManyRequests, .tooManyRequests, detail: "\(AgentProposals.maxPending) saves already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again.", items: [ref])
+        let place = SavePlace(item: existing?.id, folder: folder, title: title, field: field, change: change)
+        let labels = [place.label]
+        let delivery = [Self.saveDelivery(change)]
+        // Over a limit nobody is asked: the owner would see a window whose Decide Later cannot be kept.
+        func overLimit() -> AgentResponse? {
+            AgentProposals(saves.proposals ?? []).refusal(keepingFor: caller.grantIdentity, now: clock()).flatMap { refusal in
+                Self.limitText(refusal).map { refuse(.tooManyRequests, .tooManyRequests, detail: $0, items: labels) }
+            }
         }
-        guard kept.filter({ $0.state == .pending }).count < AgentProposals.maxPending else { return tooMany() }
-        // Asked before a command runs: it would be accepted, and nothing is kept.
-        if validating { return AgentResponse(type: request.type.rawValue, id: request.id) }
-        let proposal = AgentProposal(
-            id: AgentProposal.newID(avoiding: Set(kept.map(\.id))), created: now, mac: mac, agent: caller.grantIdentity,
+        if let over = overLimit() { return over }
+        let proposal = command ? nil : AgentProposal(
+            id: AgentProposal.newID(avoiding: Set((saves.proposals ?? []).map(\.id))), created: clock(), mac: mac, agent: caller.grantIdentity,
             agentName: caller.agentName, signature: caller.signatureText, project: caller.project,
             reason: request.reason.flatMap { $0.isEmpty ? nil : $0 }, via: request.client == "mcp" ? "MCP" : nil,
             item: existing?.id, folder: folder, title: title, field: field, change: change, value: bytes
         )
-        let labels = [proposal.logLabel]
-        let delivery = [Self.saveDelivery(change)]
-        switch await saves.propose(proposal) {
-        case .kept: break
-        case .full: return tooMany()
-        case .notWritten:
-            return refuse(.appUnavailable, .usage, detail: "PasswordPie could not write the agents database, so nothing was saved.", items: labels)
+        func keep(_ proposal: AgentProposal) async -> AgentResponse {
+            await keepWaiting(proposal, request: request, caller: caller, command: nil, saves: saves)
         }
-        func pending() -> AgentResponse {
-            log(request, caller: caller, outcome: .waiting, items: labels, delivery: delivery)
-            var answer = AgentResponse(type: request.type.rawValue, id: request.id)
-            answer.save = AgentSaveAnswer(outcome: .pending, proposal: proposal.id)
-            return answer
-        }
+        // Nobody sits at this Mac: the save waits in the list, and no window opens that nobody would answer.
+        if let proposal, isUnattended() { return await keep(proposal) }
 
-        // One window at a time per agent session, as for a use. The proposal is kept from here on, whatever happens.
+        // One window at a time per agent session, as for a use.
         await acquire(caller.sessionKey)
         defer { release(caller.sessionKey) }
-        if Task.isCancelled || vault.agentVaultLocked || limiter.isBlocked(caller.sessionKey, now: clock()) { return pending() }
+        if Task.isCancelled { return refuse(.timeout, .timedOut, items: labels) }
+        if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: labels) }
+        if vault.agentVaultLocked { return refuse(.locked, .locked, items: labels) }
+        if let over = overLimit() { return over }
         let prompt = AgentApprovalPrompt(
             id: UUID(), kind: .save, raw: false, agent: caller.agentName, signature: caller.signatureText, agentPID: caller.agent?.pid,
-            startedIn: Self.startedIn(caller), command: nil, program: nil, project: caller.project, reason: proposal.reason,
+            startedIn: Self.startedIn(caller), command: shownCommand, program: command ? request.program.map(Self.spelledOut) : nil,
+            project: caller.project, reason: request.reason.flatMap { $0.isEmpty ? nil : $0 },
             rows: [AgentApprovalRow(
                 title: title, folder: folder.joined(separator: "/"), field: field.label, delivery: .save, name: nil, tooShortToMask: false,
                 note: Self.changeText(change), item: existing?.id
@@ -120,29 +127,219 @@ extension VaultBroker {
             // A save is never a standing permission's start, and none covers one.
             lasting: .notOffered, via: Self.viaText(request)
         )
-        switch await ask(prompt) {
+        let decision = await ask(prompt)
+        switch decision {
         case .allow, .allowLasting:
-            switch await saves.save(proposal.id) {
+            guard let proposal else {
+                if vault.agentVaultLocked { return refuse(.locked, .locked, items: labels) }
+                guard let approved = approveCommand(request, caller: caller, ref: ref, place: place, command: shownCommand) else {
+                    return refuse(.appUnavailable, .usage, detail: "PasswordPie could not make an approval for the command.", items: labels)
+                }
+                return approved
+            }
+            switch await saves.saveNow(proposal) {
             case .saved(let item, let done):
-                log(request, caller: caller, outcome: .saved, items: labels, delivery: [Self.saveDelivery(done)])
+                logSave(request, caller: caller, outcome: .saved, command: nil, items: labels, delivery: [Self.saveDelivery(done)])
                 var answer = AgentResponse(type: request.type.rawValue, id: request.id)
                 answer.save = AgentSaveAnswer(
                     outcome: .saved, proposal: proposal.id, ref: AgentReference.id(item, field: field == .password ? nil : field), change: done
                 )
                 return answer
             case .failed:
-                // The item went away or the database could not be written: it stays in the list, where the owner sees why.
-                return pending()
+                // The item went away or is no longer shared: it waits in the list instead, where the owner sees why.
+                return await keep(proposal)
             }
         case .deny:
             limiter.recordDenial(caller.sessionKey, now: clock())
-            // Rejected, even if the write fails: the agent is told so, and the owner's list still offers Reject.
-            _ = await saves.reject(proposal.id)
-            log(request, caller: caller, outcome: .rejected, items: labels, delivery: delivery)
+            logSave(request, caller: caller, outcome: .rejected, command: shownCommand, items: labels, delivery: delivery)
             return .error(.denied, id: request.id)
-        case .dismissed:
-            return pending()
+        case .dismissed, .later:
+            // Decide Later is the owner's answer. A command's window has none: there is no value yet.
+            if decision == .later, let proposal { return await keep(proposal) }
+            // `ask` answers dismissed for a hang-up, a lock and two minutes without an answer. Only the last keeps a value.
+            if Task.isCancelled { return refuse(.timeout, .timedOut, items: labels) }
+            if vault.agentVaultLocked { return refuse(.locked, .locked, items: labels) }
+            guard let proposal else { return refuse(.timeout, .timedOut, items: labels) }
+            return await keep(proposal)
         }
+    }
+
+    /// Why the value cannot be saved (empty, or too large), or nil. Whether it must be text depends on the field.
+    private static func unsavableValue(_ bytes: Data) -> String? {
+        if bytes.isEmpty { return "Nothing to save: the value was empty." }
+        if bytes.count > AgentConstants.maxSaveBytes { return "The value is larger than \(AgentConstants.maxSaveBytes / 1024) KiB." }
+        return nil
+    }
+
+    /// Keeps `proposal` waiting for the owner, within the limits, and answers pending.
+    private func keepWaiting(_ proposal: AgentProposal, request: AgentRequest, caller: AgentCaller, command: String?, saves: AgentSaveStore) async -> AgentResponse {
+        let labels = [proposal.logLabel]
+        let result = await saves.propose(proposal)
+        if result == .kept {
+            logSave(request, caller: caller, outcome: .waiting, command: command, reason: proposal.reason, via: proposal.via, items: labels, delivery: [Self.saveDelivery(proposal.change)])
+            var answer = AgentResponse(type: request.type.rawValue, id: request.id)
+            answer.save = AgentSaveAnswer(outcome: .pending, proposal: proposal.id)
+            return answer
+        }
+        var answer: AgentResponse
+        if let sentence = Self.limitText(result) {
+            logSave(request, caller: caller, outcome: .tooManyRequests, command: command, reason: proposal.reason, via: proposal.via, items: labels, delivery: [])
+            answer = .error(.tooManyRequests, id: request.id)
+            answer.detail = sentence
+        } else {
+            logSave(request, caller: caller, outcome: .usage, command: command, reason: proposal.reason, via: proposal.via, items: labels, delivery: [])
+            answer = .error(.appUnavailable, id: request.id)
+            answer.detail = "PasswordPie could not write the agents database, so nothing was saved."
+        }
+        return answer
+    }
+
+    /// What the agent hears when a limit keeps a save from waiting. The numbers come from the limits themselves.
+    nonisolated static func limitText(_ refusal: AgentProposeResult) -> String? {
+        let tell = "Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again."
+        switch refusal {
+        case .full: return "\(AgentProposals.maxPending) saves already wait for the owner and this one was not kept. " + tell
+        case .agentFull: return "\(AgentProposals.maxPendingPerAgent) saves from this agent already wait for the owner and this one was not kept. " + tell
+        case .tooFast:
+            return "\(AgentProposals.maxKeptPerHour) saves from this agent were kept waiting in the last hour and this one was not kept. Try again later, or tell the owner to answer the save window when it opens."
+        case .kept, .notWritten: return nil
+        }
+    }
+
+    /// One activity line of a save. As `log`, with the command and the agent's claims given: for the output of an approved
+    /// command they come from the approval, not from the request that carries the output.
+    func logSave(
+        _ request: AgentRequest, caller: AgentCaller, outcome: AgentOutcome, command: String?, reason: String?? = nil, via: String?? = nil,
+        items: [String], delivery: [String]
+    ) {
+        activity.append(AgentActivityRecord(
+            time: clock(), kind: AgentRequestKind.save.rawValue, outcome: outcome, caller: caller, command: command, items: items,
+            delivery: delivery, reason: reason ?? request.reason, via: via ?? (request.client == "mcp" ? "MCP" : nil)
+        ))
+    }
+
+    // MARK: A command's output (passwordpie_save)
+
+    /// Where a save goes, as the window showed it.
+    struct SavePlace: Equatable {
+        var item: UUID?
+        var folder: [String]
+        var title: String
+        var field: AgentField
+        var change: AgentSaveChange
+
+        /// "Agents/Stripe › field API key", as `AgentProposal.logLabel`.
+        var label: String {
+            let place = folder.isEmpty ? title : folder.joined(separator: "/") + "/" + title
+            return "\(place) › \(field.label)"
+        }
+    }
+
+    /// The owner approved the command: a ticket for the request that brings its output. Nil when no ticket could be made.
+    private func approveCommand(_ request: AgentRequest, caller: AgentCaller, ref: String, place: SavePlace, command: String?) -> AgentResponse? {
+        let now = clock()
+        guard let id = Self.ticketID() else { return nil }
+        let seconds = min(max(request.commandSeconds ?? 120, 1), 3600)
+        saveTickets.issue(SaveTicket(
+            id: id, cliPID: caller.cli.pid, cliStart: caller.cli.startTime, sessionKey: caller.sessionKey, agent: caller.grantIdentity,
+            agentName: caller.agentName, signature: caller.signatureText, project: caller.project, ref: ref, place: place,
+            reason: request.reason.flatMap { $0.isEmpty ? nil : $0 }, via: request.client == "mcp" ? "MCP" : nil, command: command,
+            ends: now.addingTimeInterval(TimeInterval(seconds + 30))
+        ), now: now)
+        logSave(request, caller: caller, outcome: .commandApproved, command: command, items: [place.label], delivery: [Self.saveDelivery(place.change)])
+        var answer = AgentResponse(type: request.type.rawValue, id: request.id)
+        answer.ticket = id
+        return answer
+    }
+
+    /// The request after the approved command ran: its output, or why there is none. No window, no session turn, and the
+    /// denial limit does not stop it: the owner approved it. What is saved is what the approval named.
+    private func saveOutput(_ request: AgentRequest, caller: AgentCaller, ticket id: String, ref: String, saves: AgentSaveStore) async -> AgentResponse {
+        guard let ticket = saveTickets.take(id, for: caller, ref: ref, now: clock()) else {
+            logSave(request, caller: caller, outcome: .usage, command: nil, items: [ref], delivery: [])
+            var answer = AgentResponse.error(.usage, id: request.id, ref: ref)
+            answer.detail = "The approval for this command is no longer valid. Nothing was saved."
+            return answer
+        }
+        let labels = [ticket.place.label]
+        func line(_ outcome: AgentOutcome, delivery: [String] = []) {
+            logSave(request, caller: caller, outcome: outcome, command: ticket.command, reason: ticket.reason, via: ticket.via, items: labels, delivery: delivery)
+        }
+        func refuse(_ code: AgentErrorCode, _ outcome: AgentOutcome, detail: String? = nil) -> AgentResponse {
+            line(outcome)
+            var answer = AgentResponse.error(code, id: request.id, ref: ref)
+            answer.detail = detail
+            return answer
+        }
+        if request.commandFailed != nil {
+            line(.commandFailed, delivery: [Self.saveDelivery(ticket.place.change)])
+            return AgentResponse(type: request.type.rawValue, id: request.id)
+        }
+        let bytes = request.savedBytes ?? Data()
+        if let problem = Self.unsavableValue(bytes) { return refuse(.usage, .usage, detail: problem) }
+        if !ticket.place.field.isAttachment, String(data: bytes, encoding: .utf8) == nil {
+            return refuse(.usage, .usage, detail: "The value is not text. Save a file as an attachment: …/attachment/<name>.")
+        }
+        guard await waitForUnlock(request, caller: caller, count: 1) else {
+            return Task.isCancelled ? refuse(.timeout, .timedOut) : refuse(.locked, .locked)
+        }
+        let proposal = AgentProposal(
+            id: AgentProposal.newID(avoiding: Set((saves.proposals ?? []).map(\.id))), created: clock(), mac: mac, agent: ticket.agent,
+            agentName: ticket.agentName, signature: ticket.signature, project: ticket.project, reason: ticket.reason, via: ticket.via,
+            item: ticket.place.item, folder: ticket.place.folder, title: ticket.place.title, field: ticket.place.field, change: ticket.place.change,
+            value: bytes
+        )
+        func keep() async -> AgentResponse {
+            await keepWaiting(proposal, request: request, caller: caller, command: ticket.command, saves: saves)
+        }
+        // The database locked since the approval: written into an item only by the owner's Save from the list.
+        if ticket.voided { return await keep() }
+        switch await saves.saveNow(proposal) {
+        case .saved(let item, let done):
+            line(.saved, delivery: [Self.saveDelivery(done)])
+            var answer = AgentResponse(type: request.type.rawValue, id: request.id)
+            let field = ticket.place.field
+            answer.save = AgentSaveAnswer(outcome: .saved, proposal: proposal.id, ref: AgentReference.id(item, field: field == .password ? nil : field), change: done)
+            return answer
+        case .failed:
+            return await keep()
+        }
+    }
+
+    /// 64 hex digits from the system's random source; nil when it gives none, and then nothing is approved.
+    private static func ticketID() -> String? {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return nil }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The command as `commandText` quotes it, with every control, format, line or paragraph separator character (a line
+    /// break, a direction override) spelled out as `\u{…}`, so the owner reads the command that will run.
+    public static func saveCommandText(_ argv: [String]?) -> String? {
+        commandText(argv?.map(spelledOut))
+    }
+
+    nonisolated static func spelledOut(_ text: String) -> String {
+        let hidden: Set<Unicode.GeneralCategory> = [.control, .format, .lineSeparator, .paragraphSeparator]
+        var out = ""
+        for scalar in text.unicodeScalars {
+            if hidden.contains(scalar.properties.generalCategory) {
+                out += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    // MARK: Reject All
+
+    /// Preferences > Agents > Reject All: every waiting save, of every agent and Mac, in one write. One activity line each.
+    /// How many were rejected; nil when the database could not be written.
+    public func rejectAllProposals() async -> Int? {
+        guard let saves, let rejected = await saves.rejectAll() else { return nil }
+        for proposal in rejected { logAnswer(proposal, outcome: .rejected, delivery: Self.saveDelivery(proposal.change)) }
+        return rejected.count
     }
 
     // MARK: Answering from the list
@@ -283,5 +480,66 @@ extension VaultBroker {
         case .newField: return "a new field of this item"
         case .changed: return "changes it: the value it has now goes into the item's history"
         }
+    }
+}
+
+/// An approved `passwordpie_save` command whose output has not come yet. Held in memory only: a restart of the app ends it.
+struct SaveTicket {
+    var id: String
+    /// The `passwordpie` process that asked, and the agent session and identity it asked for.
+    var cliPID: Int32
+    var cliStart: UInt64
+    var sessionKey: String
+    var agent: String
+    var agentName: String
+    var signature: String
+    var project: String
+    /// The reference as the agent typed it.
+    var ref: String
+    var place: VaultBroker.SavePlace
+    var reason: String?
+    var via: String?
+    var command: String?
+    var ends: Date
+    /// The database locked after the approval: the output waits in the list instead of going into the item.
+    var voided = false
+
+    func belongs(to caller: AgentCaller) -> Bool {
+        caller.cli.pid == cliPID && caller.cli.startTime == cliStart && caller.sessionKey == sessionKey && caller.grantIdentity == agent
+    }
+}
+
+/// The tickets the broker gave out. One use each; ended ones are dropped whenever one is given or taken.
+struct SaveTickets {
+    private var all: [String: SaveTicket] = [:]
+
+    mutating func issue(_ ticket: SaveTicket, now: Date) {
+        dropEnded(now: now)
+        all[ticket.id] = ticket
+    }
+
+    /// The ticket, removed, when `caller` is the one it was given to and it is still good for `ref`. Another caller's
+    /// request leaves it where it is.
+    mutating func take(_ id: String, for caller: AgentCaller, ref: String, now: Date) -> SaveTicket? {
+        dropEnded(now: now)
+        guard let ticket = all[id], ticket.belongs(to: caller) else { return nil }
+        all[id] = nil
+        return ticket.ref == ref ? ticket : nil
+    }
+
+    mutating func voidAll() {
+        for id in all.keys { all[id]?.voided = true }
+    }
+
+    private mutating func dropEnded(now: Date) {
+        all = all.filter { now < $0.value.ends }
+    }
+}
+
+private extension AgentField {
+    /// An attached file may be any bytes; every other field holds text.
+    var isAttachment: Bool {
+        if case .attachment = self { return true }
+        return false
     }
 }

@@ -139,9 +139,14 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     /// to the app; no answer carries one back.
     public var value: String?
     public var base64: String?
-    /// `save`, without a value: only asks whether a save of this reference would be taken now (`passwordpie_save` asks
-    /// before it runs a command). Nothing is kept, no window opens, and the answer says nothing of what the item holds.
-    public var validateOnly: Bool?
+    /// `save` from `passwordpie_save`, before its command runs: how long the command may run, in seconds. The approval
+    /// it asks for (`argv`, `program`, no value) ends that long after, and 30 seconds more.
+    public var commandSeconds: Int?
+    /// `save` after the command ran: the approval the app answered with (`AgentResponse.ticket`). With it comes the value
+    /// the command printed, or `commandFailed`.
+    public var ticket: String?
+    /// `save` after the command ran: it printed nothing that can be saved, and why. Nothing is saved.
+    public var commandFailed: AgentSaveCommandFailure?
     /// What an MCP client calls itself (its `clientInfo`). Its own claim: shown only as a secondary detail ("through MCP;
     /// the client says it is …"), never as the agent, which the app works out from the process tree.
     public var mcpClient: String?
@@ -173,6 +178,19 @@ public struct AgentRequest: Codable, Equatable, Sendable {
             base64 = bytes.base64EncodedString()
         }
     }
+}
+
+/// Why the command of an approved `passwordpie_save` gave nothing to save.
+public enum AgentSaveCommandFailure: String, Codable, Sendable {
+    /// It exited with a code other than 0.
+    case exit
+    case timedOut = "timed-out"
+    /// It printed more than `AgentConstants.maxSaveBytes`.
+    case tooLarge = "too-large"
+    /// It printed nothing, or what is not text where text is needed.
+    case unusable
+    /// The MCP client cancelled the call.
+    case cancelled
 }
 
 /// One value in an answer. `value` is UTF-8 text; a value that is not (an attachment) comes as `base64`.
@@ -351,6 +369,9 @@ public struct AgentResponse: Codable, Equatable, Sendable {
     public var checks: [AgentCheckLine]?
     /// For `save`: saved or pending, and the proposal's id. Never a value.
     public var save: AgentSaveAnswer?
+    /// For a `save` whose command the owner approved: what the request with the command's output carries. 64 hex digits,
+    /// good once, for this `passwordpie` process and agent session only.
+    public var ticket: String?
 
     public init(type: String, id: Int) {
         self.type = type

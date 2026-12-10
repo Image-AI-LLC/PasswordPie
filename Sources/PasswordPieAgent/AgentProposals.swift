@@ -41,6 +41,9 @@ public struct AgentProposal: Codable, Equatable, Sendable, Identifiable {
     public var decided: Date?
     /// The item it was saved into.
     public var savedItem: UUID?
+    /// True when the owner saved it in its window: it never waited, and the hourly limit does not count it. Nil otherwise,
+    /// and in a record an older build wrote.
+    public var savedInWindow: Bool?
 
     public init(
         id: String, created: Date, mac: String, agent: String, agentName: String, signature: String, project: String,
@@ -107,8 +110,13 @@ public struct AgentProposals: Equatable, Sendable {
     public static let customDataKey = "PasswordPie.AgentProposals"
     /// A proposal older than this counts as gone, answered or not, and is dropped on the next write.
     public static let lifetime: TimeInterval = 30 * 86_400
-    /// At most this many wait at once.
+    /// At most this many wait at once, from every agent and every Mac.
     public static let maxPending = 20
+    /// At most this many of one agent (its identity as a grant keeps it, on any Mac) wait at once.
+    public static let maxPendingPerAgent = 5
+    /// At most this many of one agent are kept to wait in `rateWindow`, whatever became of them since.
+    public static let maxKeptPerHour = 5
+    public static let rateWindow: TimeInterval = 3600
 
     public private(set) var all: [AgentProposal] = []
 
@@ -155,6 +163,18 @@ public struct AgentProposals: Equatable, Sendable {
         all[index] = proposal
     }
 
+    /// Why one more proposal of `agent` cannot be kept to wait now, or nil. The agent's own limits are said first. The
+    /// broker asks before any window opens, and the store again inside the write, which sees every proposal kept before it.
+    public func refusal(keepingFor agent: String, now: Date) -> AgentProposeResult? {
+        let kept = current(now: now)
+        let waiting = kept.filter { $0.state == .pending }
+        if waiting.filter({ $0.agent == agent }).count >= Self.maxPendingPerAgent { return .agentFull }
+        let lastHour = kept.filter { $0.agent == agent && $0.savedInWindow != true && now.timeIntervalSince($0.created) < Self.rateWindow }
+        if lastHour.count >= Self.maxKeptPerHour { return .tooFast }
+        if waiting.count >= Self.maxPending { return .full }
+        return nil
+    }
+
     /// Drops what is past its lifetime, with its value.
     public mutating func forgetEnded(now: Date) {
         all = current(now: now)
@@ -188,6 +208,10 @@ public enum AgentProposeResult: Equatable, Sendable {
     case kept
     /// `AgentProposals.maxPending` already wait: nothing was kept.
     case full
+    /// `AgentProposals.maxPendingPerAgent` of this agent already wait: nothing was kept.
+    case agentFull
+    /// `AgentProposals.maxKeptPerHour` of this agent were kept to wait in the last hour: nothing was kept.
+    case tooFast
     /// The agents database could not be written.
     case notWritten
 }
@@ -197,11 +221,17 @@ public enum AgentProposeResult: Equatable, Sendable {
 public protocol AgentSaveStore: AnyObject {
     /// The proposals in the agents database, without those past their lifetime, oldest first; nil while it is not open.
     var proposals: [AgentProposal]? { get }
-    /// Keeps a new proposal in the agents database and writes the file, unless `AgentProposals.maxPending` already wait
+    /// Keeps a new proposal waiting in the agents database and writes the file, unless `AgentProposals.refusal` says no
     /// when it is written.
     func propose(_ proposal: AgentProposal) async -> AgentProposeResult
-    /// The owner saved it: writes the value into the item and marks the proposal saved, in one write.
+    /// The owner saved a waiting one from the list: writes the value into the item and marks the proposal saved, in one write.
     func save(_ id: String) async -> AgentSaveResult
+    /// The owner saved it in its window: in one write, the item made or changed and the proposal kept as saved, without
+    /// its value and with `savedInWindow`. When it fails nothing at all is written. No limit applies.
+    func saveNow(_ proposal: AgentProposal) async -> AgentSaveResult
     /// The owner rejected it: marks it rejected, without its value. False when it could not be written.
     func reject(_ id: String) async -> Bool
+    /// Reject All in the list: one write marks every waiting proposal rejected, without its value. The proposals as they
+    /// were, for Activity; empty when none waited (nothing is written); nil when the database could not be written.
+    func rejectAll() async -> [AgentProposal]?
 }

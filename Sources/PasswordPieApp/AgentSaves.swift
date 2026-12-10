@@ -23,20 +23,18 @@ final class AgentSaves: AgentSaveStore {
 
     func propose(_ proposal: AgentProposal) async -> AgentProposeResult {
         let now = clock()
-        // The limit is checked in the write, which sees every proposal kept before it, not in what the file held when asked.
-        var full = false
+        // The limits are checked in the write, which sees every proposal kept before it, not in what the file held when asked.
+        var refusal: AgentProposeResult?
         let written = await change { vault in
             var all = AgentProposals(customData: vault.customData)
             all.forgetEnded(now: now)
-            guard all.pending(now: now).count < AgentProposals.maxPending else {
-                full = true
-                return false
-            }
+            refusal = all.refusal(keepingFor: proposal.agent, now: now)
+            guard refusal == nil else { return false }
             all.add(proposal)
             all.write(into: &vault.customData)
             return true
         }
-        return written ? .kept : (full ? .full : .notWritten)
+        return written ? .kept : (refusal ?? .notWritten)
     }
 
     func save(_ id: String) async -> AgentSaveResult {
@@ -51,6 +49,19 @@ final class AgentSaves: AgentSaveStore {
         return result
     }
 
+    func saveNow(_ proposal: AgentProposal) async -> AgentSaveResult {
+        let now = clock()
+        let notWritten = AgentSaveResult.failed("PasswordPie could not write the agents database. Nothing was saved.")
+        var result = notWritten
+        let written = await change { vault in
+            result = AgentSaveApply.saveNow(proposal, to: &vault, now: now)
+            if case .saved = result { return true }
+            return false
+        }
+        if case .saved = result, !written { return notWritten }
+        return result
+    }
+
     func reject(_ id: String) async -> Bool {
         let now = clock()
         return await change { vault in
@@ -61,6 +72,27 @@ final class AgentSaves: AgentSaveStore {
             all.write(into: &vault.customData)
             return true
         }
+    }
+
+    func rejectAll() async -> [AgentProposal]? {
+        let now = clock()
+        guard let waiting = proposals?.filter({ $0.state == .pending }) else { return nil }
+        guard !waiting.isEmpty else { return [] }
+        // Whatever waits when the write is made, a proposal kept since the list was read too.
+        var rejected: [AgentProposal]?
+        let written = await change { vault in
+            var all = AgentProposals(customData: vault.customData)
+            let pending = all.pending(now: now)
+            rejected = pending
+            guard !pending.isEmpty else { return false }
+            for proposal in pending { all.replace(proposal.answered(.rejected, at: now)) }
+            all.forgetEnded(now: now)
+            all.write(into: &vault.customData)
+            return true
+        }
+        guard let rejected else { return nil }
+        if rejected.isEmpty { return [] }
+        return written ? rejected : nil
     }
 
     /// One write of the agents database; true once it is on disk.
@@ -120,6 +152,24 @@ enum AgentSaveApply {
         proposals.forgetEnded(now: now)
         proposals.write(into: &vault.customData)
         return .saved(item: item, change: change)
+    }
+
+    /// Saved in its window: the proposal goes into the file already saved, with the item made or changed, in one write.
+    /// Works on a copy, so a failure leaves `vault` as it was. No limit applies: the owner saved it.
+    static func saveNow(_ proposal: AgentProposal, to vault: inout Vault, now: Date) -> AgentSaveResult {
+        var copy = vault
+        var all = AgentProposals(customData: copy.customData)
+        all.add(proposal)
+        all.write(into: &copy.customData)
+        let result = apply(proposal.id, to: &copy, now: now)
+        guard case .saved = result else { return result }
+        var saved = AgentProposals(customData: copy.customData)
+        guard var record = saved.all.first(where: { $0.id == proposal.id }) else { return .failed("It is no longer waiting.") }
+        record.savedInWindow = true
+        saved.replace(record)
+        saved.write(into: &copy.customData)
+        vault = copy
+        return result
     }
 
     struct Problem: Error, Equatable {
