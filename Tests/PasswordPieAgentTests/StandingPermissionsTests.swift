@@ -604,6 +604,20 @@ final class StandingPermissionsTests: XCTestCase {
         XCTAssertEqual(approver.prompts.last?.lasting, .offered)
     }
 
+    /// Each database's grants in force, but the second one's does not name what is asked there: the request asks.
+    func testAGrantInForceThatDoesNotNameThePartAsks() async {
+        _ = twoDatabases()
+        approver.script = [.allowLasting([0], .days7)]
+        _ = await broker().handle(only("pp://Agents/Token", "T"), from: caller)
+        approver.script = [.allowLasting([0], .days7)]
+        _ = await broker().handle(only("pp://Agents/Other", "X"), from: caller)
+        XCTAssertEqual(store.inForceByDatabase.count, 2, "a grant in force in each database")
+        approver.script = [.allow([0, 1])]
+        let answer = await broker().handle(both, from: caller)
+        XCTAssertEqual(approver.prompts.count, 3, "Other is asked for as $O, which its grant does not name")
+        XCTAssertEqual(answer.by, "once")
+    }
+
     /// A grant in one database never covers the item with the same UUID and field in another (two copies of one file).
     func testAGrantInOneCopyNeverCoversTheOtherCopysItem() async throws {
         let copy = FakeGrantDatabase()

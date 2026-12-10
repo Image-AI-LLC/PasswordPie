@@ -326,6 +326,11 @@ final class GrantsByDatabaseTests: XCTestCase {
         await asks(try use([agentsRef, personalRef], script: "other"), "another program")
         XCTAssertFalse(answeredBeforeTheWindow)
 
+        // Missing: an item of Personal.kdbx that its grant in force there does not name.
+        session.saveEditing(entry("QuokkaSecond", in: [personalFolder], password: "second-value-5510"))
+        let id = try XCTUnwrap(session.entries.first { $0.title == "QuokkaSecond" }?.id)
+        await withCheckedContinuation { continuation in session.setSharedWithAgents(id, true) { _ in continuation.resume() } }
+        await asks(try use([agentsRef, "pp://\(personalFolder)/QuokkaSecond"]), "an item no grant names")
         // One database's grant revoked: the other's alone does not cover the request.
         let groups = access.standingByDatabase
         let personalGrant = try XCTUnwrap(groups.first { $0.database == personal.path }?.grants.first)
@@ -334,12 +339,6 @@ final class GrantsByDatabaseTests: XCTestCase {
         await session.savesSettled()
         XCTAssertEqual(try grantsOnDisk(personal).all.count, 0)
         XCTAssertEqual(try grantsOnDisk(agents).all.count, 1)
-        // Missing: an item of Personal.kdbx no grant names.
-        windows.choose = { $0.allow() }
-        session.saveEditing(entry("QuokkaSecond", in: [personalFolder], password: "second-value-5510"))
-        let id = try XCTUnwrap(session.entries.first { $0.title == "QuokkaSecond" }?.id)
-        await withCheckedContinuation { continuation in session.setSharedWithAgents(id, true) { _ in continuation.resume() } }
-        await asks(try use([agentsRef, "pp://\(personalFolder)/QuokkaSecond"]), "an item no grant names")
         // Ended: past its 8 hours.
         let alone = await access.broker.handle(try use([agentsRef]), from: caller())
         XCTAssertEqual(alone.by, "8 hours, this project")
