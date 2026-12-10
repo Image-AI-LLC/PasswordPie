@@ -4,10 +4,10 @@ import Foundation
 import PasswordPieAgent
 import PasswordPieCore
 
-/// The open database as agents see it (docs/AGENTS.md): only what the owner shared, from the agents database while its
-/// switch "Agents may use this database" is on, and never anything in the Recycle Bin. Sharing and the switch are kept in
-/// that database's own custom data, so they move with the file, are under the master key, and cannot be widened by
-/// writing the app's preferences.
+/// The open databases as agents see them (docs/AGENTS.md, "Databases agents use, and a Mac nobody sits at"): only what the
+/// owner shared, from every open database whose switch "Agents may use this database" is on, and never anything in the
+/// Recycle Bin. Sharing and the switch are kept in each database's own custom data, so they move with the file, are under
+/// the master key, and cannot be widened by writing the app's preferences.
 extension VaultSession: AgentVault {
     static let agentDatabaseKey = "agentDatabasePath"
     static let agentKeepUnlockedKey = "agentKeepUnlocked"
@@ -16,11 +16,11 @@ extension VaultSession: AgentVault {
     static let agentSwitchMigratedKey = "agentSwitchMigrated"
 
     /// Whether the switch of the database at `path` was on when this Mac last had it open. Written on every open and
-    /// every turn, removed with the database; never read to serve anything.
+    /// every turn, removed with the database; read only to know whether a closed database is worth waiting for.
     /// One preference, path to whether its switch was on when last open; only paths in the database list are kept.
     static let agentHintsKey = "agentEnabledHints"
 
-    /// What the hint preference holds for `path`. Never read to serve agents.
+    /// What the hint preference holds for `path`. Read only by `agentLockedDatabasePaths`, never to serve agents.
     func agentHint(_ path: String) -> Bool? { Self.storedAgentHints[path] }
 
     static var storedAgentHints: [String: Bool] {
@@ -42,16 +42,18 @@ extension VaultSession: AgentVault {
         }
     }
 
-    // MARK: The agents database
+    // MARK: The default database for agent saves
 
-    /// The database that serves agents (Preferences > Agents > Agents database): the one chosen on this Mac while it is in
-    /// the list, else the current database. See "Two databases at once, and a Mac nobody sits at" in docs/UX.md.
+    /// The default database for agent saves (Preferences > Agents > New items agents save go to): the one chosen on this
+    /// Mac while it is in the list, else the current database. It decides only where a new item an agent saves is put,
+    /// and, until standing permissions are kept per database, where they are kept. Before this Mac's migration, it is
+    /// also the database the migration turns on. See "Two databases at once, and a Mac nobody sits at" in docs/UX.md.
     var agentDatabasePath: String {
         if let chosen = agentDatabaseChoice, databasePaths.contains(chosen) { return chosen }
         return databaseURL.path
     }
 
-    /// Chooses the agents database. The current database is kept as no choice, so it follows a switch as it always did.
+    /// Chooses the default database for agent saves. The current database is kept as no choice, so it follows a switch.
     func chooseAgentDatabase(_ path: String) {
         let choice: String? = path == databaseURL.path || !databasePaths.contains(path) ? nil : path
         agentDatabaseChoice = choice
@@ -67,23 +69,23 @@ extension VaultSession: AgentVault {
         UserDefaults.standard.set(on, forKey: Self.agentKeepUnlockedKey)
     }
 
-    /// "Keep unlocked while this Mac is awake" is in force: the setting is on, agent access is on, the agents database
-    /// is the only thing open (no other database, no Chrome passwords) and agents may use it. Read by auto-lock at each
-    /// event, so with a personal database open too the usual locking applies to both.
+    /// "Keep unlocked while this Mac is awake" is in force: the setting is on, agent access is on, exactly one database is
+    /// open (no Chrome passwords either) and agents may use it. Read by auto-lock at each event, so with a second database
+    /// open the usual locking applies to both.
     var keepsAgentDatabaseUnlocked: Bool {
         agentKeepUnlocked && agentAccessOn && !locked && !unlocking
-            && openedFiles.count == 1 && openedFiles[0].url.path == agentDatabasePath && liveEntries.isEmpty
-            && agentsMayUse(agentDatabasePath)
+            && openedFiles.count == 1 && liveEntries.isEmpty && agentsMayUse(openedFiles[0].url.path)
     }
 
-    /// PasswordPie is unlocked, but the agents database is not open: another database of the list that did not open
-    /// with this unlock. Preferences > Agents offers its password field.
+    /// PasswordPie is unlocked, but a database that may serve agents (hinted) did not open with this unlock. Preferences >
+    /// Agents offers the password field of each (`agentLockedDatabasePaths`).
     var agentDatabaseNeedsUnlock: Bool {
-        !locked && !unlocking && !openingOthers && openAgentFile == nil
+        !locked && !unlocking && !openingOthers && agentLockedDatabases > 0
     }
 
-    /// Fires when anything `agentVaultLocked`, `agentDatabasePath`, `agentDatabaseNeedsUnlock` or a database's switch
-    /// depends on is about to change. `AgentAccess.agentStateChanged()` reads them after it.
+    /// Fires when anything `agentVaultLocked`, `agentOpenDatabases`, `agentLockedDatabases`, `agentDatabasePath`,
+    /// `agentDatabaseNeedsUnlock` or a database's switch depends on is about to change. `AgentAccess.agentStateChanged()`
+    /// reads them after it.
     var agentStateChanges: AnyPublisher<Void, Never> {
         Publishers.Merge(
             Publishers.Merge6(
@@ -94,21 +96,55 @@ extension VaultSession: AgentVault {
         ).eraseToAnyPublisher()
     }
 
-    /// The agents database, open, whether or not agents may use it.
+    /// The default database for agent saves, open, whether or not agents may use it.
     private var openAgentFile: OpenedFile? {
         let path = agentDatabasePath
         return openedFiles.first { $0.url.path == path }
     }
 
-    /// The agents database, while it is open and its switch is on. No other open database is offered to agents.
+    /// The default database for agent saves, while it is open and its switch is on: where a new item an agent saves goes,
+    /// and where standing permissions are kept until they are kept per database.
     private var agentFile: OpenedFile? {
         guard let file = openAgentFile, agentsMayUse(file.url.path) else { return nil }
         return file
     }
 
-    /// About being open, not about the switch: an open agents database whose switch is off is not locked, so nothing waits
-    /// for it and no lock screen is raised for it; agents simply find nothing there.
-    var agentVaultLocked: Bool { locked || unlocking || openAgentFile == nil }
+    /// The open database at `path`, while agents may use it.
+    private func agentFile(_ path: String) -> OpenedFile? {
+        guard agentsMayUse(path) else { return nil }
+        return openedFiles.first { $0.url.path == path }
+    }
+
+    /// Every open database whose switch is on, the current one first: what serves agents.
+    private var agentFiles: [OpenedFile] {
+        locked ? [] : openedFiles.filter { agentsMayUse($0.url.path) }
+    }
+
+    var agentOpenDatabases: [String] { agentFiles.map(\.url.path) }
+
+    /// The databases of the list that may serve agents and are closed: hinted (their switch was on when this Mac last had
+    /// them open) and not open now; while PasswordPie is locked, every hinted one. Until this Mac's migration has run, the
+    /// default database for agent saves counts as hinted, as the one agents waited for before. A reason to wait and to
+    /// offer a password field, never to serve.
+    var agentLockedDatabasePaths: [String] {
+        let open = Set(locked ? [] : openedFiles.map(\.url.path))
+        let hints = Self.storedAgentHints
+        let migrated = UserDefaults.standard.bool(forKey: Self.agentSwitchMigratedKey)
+        let fallback = migrated ? nil : agentDatabasePath
+        return databasePaths.filter { path in (hints[path] == true || path == fallback) && !open.contains(path) }
+    }
+
+    var agentLockedDatabases: Int { agentLockedDatabasePaths.count }
+
+    func agentDatabaseIsOpen(_ path: String) -> Bool {
+        !locked && openedFiles.contains { $0.url.path == path }
+    }
+
+    /// Nothing is open to agents, and PasswordPie is locked (or unlocking) or a database that may serve agents is closed.
+    /// PasswordPie unlocked with every switch off and nothing hinted is not locked: nothing waits and no lock screen shows.
+    var agentVaultLocked: Bool {
+        agentOpenDatabases.isEmpty && (locked || unlocking || agentLockedDatabases > 0)
+    }
 
     // MARK: Agents may use this database
 
@@ -282,28 +318,36 @@ extension VaultSession: AgentVault {
     }
 
     func agentSharedItems() -> [AgentItem] {
-        guard !agentVaultLocked, let file = agentFile else { return [] }
-        let sharing = AgentSharing(customData: file.vault.customData)
-        guard !sharing.isEmpty else { return [] }
-        let shared = file.vault.entries.filter(sharing.covers)
-        let attachments = file.vault.attachmentNames(of: Set(shared.map(\.id)))
-        return shared.map { entry in
-            AgentItem(
-                id: entry.id,
-                database: file.url.path,
-                folder: entry.groupPath,
-                title: entry.title,
-                fields: Self.agentFieldNames(entry),
-                attachments: attachments[entry.id] ?? []
-            )
+        agentFiles.flatMap { file -> [AgentItem] in
+            let sharing = AgentSharing(customData: file.vault.customData)
+            guard !sharing.isEmpty else { return [] }
+            let shared = file.vault.entries.filter(sharing.covers)
+            let attachments = file.vault.attachmentNames(of: Set(shared.map(\.id)))
+            return shared.map { entry in
+                AgentItem(
+                    id: entry.id,
+                    database: file.url.path,
+                    folder: entry.groupPath,
+                    title: entry.title,
+                    fields: Self.agentFieldNames(entry),
+                    attachments: attachments[entry.id] ?? []
+                )
+            }
         }
     }
 
-    func agentSecret(_ item: AgentItem, field: AgentField) -> Data? {
-        // Shared still, and in this database still: sharing may have changed since the request was resolved.
-        guard !agentVaultLocked, let file = agentFile, file.url.path == item.database,
-              let entry = file.vault.entries.first(where: { $0.id == item.id }),
+    /// The entry behind a shared item, read now from its own database: open, its switch on, the item still there, outside
+    /// the Recycle Bin and still shared. The request may have been resolved minutes ago.
+    private func agentSharedEntry(_ item: AgentItem) -> (file: OpenedFile, entry: VaultEntry)? {
+        guard let file = agentFile(item.database),
+              let entry = file.vault.entries.first(where: { $0.id == item.id && !$0.trashed }),
               AgentSharing(customData: file.vault.customData).covers(entry) else { return nil }
+        return (file, entry)
+    }
+
+    func agentSecret(_ item: AgentItem, field: AgentField) -> Data? {
+        guard let found = agentSharedEntry(item) else { return nil }
+        let (file, entry) = (found.file, found.entry)
         switch field {
         case .attachment(let name):
             return file.vault.attachment(named: name, of: entry.id)
@@ -316,13 +360,10 @@ extension VaultSession: AgentVault {
         }
     }
 
-    /// A shared item's entry in the agents database, for a login. Nil when it is no longer there or no
-    /// longer shared.
+    /// A shared item's entry in its own database, for a login. Nil when it is no longer there, no longer shared, or its
+    /// database is closed or switched off.
     func agentEntry(_ item: AgentItem) -> VaultEntry? {
-        guard !agentVaultLocked, let file = agentFile, file.url.path == item.database,
-              let entry = file.vault.entries.first(where: { $0.id == item.id && !$0.trashed }),
-              AgentSharing(customData: file.vault.customData).covers(entry) else { return nil }
-        return entry
+        agentSharedEntry(item)?.entry
     }
 
     /// The id the list (and the browser bridge) knows a shared item by. It differs from the stored one only when two open
@@ -345,65 +386,75 @@ extension VaultSession: AgentVault {
 
     // MARK: Sharing, for the owner's UI
 
-    /// What is shared in the agents database.
-    var agentSharing: AgentSharing {
-        AgentSharing(customData: agentFile?.vault.customData ?? [:])
+    /// What is shared in the database at `path`, while agents may use it; nothing otherwise.
+    func agentSharing(in path: String) -> AgentSharing {
+        AgentSharing(customData: agentFile(path)?.vault.customData ?? [:])
     }
 
-    /// The stored entry behind a row of the list, when it is in the agents database and agents may use it.
-    private func agentStoredID(_ listID: UUID) -> UUID? {
-        guard let path = listPaths[listID], path == agentDatabasePath, agentFile != nil, storedEntry(listID) != nil else { return nil }
-        return listOrigins[listID] ?? listID
+    /// The stored entry behind a row of the list and the database that holds it, when agents may use that database.
+    private func agentStoredID(_ listID: UUID) -> (path: String, id: UUID)? {
+        guard let path = listPaths[listID], agentFile(path) != nil, storedEntry(listID) != nil else { return nil }
+        return (path, listOrigins[listID] ?? listID)
     }
 
-    /// Only items saved in the agents database can be shared, while its switch is on (not a Chrome login, not another
-    /// database's).
+    /// The stored entry behind a row of the list, in its own database.
+    private func agentStoredEntry(_ listID: UUID) -> (path: String, entry: VaultEntry)? {
+        guard let stored = agentStoredID(listID),
+              let entry = agentFile(stored.path)?.vault.entries.first(where: { $0.id == stored.id }) else { return nil }
+        return (stored.path, entry)
+    }
+
+    /// An item stored in a database whose switch is on can be shared (not a Chrome login, not an item of a database whose
+    /// switch is off).
     func canShareWithAgents(_ listID: UUID) -> Bool { agentStoredID(listID) != nil }
 
-    /// Shared on its own or through its folder.
+    /// Shared on its own or through its folder, in the database that holds it.
     func isSharedWithAgents(_ listID: UUID) -> Bool {
-        guard let id = agentStoredID(listID), let entry = agentFile?.vault.entries.first(where: { $0.id == id }) else { return false }
-        return agentSharing.covers(entry)
+        guard let stored = agentStoredEntry(listID) else { return false }
+        return agentSharing(in: stored.path).covers(stored.entry)
     }
 
     /// The shared folder an item is in, when that is why it is shared.
     func agentSharedFolder(of listID: UUID) -> [String]? {
-        guard let id = agentStoredID(listID), let entry = agentFile?.vault.entries.first(where: { $0.id == id }) else { return nil }
-        return agentSharing.folderCovering(entry.groupPath)
+        guard let stored = agentStoredEntry(listID) else { return nil }
+        return agentSharing(in: stored.path).folderCovering(stored.entry.groupPath)
     }
 
+    /// Shares or unshares an item in the database that holds it: one write of that file, and of no other.
     func setSharedWithAgents(_ listID: UUID, _ shared: Bool, then done: @escaping (Bool) -> Void = { _ in }) {
-        guard let id = agentStoredID(listID) else { return done(false) }
-        changeAgentSharing({ $0.set(item: id, shared: shared) }, then: done)
+        guard let stored = agentStoredID(listID) else { return done(false) }
+        changeAgentSharing(in: stored.path, { $0.set(item: stored.id, shared: shared) }, then: done)
     }
 
-    func setFolderSharedWithAgents(_ path: [String], _ shared: Bool, then done: @escaping (Bool) -> Void = { _ in }) {
-        changeAgentSharing({ $0.set(folder: path, shared: shared) }, then: done)
+    /// Shares or unshares a folder of the database at `database` (nil: the default database for agent saves).
+    func setFolderSharedWithAgents(_ path: [String], _ shared: Bool, in database: String? = nil, then done: @escaping (Bool) -> Void = { _ in }) {
+        changeAgentSharing(in: database ?? agentDatabasePath, { $0.set(folder: path, shared: shared) }, then: done)
     }
 
-    /// Every folder of the agents database, outside the Recycle Bin, parents before children.
-    var agentFolders: [[String]] {
+    /// Every folder of the database at `path`, outside the Recycle Bin, parents before children; none while agents may not
+    /// use it.
+    func agentFolders(in path: String) -> [[String]] {
         var folders = Set<[String]>()
-        for entry in agentFile?.vault.entries ?? [] where !entry.trashed {
+        for entry in agentFile(path)?.vault.entries ?? [] where !entry.trashed {
             for depth in stride(from: 1, through: entry.groupPath.count, by: 1) { folders.insert(Array(entry.groupPath.prefix(depth))) }
         }
         return folders.sorted { $0.lexicographicallyPrecedes($1) }
     }
 
-    /// The items shared one by one, by their list id, for the Agents pane.
-    var agentSharedEntries: [VaultEntry] {
-        let sharing = agentSharing
+    /// The items of the database at `path` shared one by one, by their list id, for the Agents pane.
+    func agentSharedEntries(in path: String) -> [VaultEntry] {
+        let sharing = agentSharing(in: path)
         return entries.filter { entry in
-            guard let id = agentStoredID(entry.id) else { return false }
-            return sharing.items.contains(id)
+            guard let stored = agentStoredID(entry.id), stored.path == path else { return false }
+            return sharing.items.contains(stored.id)
         }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    /// Unsharing an item or a folder also ends every standing permission that names an item no longer shared, in the
-    /// same write.
-    private func changeAgentSharing(_ change: @escaping (inout AgentSharing) -> Void, then done: @escaping (Bool) -> Void) {
-        guard agentFile != nil else { return done(false) }
-        changeDatabase(at: agentDatabasePath, { vault in
+    /// Unsharing an item or a folder also ends every standing permission of that file that names an item no longer
+    /// shared, in the same write. Only while agents may use the database.
+    private func changeAgentSharing(in path: String, _ change: @escaping (inout AgentSharing) -> Void, then done: @escaping (Bool) -> Void) {
+        guard agentFile(path) != nil else { return done(false) }
+        changeDatabase(at: path, { vault in
             guard AgentDatabaseAccess(customData: vault.customData).enabled else { return false }
             var sharing = AgentSharing(customData: vault.customData)
             let before = sharing
@@ -420,34 +471,37 @@ extension VaultSession: AgentVault {
 
     // MARK: Saves agents proposed
 
-    /// The agents database's custom data, where the proposals are kept, or nil while it is not open or its switch is off.
-    var agentCustomData: [String: String]? {
-        guard !agentVaultLocked, let file = agentFile else { return nil }
-        return file.vault.customData
-    }
+    /// The custom data of the default database for agent saves, where a new item's proposal is kept, or nil while it is
+    /// not open or its switch is off.
+    var agentCustomData: [String: String]? { agentFile?.vault.customData }
 
-    /// What saving `proposal` would do now in the agents database, for the Agents pane.
-    func agentSavePreview(_ proposal: AgentProposal) -> Result<AgentSaveChange, AgentSaveApply.Problem>? {
-        guard !agentVaultLocked, let file = agentFile else { return nil }
+    /// The custom data of the database at `path`, where its proposals are kept, or nil while agents may not use it.
+    func agentCustomData(in path: String) -> [String: String]? { agentFile(path)?.vault.customData }
+
+    /// What saving `proposal`, kept in the database at `path`, would do now, for the Agents pane.
+    func agentSavePreview(_ proposal: AgentProposal, in path: String) -> Result<AgentSaveChange, AgentSaveApply.Problem>? {
+        guard let file = agentFile(path) else { return nil }
         return AgentSaveApply.preview(proposal, in: file.vault)
     }
 
-    /// `proposal` with the place its item has now, for the Agents pane: where Save would write.
-    func agentSavePlaced(_ proposal: AgentProposal) -> AgentProposal {
-        guard !agentVaultLocked, let file = agentFile else { return proposal }
+    /// `proposal` with the place its item has now in the database at `path`, for the Agents pane: where Save would write.
+    func agentSavePlaced(_ proposal: AgentProposal, in path: String) -> AgentProposal {
+        guard let file = agentFile(path) else { return proposal }
         return AgentSaveApply.placed(proposal, in: file.vault)
     }
 
     // MARK: Standing permissions
 
-    /// The standing permissions kept in the agents database, or nil while it is not open or its switch is off. See "Standing
-    /// permissions" in docs/AGENTS.md: kept in its custom data, so writing the app's preferences cannot add one.
+    /// The standing permissions kept in the default database for agent saves, or nil while it is not open or its switch is
+    /// off. Until they are kept per database they count only for requests whose items are all in it (`StandingPermissions`).
+    /// See "Standing permissions" in docs/AGENTS.md: kept in its custom data, so writing the app's preferences cannot add
+    /// one.
     var agentGrants: AgentGrants? {
-        guard !agentVaultLocked, let file = agentFile else { return nil }
+        guard let file = agentFile else { return nil }
         return AgentGrants(customData: file.vault.customData)
     }
 
-    /// Changes the standing permissions in the agents database and writes the file.
+    /// Changes the standing permissions in the default database for agent saves and writes the file.
     func changeAgentGrants(_ edit: @escaping (inout AgentGrants) -> Void, then done: @escaping (Bool) -> Void = { _ in }) {
         changeDatabase(at: agentDatabasePath, { vault in
             let before = AgentGrants(customData: vault.customData)

@@ -43,6 +43,25 @@ final class AgentReferenceTests: XCTestCase {
         XCTAssertEqual(Set(refs), [AgentReference.id(item.id), AgentReference.id(twin.id)])
     }
 
+    /// One item held by two databases (a copy of the file): duplicate for the id and the path, for any field, and
+    /// whichever copy the path alone would have found. The same id in one database is not a duplicate.
+    func testTheSameItemInTwoDatabasesIsDuplicate() throws {
+        var copy = item
+        copy.database = "/copy"
+        copy.title = "Renamed in the copy"
+        for ref in [AgentReference.id(item.id), "pp://id/\(item.id.uuidString)/Key ID", "pp://Developer/App Store Connect API key",
+                    "pp://Developer/Renamed in the copy/username"] {
+            XCTAssertEqual(AgentResolver.resolve(try AgentReference(ref), in: [item, copy]), .duplicate, ref)
+        }
+        XCTAssertTrue(AgentResolver.isDuplicate(item, in: [item, copy]))
+        XCTAssertFalse(AgentResolver.isDuplicate(item, in: [item, item]))
+        var other = item
+        other.id = UUID()
+        other.database = "/copy"
+        XCTAssertFalse(AgentResolver.isDuplicate(item, in: [item, other]))
+        XCTAssertEqual(AgentResolver.resolve(try AgentReference(AgentReference.id(item.id)), in: [item, other]), .found(item, .password))
+    }
+
     func testRootItemsAndNestedFolders() throws {
         let root = AgentItem(id: UUID(), database: "/db", folder: [], title: "Token", fields: [], attachments: [])
         let nested = AgentItem(id: UUID(), database: "/db", folder: ["A", "B"], title: "C", fields: [], attachments: [])
@@ -211,7 +230,7 @@ final class AgentRefusalTests: XCTestCase {
     }
 
     func testExitCodesFollowTheTable() {
-        XCTAssertEqual(AgentErrorCode.allCases.map(\.exitCode), Array(64...73) + [AgentConstants.pendingExitCode])
+        XCTAssertEqual(AgentErrorCode.allCases.map(\.exitCode), Array(64...73) + [AgentConstants.pendingExitCode, 80])
         XCTAssertEqual(AgentConstants.pendingExitCode, 79, "74–78 are login's and check-import's own codes")
     }
 

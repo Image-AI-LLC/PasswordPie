@@ -3,8 +3,9 @@ import Foundation
 import PasswordPieAgent
 import PasswordPieCore
 
-/// The broker's save store: proposals kept in the agents database's custom data, and the owner's Save, which writes the
-/// value into an item in the same write. See docs/AGENTS.md, "Saving a secret".
+/// The broker's save store: proposals kept in a database's custom data (a change in the database of the item it changes,
+/// a new item in the default database for agent saves), and the owner's Save, which writes the value into an item in the
+/// same write of that file. See docs/AGENTS.md, "Saving a secret".
 @MainActor
 final class AgentSaves: AgentSaveStore {
     private weak var session: VaultSession?
@@ -17,18 +18,47 @@ final class AgentSaves: AgentSaveStore {
     }
 
     var proposals: [AgentProposal]? {
-        guard let custom = session?.agentCustomData else { return nil }
+        guard let session, !session.agentOpenDatabases.isEmpty else { return nil }
+        let now = clock()
+        return session.agentOpenDatabases.flatMap { path in
+            session.agentCustomData(in: path).map { AgentProposals(customData: $0).current(now: now) } ?? []
+        }.sorted { $0.created < $1.created }
+    }
+
+    func proposals(in database: String?) -> [AgentProposal]? {
+        guard let path = place(database), let custom = session?.agentCustomData(in: path) else { return nil }
         return AgentProposals(customData: custom).current(now: clock())
     }
 
-    func propose(_ proposal: AgentProposal) async -> AgentProposeResult {
+    /// The databases open to agents that keep `id` waiting. More than one only for two copies of one file.
+    func databases(holding id: String) -> [String] {
+        guard let session else { return [] }
         let now = clock()
-        // The limits are checked in the write, which sees every proposal kept before it, not in what the file held when asked.
+        return session.agentOpenDatabases.filter { path in
+            session.agentCustomData(in: path).map {
+                AgentProposals(customData: $0).current(now: now).contains { $0.id == id && $0.state == .pending }
+            } ?? false
+        }
+    }
+
+    /// `database`, or for nil the default database for agent saves.
+    private func place(_ database: String?) -> String? {
+        database ?? session?.agentDatabasePath
+    }
+
+    func propose(_ proposal: AgentProposal, in database: String?) async -> AgentProposeResult {
+        guard let path = place(database) else { return .notWritten }
+        let now = clock()
+        // The limits count the proposals of every database open to agents: the other files' as they are now, and this
+        // one's in the write, which sees every proposal kept in it before this one, not what the file held when asked.
+        let others = proposals(besides: path)
         var refusal: AgentProposeResult?
-        let written = await change { vault in
+        let written = await change(in: path) { vault in
             var all = AgentProposals(customData: vault.customData)
             all.forgetEnded(now: now)
-            refusal = all.refusal(keeping: proposal, now: now)
+            // Two copies of one file keep the same proposals: each is counted once.
+            let here = Set(all.all.map(\.id))
+            refusal = AgentProposals(all.all + others.filter { !here.contains($0.id) }).refusal(keeping: proposal, now: now)
             guard refusal == nil else { return false }
             all.add(proposal)
             all.write(into: &vault.customData)
@@ -38,22 +68,28 @@ final class AgentSaves: AgentSaveStore {
     }
 
     func save(_ id: String) async -> AgentSaveResult {
+        let holders = databases(holding: id)
+        // Two copies of one file both hold it: which copy to write is unclear.
+        guard holders.count == 1, let path = holders.first else {
+            return .failed(holders.isEmpty ? "It is no longer waiting." : "It waits in two databases that hold the same items. Remove one of them from the list first.")
+        }
         let now = clock()
         var result = AgentSaveResult.failed("It is no longer waiting.")
-        let written = await change { vault in
+        let written = await change(in: path) { vault in
             result = AgentSaveApply.apply(id, to: &vault, now: now)
             if case .saved = result { return true }
             return false
         }
-        if case .saved = result, !written { return .failed("PasswordPie could not write the agents database. Nothing was saved.") }
+        if case .saved = result, !written { return .failed("PasswordPie could not write the database. Nothing was saved.") }
         return result
     }
 
-    func saveNow(_ proposal: AgentProposal) async -> AgentSaveResult {
+    func saveNow(_ proposal: AgentProposal, in database: String?) async -> AgentSaveResult {
+        let notWritten = AgentSaveResult.failed("PasswordPie could not write the database. Nothing was saved.")
+        guard let path = place(database) else { return notWritten }
         let now = clock()
-        let notWritten = AgentSaveResult.failed("PasswordPie could not write the agents database. Nothing was saved.")
         var result = notWritten
-        let written = await change { vault in
+        let written = await change(in: path) { vault in
             result = AgentSaveApply.saveNow(proposal, to: &vault, now: now)
             if case .saved = result { return true }
             return false
@@ -62,43 +98,68 @@ final class AgentSaves: AgentSaveStore {
         return result
     }
 
+    /// Rejected in every file that keeps it waiting.
     func reject(_ id: String) async -> Bool {
+        let holders = databases(holding: id)
+        guard !holders.isEmpty else { return false }
         let now = clock()
-        return await change { vault in
-            var all = AgentProposals(customData: vault.customData)
-            guard let proposal = all.current(now: now).first(where: { $0.id == id && $0.state == .pending }) else { return false }
-            all.replace(proposal.answered(.rejected, at: now))
-            all.forgetEnded(now: now)
-            all.write(into: &vault.customData)
-            return true
+        var all = true
+        for path in holders {
+            let written = await change(in: path) { vault in
+                var kept = AgentProposals(customData: vault.customData)
+                guard let proposal = kept.current(now: now).first(where: { $0.id == id && $0.state == .pending }) else { return false }
+                kept.replace(proposal.answered(.rejected, at: now))
+                kept.forgetEnded(now: now)
+                kept.write(into: &vault.customData)
+                return true
+            }
+            all = all && written
         }
+        return all
     }
 
+    /// One write of each database open to agents that keeps a waiting proposal. A proposal two copies of one file keep is
+    /// rejected in both and listed once.
     func rejectAll() async -> [AgentProposal]? {
-        let now = clock()
-        guard let waiting = proposals?.filter({ $0.state == .pending }) else { return nil }
+        guard let session, let waiting = proposals?.filter({ $0.state == .pending }) else { return nil }
         guard !waiting.isEmpty else { return [] }
-        // Whatever waits when the write is made, a proposal kept since the list was read too.
-        var rejected: [AgentProposal]?
-        let written = await change { vault in
-            var all = AgentProposals(customData: vault.customData)
-            let pending = all.pending(now: now)
-            rejected = pending
-            guard !pending.isEmpty else { return false }
-            for proposal in pending { all.replace(proposal.answered(.rejected, at: now)) }
-            all.forgetEnded(now: now)
-            all.write(into: &vault.customData)
-            return true
+        let now = clock()
+        var rejected: [AgentProposal] = []
+        var failed = false
+        for path in session.agentOpenDatabases {
+            // Whatever waits when the write is made, a proposal kept since the list was read too.
+            var here: [AgentProposal] = []
+            let written = await change(in: path) { vault in
+                var all = AgentProposals(customData: vault.customData)
+                here = all.pending(now: now)
+                guard !here.isEmpty else { return false }
+                for proposal in here { all.replace(proposal.answered(.rejected, at: now)) }
+                all.forgetEnded(now: now)
+                all.write(into: &vault.customData)
+                return true
+            }
+            if written {
+                let listed = Set(rejected.map(\.id))
+                rejected += here.filter { !listed.contains($0.id) }
+            } else if !here.isEmpty {
+                failed = true
+            }
         }
-        guard let rejected else { return nil }
-        if rejected.isEmpty { return [] }
-        return written ? rejected : nil
+        return rejected.isEmpty && failed ? nil : rejected
     }
 
-    /// One write of the agents database, while agents may use it; true once it is on disk.
-    private func change(_ edit: @escaping (inout Vault) -> Bool) async -> Bool {
-        guard let session, session.agentCustomData != nil else { return false }
-        let path = session.agentDatabasePath
+    /// The proposals of the databases open to agents other than `path`, for the limits.
+    private func proposals(besides path: String) -> [AgentProposal] {
+        guard let session else { return [] }
+        let now = clock()
+        return session.agentOpenDatabases.filter { $0 != path }.flatMap { other in
+            session.agentCustomData(in: other).map { AgentProposals(customData: $0).current(now: now) } ?? []
+        }
+    }
+
+    /// One write of the database at `path`, while agents may use it; true once it is on disk.
+    private func change(in path: String, _ edit: @escaping (inout Vault) -> Bool) async -> Bool {
+        guard let session, session.agentCustomData(in: path) != nil else { return false }
         let written = await withCheckedContinuation { continuation in
             session.changeDatabase(at: path, { vault in
                 AgentDatabaseAccess(customData: vault.customData).enabled && edit(&vault)
@@ -183,7 +244,7 @@ enum AgentSaveApply {
     static func target(of proposal: AgentProposal, in vault: Vault, sharing: AgentSharing) -> Result<Int?, Problem> {
         if let id = proposal.item {
             guard let index = vault.entries.firstIndex(where: { $0.id == id && !$0.trashed }), sharing.covers(vault.entries[index]) else {
-                return .failure(Problem(message: "The item is no longer in the agents database, or no longer shared with agents."))
+                return .failure(Problem(message: "The item is no longer in this database, or no longer shared with agents."))
             }
             return .success(index)
         }

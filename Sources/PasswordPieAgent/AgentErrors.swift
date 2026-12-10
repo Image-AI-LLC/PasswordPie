@@ -15,6 +15,9 @@ public enum AgentErrorCode: String, Codable, Sendable, CaseIterable {
     case premiumRequired = "premium-required"
     /// `save`: nobody saved or rejected it yet. An answer, not a refusal: the proposal waits.
     case pending = "pending"
+    /// More than one database open to agents holds the same item (one item UUID): which copy is meant is unclear, and
+    /// nothing is handed out until the owner removes one or turns one database's switch off.
+    case duplicate = "duplicate"
 
     public var exitCode: Int32 {
         switch self {
@@ -29,6 +32,7 @@ public enum AgentErrorCode: String, Codable, Sendable, CaseIterable {
         case .tooManyRequests: return 72
         case .premiumRequired: return 73
         case .pending: return AgentConstants.pendingExitCode
+        case .duplicate: return 80
         }
     }
 }
@@ -90,6 +94,9 @@ public enum AgentRefusal {
             return "Too many requests from this agent were denied. Wait 10 minutes before asking again, and tell the owner why you need the secret."
         case .premiumRequired:
             return "This needs PasswordPie Premium. Ask the owner; Allow Once and Allow for This Agent Session still work without it."
+        case .duplicate:
+            // Names no database and no path: only what the agent typed.
+            return "\(ref ?? "That reference") names an item that more than one database open to agents holds, so it is unclear which copy is meant. Trying again will not help. Ask the owner to remove one of the two, or to turn off \"Agents may use this database\" for one of them in PasswordPie > Preferences > Agents."
         case .pending:
             let status = mcp ? "passwordpie_status" : "`passwordpie status`"
             return (detail ?? "The save waits for the owner.") + " PasswordPie keeps the value until the owner saves or rejects it in Preferences > Agents; you do not need a copy, and cannot use it before then. \(status) shows whether it was saved."

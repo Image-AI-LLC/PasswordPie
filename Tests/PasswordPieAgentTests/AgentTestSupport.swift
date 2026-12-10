@@ -11,11 +11,21 @@ final class FakeVault: AgentVault {
     var shared: Set<UUID> = []
     var values: [UUID: [AgentField: Data]] = [:]
     var secretReads = 0
+    /// How many databases that may serve agents are closed while locked: by default the one database, as before.
+    var hinted = 1
+    /// Databases that are open, but whose switch is off.
+    var switchedOff: Set<String> = []
 
-    var agentVaultLocked: Bool { locked }
+    static let path = "/tmp/test.kdbx"
+
+    var agentVaultLocked: Bool { agentOpenDatabases.isEmpty && (locked || agentLockedDatabases > 0) }
+    var agentOpenDatabases: [String] { locked ? [] : Array(Set(items.map(\.database)).union([Self.path]).subtracting(switchedOff)).sorted() }
+    var agentLockedDatabases: Int { locked ? hinted : 0 }
+    func agentDatabaseIsOpen(_ path: String) -> Bool { !locked }
 
     func agentSharedItems() -> [AgentItem] {
-        items.filter { shared.contains($0.id) }
+        let open = Set(agentOpenDatabases)
+        return items.filter { shared.contains($0.id) && open.contains($0.database) }
     }
 
     func agentSecret(_ item: AgentItem, field: AgentField) -> Data? {
@@ -25,7 +35,7 @@ final class FakeVault: AgentVault {
 
     @discardableResult
     func add(_ title: String, folder: [String] = ["Agents"], password: String, fields: [String: String] = [:], attachments: [String: Data] = [:], shared isShared: Bool = true) -> AgentItem {
-        let item = AgentItem(id: UUID(), database: "/tmp/test.kdbx", folder: folder, title: title, fields: fields.keys.sorted(), attachments: attachments.keys.sorted())
+        let item = AgentItem(id: UUID(), database: Self.path, folder: folder, title: title, fields: fields.keys.sorted(), attachments: attachments.keys.sorted())
         items.append(item)
         if isShared { shared.insert(item.id) }
         var stored: [AgentField: Data] = [.password: Data(password.utf8), .username: Data("user".utf8), .url: Data(), .notes: Data()]
@@ -262,10 +272,16 @@ final class FakeSaves: AgentSaveStore {
         return AgentProposals(kept).current(now: clock())
     }
 
+    /// Every proposal is kept together; nil while the database it would go into (nil: `FakeVault.path`) is not open to
+    /// agents, as the app's store.
+    func proposals(in database: String?) -> [AgentProposal]? {
+        vault.agentOpenDatabases.contains(database ?? FakeVault.path) ? proposals : nil
+    }
+
     /// Runs between a `propose` call and its write, where a request that arrived meanwhile can be made.
     var beforeKeeping: (() async -> Void)?
 
-    func propose(_ proposal: AgentProposal) async -> AgentProposeResult {
+    func propose(_ proposal: AgentProposal, in database: String?) async -> AgentProposeResult {
         writes.append("propose")
         await beforeKeeping?()
         guard !failWrites else { return .notWritten }
@@ -279,7 +295,7 @@ final class FakeSaves: AgentSaveStore {
         return write(id)
     }
 
-    func saveNow(_ proposal: AgentProposal) async -> AgentSaveResult {
+    func saveNow(_ proposal: AgentProposal, in database: String?) async -> AgentSaveResult {
         writes.append("saveNow")
         guard !failSaveNow else { return .failed("The item is no longer in the agents database, or no longer shared with agents.") }
         kept.append(proposal)

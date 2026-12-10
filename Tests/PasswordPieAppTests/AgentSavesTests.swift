@@ -203,7 +203,7 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertEqual(access.waitingSaves.map(\.id), [id])
         guard !access.waitingSaves.isEmpty else { return }
         XCTAssertEqual(access.macText(access.waitingSaves[0]), "on this Mac")
-        XCTAssertEqual(restarted.agentSavePreview(access.waitingSaves[0]), .success(.newItem))
+        XCTAssertEqual(restarted.agentSavePreview(access.waitingSaves[0], in: restarted.agentDatabasePath), .success(.newItem))
         await access.saveProposal(access.waitingSaves[0])
         XCTAssertTrue(access.waitingSaves.isEmpty)
         let file = try onDisk()
@@ -248,7 +248,7 @@ final class AgentSavesTests: XCTestCase {
         let id = try XCTUnwrap(answer.save?.proposal)
         session.setFolderSharedWithAgents(["Agents"], false)
         let proposal = try XCTUnwrap(saves.proposals?.first)
-        guard case .failure? = session.agentSavePreview(proposal) else { return XCTFail("the list should say it cannot be saved") }
+        guard case .failure? = session.agentSavePreview(proposal, in: session.agentDatabasePath) else { return XCTFail("the list should say it cannot be saved") }
         let result = await broker.saveProposal(id)
         guard case .failed = result else { return XCTFail("\(result)") }
         XCTAssertEqual(try onDisk().entries.first { $0.title == "Stripe" }?.value(for: "API key"), "PLANTED-old-key")
@@ -266,7 +266,7 @@ final class AgentSavesTests: XCTestCase {
         stripe.groupPath = ["Agents", "Archive"]
         session.saveEditing(stripe)
         let proposal = try XCTUnwrap(saves.proposals?.first)
-        let shown = session.agentSavePlaced(proposal)
+        let shown = session.agentSavePlaced(proposal, in: session.agentDatabasePath)
         XCTAssertEqual(shown.title, "Stripe (test mode)")
         XCTAssertEqual(shown.folder, ["Agents", "Archive"])
         guard case .saved(let item, _) = await broker.saveProposal(id) else { return XCTFail("not saved") }
@@ -302,7 +302,7 @@ final class AgentSavesTests: XCTestCase {
     func testSaveNowMakesASharedItemAndKeepsTheRecordAsSavedInOneWrite() async throws {
         let session = populated()
         let (_, saves) = broker(session, answer: .later)
-        let result = await saves.saveNow(proposal("0000AAAA", title: "Fresh", field: .custom("token")))
+        let result = await saves.saveNow(proposal("0000AAAA", title: "Fresh", field: .custom("token")), in: nil)
         guard case .saved(let item, .newItem) = result else { return XCTFail("\(result)") }
         let file = try onDisk()
         let made = try XCTUnwrap(file.entries.first { $0.id == item })
@@ -320,7 +320,7 @@ final class AgentSavesTests: XCTestCase {
         let session = populated()
         let stripe = try XCTUnwrap(try onDisk().entries.first { $0.title == "Stripe" })
         let (_, saves) = broker(session, answer: .later)
-        let result = await saves.saveNow(proposal("0000BBBB", title: "Stripe", item: stripe.id, field: .custom("API key")))
+        let result = await saves.saveNow(proposal("0000BBBB", title: "Stripe", item: stripe.id, field: .custom("API key")), in: nil)
         guard case .saved(_, .changed) = result else { return XCTFail("\(result)") }
         let file = try onDisk()
         XCTAssertEqual(file.entries.first { $0.id == stripe.id }?.value(for: "API key"), value)
@@ -333,9 +333,9 @@ final class AgentSavesTests: XCTestCase {
         session.setFolderSharedWithAgents(["Agents"], false)
         let before = try Data(contentsOf: database)
         let (_, saves) = broker(session, answer: .later)
-        let result = await saves.saveNow(proposal("0000CCCC", title: "Stripe", item: stripe.id, field: .custom("API key")))
+        let result = await saves.saveNow(proposal("0000CCCC", title: "Stripe", item: stripe.id, field: .custom("API key")), in: nil)
         guard case .failed(let why) = result else { return XCTFail("\(result)") }
-        XCTAssertEqual(why, "The item is no longer in the agents database, or no longer shared with agents.")
+        XCTAssertEqual(why, "The item is no longer in this database, or no longer shared with agents.")
         XCTAssertEqual(try Data(contentsOf: database), before, "the file is as it was")
         XCTAssertNil(AgentProposals(customData: try onDisk().customData).all.first, "no record either")
         XCTAssertNil(session.agentCustomData?[AgentProposals.customDataKey], "nor in memory")
@@ -349,10 +349,10 @@ final class AgentSavesTests: XCTestCase {
         let session = populated()
         let (_, saves) = broker(session, answer: .later)
         for index in 0..<AgentProposals.maxPending {
-            let kept = await saves.propose(proposal(String(format: "%08x", index), agent: "agent\(index)", title: "P\(index)"))
+            let kept = await saves.propose(proposal(String(format: "%08x", index), agent: "agent\(index)", title: "P\(index)"), in: nil)
             XCTAssertEqual(kept, .kept)
         }
-        let over = await saves.propose(proposal("ffffffff", agent: "new", title: "Over"))
+        let over = await saves.propose(proposal("ffffffff", agent: "new", title: "Over"), in: nil)
         XCTAssertEqual(over, .full)
         XCTAssertEqual(AgentProposals(customData: try onDisk().customData).pending(now: Date()).count, AgentProposals.maxPending)
     }
@@ -363,19 +363,19 @@ final class AgentSavesTests: XCTestCase {
         var now = Date()
         saves.clock = { now }
         for index in 0..<AgentProposals.maxPendingPerAgent {
-            let kept = await saves.propose(proposal(String(format: "a%07x", index), agent: "claude", title: "C\(index)", created: now))
+            let kept = await saves.propose(proposal(String(format: "a%07x", index), agent: "claude", title: "C\(index)", created: now), in: nil)
             XCTAssertEqual(kept, .kept)
         }
-        let sixth = await saves.propose(proposal("a0000099", agent: "claude", title: "C9", created: now))
+        let sixth = await saves.propose(proposal("a0000099", agent: "claude", title: "C9", created: now), in: nil)
         XCTAssertEqual(sixth, .agentFull)
-        let other = await saves.propose(proposal("b0000001", agent: "codex", title: "X", created: now))
+        let other = await saves.propose(proposal("b0000001", agent: "codex", title: "X", created: now), in: nil)
         XCTAssertEqual(other, .kept, "another agent")
         let rejected = await saves.rejectAll()
         XCTAssertEqual(rejected?.count, 6)
-        let tooFast = await saves.propose(proposal("a0000098", agent: "claude", title: "C8", created: now))
+        let tooFast = await saves.propose(proposal("a0000098", agent: "claude", title: "C8", created: now), in: nil)
         XCTAssertEqual(tooFast, .tooFast, "rejected since, they still count for the hour")
         now += AgentProposals.rateWindow + 1
-        let later = await saves.propose(proposal("a0000097", agent: "claude", title: "C7", created: now))
+        let later = await saves.propose(proposal("a0000097", agent: "claude", title: "C7", created: now), in: nil)
         XCTAssertEqual(later, .kept)
         XCTAssertNil(AgentProposals(customData: try onDisk().customData).all.first { $0.id == "a0000099" || $0.id == "a0000098" })
     }
@@ -386,16 +386,16 @@ final class AgentSavesTests: XCTestCase {
         let session = populated()
         let (_, saves) = broker(session, answer: .later)
         for index in 0..<AgentProposals.maxPendingPerAgent {
-            _ = await saves.propose(proposal(String(format: "a%07x", index), agent: "claude", title: "C\(index)"))
+            _ = await saves.propose(proposal(String(format: "a%07x", index), agent: "claude", title: "C\(index)"), in: nil)
         }
         for index in 0..<(AgentProposals.maxPending - AgentProposals.maxPendingPerAgent) {
-            _ = await saves.propose(proposal(String(format: "b%07x", index), agent: "agent\(index)", title: "O\(index)"))
+            _ = await saves.propose(proposal(String(format: "b%07x", index), agent: "agent\(index)", title: "O\(index)"), in: nil)
         }
-        let plain = await saves.propose(proposal("c0000001", agent: "claude", title: "Plain"))
+        let plain = await saves.propose(proposal("c0000001", agent: "claude", title: "Plain"), in: nil)
         XCTAssertEqual(plain, .agentFull)
         var output = proposal("c0000002", agent: "claude", title: "Output")
         output.approvedCommand = true
-        let kept = await saves.propose(output)
+        let kept = await saves.propose(output, in: nil)
         XCTAssertEqual(kept, .kept)
         let file = AgentProposals(customData: try onDisk().customData)
         XCTAssertEqual(file.pending(now: Date()).count, AgentProposals.maxPending + 1)
@@ -408,10 +408,10 @@ final class AgentSavesTests: XCTestCase {
     func testRejectAllIsOneWriteAndDropsEveryValue() async throws {
         let session = populated()
         let (_, saves) = broker(session, answer: .later)
-        for index in 0..<3 { _ = await saves.propose(proposal(String(format: "c%07x", index), agent: "agent\(index)", title: "R\(index)")) }
+        for index in 0..<3 { _ = await saves.propose(proposal(String(format: "c%07x", index), agent: "agent\(index)", title: "R\(index)"), in: nil) }
         var elsewhere = proposal("d0000001", agent: "other", title: "Elsewhere")
         elsewhere.mac = "another-mac"
-        _ = await saves.propose(elsewhere)
+        _ = await saves.propose(elsewhere, in: nil)
         XCTAssertTrue(try onDisk().customData.values.joined().contains(Data(value.utf8).base64EncodedString()))
         var writes = 0
         saves.onChange = { writes += 1 }
@@ -477,7 +477,7 @@ final class AgentSavesTests: XCTestCase {
         defer { access.broker.saves = real }
         func failRejectAll() async {
             await access.rejectAllProposals()
-            XCTAssertEqual(access.rejectAllProblem, "PasswordPie could not write the agents database.")
+            XCTAssertEqual(access.rejectAllProblem, "PasswordPie could not write the database.")
         }
         await failRejectAll()
         await access.rejectProposal(access.waitingSaves[0])
@@ -665,9 +665,10 @@ private final class NoWrites: AgentSaveStore {
     let base: AgentSaveStore
     init(_ base: AgentSaveStore) { self.base = base }
     var proposals: [AgentProposal]? { base.proposals }
-    func propose(_ proposal: AgentProposal) async -> AgentProposeResult { await base.propose(proposal) }
+    func proposals(in database: String?) -> [AgentProposal]? { base.proposals(in: database) }
+    func propose(_ proposal: AgentProposal, in database: String?) async -> AgentProposeResult { await base.propose(proposal, in: database) }
     func save(_ id: String) async -> AgentSaveResult { .failed("PasswordPie could not write the agents database. Nothing was saved.") }
-    func saveNow(_ proposal: AgentProposal) async -> AgentSaveResult { await base.saveNow(proposal) }
+    func saveNow(_ proposal: AgentProposal, in database: String?) async -> AgentSaveResult { await base.saveNow(proposal, in: database) }
     func reject(_ id: String) async -> Bool { false }
     func rejectAll() async -> [AgentProposal]? { nil }
 }

@@ -4,9 +4,10 @@ import Security
 // `save`: an agent hands PasswordPie a value it made (`passwordpie save`, `passwordpie_save`). See docs/AGENTS.md,
 // "Saving a secret". The owner is asked first and sees where it goes (folder, title, field, new or a change), never the
 // value; only the owner's Save, with Touch ID, writes it into an item. Nothing is kept before the owner answers: Decide
-// Later, a window nobody answered, or a Mac that keeps the agents database unlocked with nobody at it keep it waiting in
-// the agents database, within the limits in `AgentProposals`. No standing permission covers a save, and none is made by
-// one. The answer never says anything about the value an item holds now.
+// Later, a window nobody answered, or a Mac that keeps its database unlocked with nobody at it keep it waiting in a
+// database (the changed item's, or for a new item the default database for agent saves), within the limits in
+// `AgentProposals`, counted over every database open to agents. No standing permission covers a save, and none is made
+// by one. The answer never says anything about the value an item holds now.
 //
 // `passwordpie_save` runs a command and saves what it prints, in two requests: the command is approved first (a window
 // that shows it, no value yet), and the answer carries a ticket; the request with the command's output, or with why it
@@ -53,21 +54,32 @@ extension VaultBroker {
             return refuse(.usage, .usage, detail: detail, ref: ref, items: [ref])
         }
         if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: [ref]) }
-        guard await waitForUnlock(request, caller: caller, count: 1) else {
-            // The tool hung up while it waited: nothing is kept, and the line says so as for a use.
-            return Task.isCancelled ? refuse(.timeout, .timedOut, items: [ref]) : refuse(.locked, .locked, items: [ref])
+        // A reference that names a shared item that is there never waits. Anything else may name one in a database that is
+        // closed: it waits for it before it is taken as a new item, so a second one is not made beside it.
+        func unnamed() -> Bool {
+            switch Self.saveTarget(reference, in: vault.agentSharedItems()) {
+            case .success(.existing): return false
+            case .success(.new): return true
+            case .failure(let failure): return failure.code == .notAvailable
+            }
         }
-        // Open, and the store keeps nothing there: agents may not use the database (its switch is off). As if nothing were
-        // shared, before anything is proposed or any window opens.
-        guard saves.proposals != nil else { return refuse(.notAvailable, .notAvailable, ref: ref, items: [ref]) }
+        if unnamed() {
+            await waitForDatabases(request, caller: caller, count: 1) { unnamed() }
+            // The tool hung up while it waited: nothing is kept, and the line says so as for a use.
+            if Task.isCancelled { return refuse(.timeout, .timedOut, items: [ref]) }
+            if unnamed(), closedMayServe { return refuse(.locked, .locked, items: [ref]) }
+        }
 
         let place: SavePlace
         switch savePlace(reference) {
         case .success(let found): place = found
         case .failure(let failure):
-            return refuse(failure.code, failure.code == .ambiguous ? .ambiguous : .notAvailable, ref: ref, refs: failure.refs, items: [ref])
+            return refuse(failure.code, Self.outcome(failure.code), ref: ref, refs: failure.refs, items: [ref])
         }
         let (field, folder, title, change) = (place.field, place.folder, place.title, place.change)
+        // Kept in the item's own database, or for a new item in the default database for agent saves. Not open to agents
+        // there (closed, or its switch off): as if nothing were shared, before anything is proposed or any window opens.
+        guard saves.proposals(in: place.database) != nil else { return refuse(.notAvailable, .notAvailable, ref: ref, items: [ref]) }
         if let problem = Self.unsavable(field) { return refuse(.usage, .usage, detail: problem, ref: ref, items: [ref]) }
         // The owner decides on these names alone, so an agent-made name cannot hold a character that does not show as
         // itself (a line break, a direction override, a zero-width or no-break space) to make the window say something
@@ -95,7 +107,7 @@ extension VaultBroker {
             item: place.item, folder: folder, title: title, field: field, change: change, value: bytes
         )
         func keep(_ proposal: AgentProposal) async -> AgentResponse {
-            await keepWaiting(proposal, request: request, caller: caller, command: nil, saves: saves)
+            await keepWaiting(proposal, request: request, caller: caller, command: nil, database: place.database, saves: saves)
         }
         // Nobody sits at this Mac: the save waits in the list, and no window opens that nobody would answer.
         if let proposal, isUnattended() { return await keep(proposal) }
@@ -105,7 +117,7 @@ extension VaultBroker {
         defer { release(caller.sessionKey) }
         if Task.isCancelled { return refuse(.timeout, .timedOut, items: labels) }
         if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: labels) }
-        if vault.agentVaultLocked { return refuse(.locked, .locked, items: labels) }
+        if let code = saveUnreachable(place, saves: saves) { return refuse(code, Self.outcome(code), items: labels) }
         if let over = overLimit() { return over }
         var prompt = AgentApprovalPrompt(
             id: UUID(), kind: .save, raw: false, agent: caller.agentName, signature: caller.signatureText, agentPID: caller.agent?.pid,
@@ -126,13 +138,13 @@ extension VaultBroker {
             guard let proposal else {
                 // The tool hung up as the owner answered: nothing will run, so no approval is left behind for it.
                 if Task.isCancelled { return refuse(.timeout, .timedOut, items: labels) }
-                if vault.agentVaultLocked { return refuse(.locked, .locked, items: labels) }
+                if let code = saveUnreachable(place, saves: saves) { return refuse(code, Self.outcome(code), items: labels) }
                 guard let approved = approveCommand(request, caller: caller, ref: ref, place: place, command: shownCommand) else {
                     return refuse(.appUnavailable, .usage, detail: "PasswordPie could not make an approval for the command.", items: labels)
                 }
                 return approved
             }
-            switch await saves.saveNow(proposal) {
+            switch await saves.saveNow(proposal, in: place.database) {
             case .saved(let item, let done):
                 logSave(request, caller: caller, outcome: .saved, command: nil, items: labels, delivery: [Self.saveDelivery(done)])
                 var answer = AgentResponse(type: request.type.rawValue, id: request.id)
@@ -151,9 +163,10 @@ extension VaultBroker {
         case .dismissed, .later:
             // Decide Later is the owner's answer. A command's window has none: there is no value yet.
             if decision == .later, let proposal { return await keep(proposal) }
-            // `ask` answers dismissed for a hang-up, a lock and two minutes without an answer. Only the last keeps a value.
+            // `ask` answers dismissed for a hang-up, its database closing or leaving agents, and two minutes without an
+            // answer. Only the last keeps a value.
             if Task.isCancelled { return refuse(.timeout, .timedOut, items: labels) }
-            if vault.agentVaultLocked { return refuse(.locked, .locked, items: labels) }
+            if let code = saveUnreachable(place, saves: saves) { return refuse(code, Self.outcome(code), items: labels) }
             guard let proposal else { return refuse(.timeout, .timedOut, items: labels) }
             return await keep(proposal)
         }
@@ -166,10 +179,21 @@ extension VaultBroker {
         return nil
     }
 
-    /// Keeps `proposal` waiting for the owner, within the limits, and answers pending.
-    private func keepWaiting(_ proposal: AgentProposal, request: AgentRequest, caller: AgentCaller, command: String?, saves: AgentSaveStore) async -> AgentResponse {
+    /// Why a save can no longer be kept where it goes, or nil while that database is open to agents: `locked` when it
+    /// closed (for a new item: when nothing is open to agents), `not-available` when it is open with its switch off.
+    func saveUnreachable(_ place: SavePlace, saves: AgentSaveStore) -> AgentErrorCode? {
+        guard saves.proposals(in: place.database) == nil else { return nil }
+        if let database = place.database { return vault.agentDatabaseIsOpen(database) ? .notAvailable : .locked }
+        return vault.agentVaultLocked ? .locked : .notAvailable
+    }
+
+    /// Keeps `proposal` waiting for the owner in `database` (nil: the default database for agent saves), within the
+    /// limits, and answers pending.
+    private func keepWaiting(
+        _ proposal: AgentProposal, request: AgentRequest, caller: AgentCaller, command: String?, database: String?, saves: AgentSaveStore
+    ) async -> AgentResponse {
         let labels = [proposal.logLabel]
-        let result = await saves.propose(proposal)
+        let result = await saves.propose(proposal, in: database)
         if result == .kept {
             logSave(request, caller: caller, outcome: .waiting, command: command, reason: proposal.reason, via: proposal.via, items: labels, delivery: [Self.saveDelivery(proposal.change)])
             var answer = AgentResponse(type: request.type.rawValue, id: request.id)
@@ -184,7 +208,7 @@ extension VaultBroker {
         } else {
             logSave(request, caller: caller, outcome: .usage, command: command, reason: proposal.reason, via: proposal.via, items: labels, delivery: [])
             answer = .error(.appUnavailable, id: request.id)
-            answer.detail = "PasswordPie could not write the agents database, so nothing was saved."
+            answer.detail = "PasswordPie could not write the database, so nothing was saved."
         }
         return answer
     }
@@ -221,7 +245,10 @@ extension VaultBroker {
             switch target {
             case .existing(let item, let field):
                 let held = item.has(field) ? vault.agentSecret(item, field: field) : nil
-                return SavePlace(item: item.id, folder: item.folder, title: item.title, field: field, change: (held?.isEmpty ?? true) ? .newField : .changed)
+                return SavePlace(
+                    item: item.id, folder: item.folder, title: item.title, field: field, change: (held?.isEmpty ?? true) ? .newField : .changed,
+                    database: item.database
+                )
             case .new(let folder, let title, let field):
                 return SavePlace(item: nil, folder: folder, title: title, field: field, change: .newItem)
             }
@@ -237,6 +264,9 @@ extension VaultBroker {
         var title: String
         var field: AgentField
         var change: AgentSaveChange
+        /// The database of the item it changes, where the proposal is kept and written; nil for a new item, which goes
+        /// into the default database for agent saves.
+        var database: String? = nil
 
         /// "Agents/Stripe › field API key", as `AgentProposal.logLabel`.
         var label: String {
@@ -290,13 +320,15 @@ extension VaultBroker {
         if !ticket.place.field.isAttachment, String(data: bytes, encoding: .utf8) == nil {
             return refuse(.usage, .usage, detail: "The value is not text. Save a file as an attachment: …/attachment/<name>.")
         }
-        guard await waitForUnlock(request, caller: caller, count: 1) else {
-            return Task.isCancelled ? refuse(.timeout, .timedOut) : refuse(.locked, .locked)
-        }
+        await waitForDatabases(request, caller: caller, count: 1) { saves.proposals(in: ticket.place.database) == nil }
+        if Task.isCancelled { return refuse(.timeout, .timedOut) }
+        if let code = saveUnreachable(ticket.place, saves: saves) { return refuse(code, Self.outcome(code)) }
         // The place again, as it is now. Another item or another kind of change than the owner approved is not written:
         // it waits, described as it is now. A place that cannot be worked out any more waits as approved.
         let now = (try? AgentReference(ref)).flatMap { try? savePlace($0).get() }
-        let moved = now.map { $0.item != ticket.place.item || $0.field != ticket.place.field || $0.change != ticket.place.change } ?? true
+        let moved = now.map {
+            $0.item != ticket.place.item || $0.database != ticket.place.database || $0.field != ticket.place.field || $0.change != ticket.place.change
+        } ?? true
         let place = now ?? ticket.place
         var proposal = AgentProposal(
             id: AgentProposal.newID(avoiding: Set((saves.proposals ?? []).map(\.id))), created: clock(), mac: mac, agent: ticket.agent,
@@ -306,12 +338,12 @@ extension VaultBroker {
         // The owner approved the command: what it printed is not lost to a limit reached since.
         proposal.approvedCommand = true
         func keep() async -> AgentResponse {
-            await keepWaiting(proposal, request: request, caller: caller, command: ticket.command, saves: saves)
+            await keepWaiting(proposal, request: request, caller: caller, command: ticket.command, database: place.database, saves: saves)
         }
         // The database locked since the approval, or the place is not the one approved: written into an item only by the
         // owner's Save from the list.
         if ticket.voided || moved { return await keep() }
-        switch await saves.saveNow(proposal) {
+        switch await saves.saveNow(proposal, in: place.database) {
         case .saved(let item, let done):
             line(.saved, delivery: [Self.saveDelivery(done)])
             var answer = AgentResponse(type: request.type.rawValue, id: request.id)
@@ -435,6 +467,7 @@ extension VaultBroker {
         switch reference.target {
         case .id(let id, let field):
             guard let item = shared.first(where: { $0.id == id }) else { return .failure(SaveFailure(code: .notAvailable)) }
+            if AgentResolver.isDuplicate(item, in: shared) { return .failure(SaveFailure(code: .duplicate)) }
             return .success(.existing(item, field))
         case .path(let readings):
             var matches: [(AgentItem, AgentField)] = []
@@ -443,6 +476,8 @@ extension VaultBroker {
                     if !matches.contains(where: { $0.0.id == item.id && $0.1 == reading.field }) { matches.append((item, reading.field)) }
                 }
             }
+            // An item two databases hold: a save into one copy would leave the other as it was.
+            if matches.contains(where: { AgentResolver.isDuplicate($0.0, in: shared) }) { return .failure(SaveFailure(code: .duplicate)) }
             if matches.count == 1 { return .success(.existing(matches[0].0, matches[0].1)) }
             if matches.count > 1 {
                 var refs: [String] = []

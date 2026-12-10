@@ -9,12 +9,21 @@ import PasswordPieBridge
 /// What the broker needs from the open database. The app's session implements it.
 @MainActor
 public protocol AgentVault: AnyObject {
-    /// True while the agents database is not open. Nothing is handed out then.
+    /// No database is open to agents, and PasswordPie is locked or a database that may serve agents is closed.
     var agentVaultLocked: Bool { get }
-    /// The items shared with agents in the agents database, without the Recycle Bin. One database: a reference does not
-    /// name one, and the same item UUID can be in two copies of a file.
+    /// The paths of the databases open to agents now: open, with their switch "Agents may use this database" on.
+    var agentOpenDatabases: [String] { get }
+    /// How many databases that may serve agents are closed: in the list, noted on this Mac as having their switch on when
+    /// last open, and not open now. Only ever a reason to wait, never a reason to serve. Zero while PasswordPie is locked
+    /// means no database on this Mac is known to serve agents: nothing waits, and no unlock is asked for.
+    var agentLockedDatabases: Int { get }
+    /// The database at `path` is decrypted now, whatever its switch says. Tells a database that closed from one whose
+    /// switch was turned off.
+    func agentDatabaseIsOpen(_ path: String) -> Bool
+    /// The items shared with agents in every database open to agents, without the Recycle Bin, each with its database.
     func agentSharedItems() -> [AgentItem]
-    /// The bytes of one field or attachment of a shared item. Nil when it has none.
+    /// The bytes of one field or attachment of a shared item, read from its own database while that is open to agents and
+    /// the item is still shared there. Nil otherwise, or when it has none.
     func agentSecret(_ item: AgentItem, field: AgentField) -> Data?
 }
 
@@ -422,16 +431,15 @@ public final class VaultBroker {
             log(request, caller: caller, outcome: .tooManyRequests, items: asked.map(\.ref), delivery: [])
             return .error(.tooManyRequests, id: request.id)
         }
-        guard await waitForUnlock(request, caller: caller, count: asked.count) else {
-            log(request, caller: caller, outcome: .locked, items: asked.map(\.ref), delivery: [])
-            return .error(.locked, id: request.id)
-        }
         let resolved: [AgentResolvedSecret]
-        switch resolve(asked, references) {
+        switch await resolveWaiting(request, caller: caller, asked, references) {
         case .success(let found):
             resolved = found
+        case .failure(let failure) where failure.code == .locked:
+            log(request, caller: caller, outcome: .locked, items: asked.map(\.ref), delivery: [])
+            return .error(.locked, id: request.id)
         case .failure(let failure):
-            log(request, caller: caller, outcome: failure.code == .ambiguous ? .ambiguous : .notAvailable, items: [failure.ref], delivery: [])
+            log(request, caller: caller, outcome: Self.outcome(failure.code), items: [failure.ref], delivery: [])
             return .error(failure.code, id: request.id, ref: failure.ref, refs: failure.refs)
         }
         // The answer must fit one frame, encoded as it would be sent with everything allowed. Said before anyone is asked,
@@ -461,9 +469,9 @@ public final class VaultBroker {
             log(request, caller: caller, outcome: .tooManyRequests, items: resolved.map(\.logLabel), delivery: [])
             return .error(.tooManyRequests, id: request.id)
         }
-        guard !vault.agentVaultLocked else {
-            log(request, caller: caller, outcome: .locked, items: resolved.map(\.logLabel), delivery: [])
-            return .error(.locked, id: request.id)
+        if let code = unreachable(resolved.map(\.item)) {
+            log(request, caller: caller, outcome: Self.outcome(code), items: resolved.map(\.logLabel), delivery: [])
+            return .error(code, id: request.id)
         }
         var prompt = makePrompt(request, caller: caller, resolved: resolved, raw: raw)
         if !raw {
@@ -478,9 +486,10 @@ public final class VaultBroker {
         case .deny, .dismissed, .later: allowed = []
         }
         if decision == .dismissed || decision == .later {
-            let locked = vault.agentVaultLocked
-            log(request, caller: caller, outcome: locked ? .locked : .timedOut, items: resolved.map(\.logLabel), delivery: resolved.map(\.deliveryLabel))
-            return .error(locked ? .locked : .timeout, id: request.id)
+            // Withdrawn because a database it named closed (locked) or was switched off (not-available); else nobody answered.
+            let code = unreachable(resolved.map(\.item)) ?? (vault.agentVaultLocked ? .locked : .timeout)
+            log(request, caller: caller, outcome: Self.outcome(code), items: resolved.map(\.logLabel), delivery: resolved.map(\.deliveryLabel))
+            return .error(code, id: request.id)
         }
         if allowed.isEmpty {
             limiter.recordDenial(by: caller, now: clock())
@@ -488,12 +497,13 @@ public final class VaultBroker {
             return .error(.denied, id: request.id)
         }
         let selected = allowed
-        guard !vault.agentVaultLocked else {
-            log(request, caller: caller, outcome: .locked, items: resolved.map(\.logLabel), delivery: [])
-            return .error(.locked, id: request.id)
-        }
-        // What was approved must still be there, and still fit, after the wait.
+        // What was approved must still be there, in a database open to agents and shared there, and still fit, after the
+        // wait. Each item is read again from its own database.
         let approved = resolved.indices.filter { selected.contains($0) }
+        if let code = unreachable(approved.map { resolved[$0].item }) {
+            log(request, caller: caller, outcome: Self.outcome(code), items: resolved.map(\.logLabel), delivery: [])
+            return .error(code, id: request.id)
+        }
         if let gone = approved.first(where: { vault.agentSecret(resolved[$0].item, field: resolved[$0].field) == nil }) {
             log(request, caller: caller, outcome: .notAvailable, items: [resolved[gone].ref], delivery: [])
             return .error(.notAvailable, id: request.id, ref: resolved[gone].ref)
@@ -512,11 +522,14 @@ public final class VaultBroker {
         var code: AgentErrorCode
         var ref: String
         var refs: [String]?
+        /// Not found among what is open: it may be in a database that is closed.
+        var missing = false
     }
 
     private func resolve(_ asked: [AgentSecretRequest], _ references: [AgentReference]) -> Result<[AgentResolvedSecret], Failure> {
         let shared = vault.agentSharedItems()
         var resolved: [AgentResolvedSecret] = []
+        var missing: Failure?
         for (secret, reference) in zip(asked, references) {
             switch AgentResolver.resolve(reference, in: shared) {
             case .found(let item, let field):
@@ -524,12 +537,61 @@ public final class VaultBroker {
                 guard field != .otp else { return .failure(Failure(code: .notAvailable, ref: secret.ref)) }
                 resolved.append(AgentResolvedSecret(item: item, field: field, delivery: secret.delivery, name: secret.name, ref: secret.ref))
             case .notAvailable:
-                return .failure(Failure(code: .notAvailable, ref: secret.ref))
+                // The others are still looked at: an ambiguous or duplicate one answers at once, without a wait.
+                if missing == nil { missing = Failure(code: .notAvailable, ref: secret.ref, missing: true) }
             case .ambiguous(let refs):
                 return .failure(Failure(code: .ambiguous, ref: secret.ref, refs: refs))
+            case .duplicate:
+                return .failure(Failure(code: .duplicate, ref: secret.ref))
             }
         }
+        if let missing { return .failure(missing) }
         return .success(resolved)
+    }
+
+    /// Resolves against what is open now. A reference not found waits while a database that may serve agents is closed,
+    /// and is `locked` when the wait ends with one still closed (docs/ONE_COPY.md, "Waiting for an unlock"). Everything
+    /// found never waits, whatever else is closed.
+    private func resolveWaiting(
+        _ request: AgentRequest, caller: AgentCaller, _ asked: [AgentSecretRequest], _ references: [AgentReference]
+    ) async -> Result<[AgentResolvedSecret], Failure> {
+        func missing(_ result: Result<[AgentResolvedSecret], Failure>) -> Bool {
+            if case .failure(let failure) = result { return failure.missing }
+            return false
+        }
+        var result = resolve(asked, references)
+        guard missing(result) else { return result }
+        await waitForDatabases(request, caller: caller, count: asked.count) { [unowned self] in missing(self.resolve(asked, references)) }
+        result = resolve(asked, references)
+        if case .failure(var failure) = result, failure.missing, closedMayServe {
+            failure.code = .locked
+            return .failure(failure)
+        }
+        return result
+    }
+
+    /// Something that may hold what was not found is closed: a hinted database, or PasswordPie itself with nothing open to
+    /// agents.
+    var closedMayServe: Bool { vault.agentLockedDatabases > 0 || vault.agentVaultLocked }
+
+    /// Why `items` cannot be handed out now, or nil while each is in a database open to agents: `locked` when one's
+    /// database closed, `not-available` when it is open with its switch off.
+    func unreachable(_ items: [AgentItem]) -> AgentErrorCode? {
+        let open = Set(vault.agentOpenDatabases)
+        let away = items.filter { !open.contains($0.database) }
+        if away.contains(where: { !vault.agentDatabaseIsOpen($0.database) }) { return .locked }
+        return away.isEmpty ? nil : .notAvailable
+    }
+
+    /// The activity line's outcome for an answer that hands nothing out.
+    static func outcome(_ code: AgentErrorCode) -> AgentOutcome {
+        switch code {
+        case .ambiguous: return .ambiguous
+        case .duplicate: return .duplicate
+        case .locked: return .locked
+        case .timeout: return .timedOut
+        default: return .notAvailable
+        }
     }
 
     private func deliver(
@@ -628,24 +690,37 @@ public final class VaultBroker {
 
     // MARK: Waiting
 
-    /// True once the vault is unlocked, at once when it is. While waiting, the lock screen says who waits for how many.
+    /// True once a database is open to agents, at once when one is. For what answers from whatever is open (`list`,
+    /// `check`, `login --url`): it waits only while nothing is open to agents and a hinted database is closed.
     func waitForUnlock(_ request: AgentRequest, caller: AgentCaller, count: Int) async -> Bool {
-        guard vault.agentVaultLocked else { return true }
+        await waitForDatabases(request, caller: caller, count: count) { [unowned self] in self.vault.agentVaultLocked }
+    }
+
+    /// Waits up to `--wait` while `pending` holds and a database that may serve agents is closed, looking again at each
+    /// change; true once `pending` no longer holds. With nothing hinted it does not wait and asks for no unlock, so no
+    /// agent can raise the lock screen on a Mac where no database is known to serve agents. While waiting, the lock screen
+    /// (or Preferences > Agents) says who waits for how many.
+    @discardableResult
+    func waitForDatabases(
+        _ request: AgentRequest, caller: AgentCaller, count: Int, while pending: @escaping @MainActor () -> Bool
+    ) async -> Bool {
+        guard pending() else { return true }
+        guard vault.agentLockedDatabases > 0 else { return false }
         let seconds = Double(min(max(request.wait ?? AgentConstants.defaultWaitSeconds, 0), AgentConstants.maxWaitSeconds))
         let deadline = clock().addingTimeInterval(seconds)
         let token = UUID()
         waiting[token] = AgentWaiting(agent: caller.agentName, count: max(count, 1))
         defer { waiting[token] = nil }
         onNeedsUnlock?()
-        while vault.agentVaultLocked {
-            if Task.isCancelled { return false }
+        while pending() {
+            if Task.isCancelled || vault.agentLockedDatabases == 0 { return false }
             let remaining = deadline.timeIntervalSince(clock())
             guard remaining > 0 else { return false }
             let key = UUID()
             _ = await firstOf(seconds: remaining) { [weak self] in
                 await withCheckedContinuation { continuation in
-                    // Unlocked between the loop's check and this task starting: no change would wake it.
-                    guard let self, self.vault.agentVaultLocked else { return continuation.resume() }
+                    // Changed between the loop's check and this task starting: no change would wake it.
+                    guard let self, pending(), self.vault.agentLockedDatabases > 0 else { return continuation.resume() }
                     self.stateWaiters[key] = continuation
                 }
             }

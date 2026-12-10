@@ -365,7 +365,6 @@ enum Arguments {
     Exit codes: the command's own, or 64 usage, 65 not-available, 66 ambiguous, 67 denied, 68 timeout, 69 locked,
     70 app-unavailable, 71 access-off, 72 too-many-requests, 73 premium-required; for login, 74 no-matching-tab,
     75 site-mismatch, 76 timed-out, 77 no-fields; for check-import, 78 when a name differs or is missing; for save,
-    79 pending. See
-    docs/AGENTS.md.
+    79 pending; 80 duplicate (two databases open to agents hold the same item). See docs/AGENTS.md.
     """
 }

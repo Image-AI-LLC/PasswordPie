@@ -109,7 +109,10 @@ final class AgentAccess: ObservableObject {
         saves.onChange = { [weak self] in self?.refreshSaves() }
         activity = log.records().reversed()
         session.agentAccessOn = enabled
-        servedPath = Self.served(session)
+        served = (Set(session.agentOpenDatabases), session.agentLockedDatabases)
+        grantsKeptIn = session.agentDatabasePath
+        // Already needed at launch: only a change into needing it asks again, not the first change of anything else.
+        neededUnlock = session.agentDatabaseNeedsUnlock
         refreshStanding()
         // A copy of the file merged in from another Mac can bring proposals made there.
         watching = session.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.refreshSaves() }
@@ -181,31 +184,36 @@ final class AgentAccess: ObservableObject {
         refreshStanding()
     }
 
-    /// The agents database that served the last request, or nil while it is not open or its switch is off.
-    private var servedPath: String?
-
-    private static func served(_ session: VaultSession) -> String? {
-        let path = session.agentDatabasePath
-        return session.agentVaultLocked || !session.agentsMayUse(path) ? nil : path
-    }
-    /// The agents database needed its password the last time anything changed.
+    /// The databases open to agents, and how many that may serve agents were closed, the last time anything changed.
+    private var served: (open: Set<String>, closed: Int) = ([], 0)
+    /// The default database for agent saves the last time anything changed.
+    private var grantsKeptIn = ""
+    /// A database that may serve agents needed its password the last time anything changed.
     private var neededUnlock = false
 
     /// Something agents depend on changed: PasswordPie locked or unlocked, a database opened or closed, the list changed,
-    /// another agents database was chosen, or a switch "Agents may use this database" turned. A database closing, or its
-    /// switch turning off, is a lock to agents: the windows open for it are withdrawn. Another one taking its place
-    /// withdraws them too. A request waiting when the agents database turns out not to open with
-    /// this unlock asks for its password (`onNeedsUnlock`).
+    /// the default database for agent saves was chosen, or a switch "Agents may use this database" turned. A database
+    /// leaving the set open to agents (closing, leaving the list, its switch turning off) withdraws every open window:
+    /// what was asked may have been in it. One joining withdraws nothing. One leaving, or another default database for
+    /// agent saves, voids every approval of a command save: its output waits for the owner's Save. Requests waiting look
+    /// again at every change, and one waiting when a hinted database turns out not to open with this unlock asks for its
+    /// password (`onNeedsUnlock`).
     func agentStateChanged() {
         let needs = session.agentDatabaseNeedsUnlock
         defer { neededUnlock = needs }
         if needs, !neededUnlock, session.agentWaitingLine != nil { onNeedsUnlock?() }
-        let path = Self.served(session)
-        guard path != servedPath else { return }
-        let switched = servedPath != nil && path != nil
-        servedPath = path
-        if switched { approver.withdrawAll() }
-        vaultStateChanged(locked: path == nil, anotherDatabase: switched)
+        let now = (open: Set(session.agentOpenDatabases), closed: session.agentLockedDatabases)
+        let keptIn = session.agentDatabasePath
+        guard now != served || keptIn != grantsKeptIn else { return }
+        let left = !served.open.isSubset(of: now.open)
+        let opened = served.open.isEmpty && !now.open.isEmpty
+        let moved = keptIn != grantsKeptIn
+        served = now
+        grantsKeptIn = keptIn
+        if left { approver.withdrawAll() }
+        if opened { grants.unlocked() }
+        broker.vaultStateChanged(voidingApprovals: left || moved)
+        refreshStanding()
     }
 
     // MARK: Standing permissions
@@ -219,14 +227,15 @@ final class AgentAccess: ObservableObject {
 
     // MARK: Saves waiting for the owner
 
-    /// What the agents database held for proposals when they were last read, so a change elsewhere in the app does not
-    /// read them again.
-    private var readSaves: (path: String, text: String?)?
+    /// What each database open to agents held for proposals when they were last read, so a change elsewhere in the app
+    /// does not read them again.
+    private var readSaves: [String: String]?
 
     func refreshSaves() {
-        let read = (session.agentDatabasePath, session.agentCustomData?[AgentProposals.customDataKey])
-        if let last = readSaves, last.path == read.0, last.text == read.1, !session.agentVaultLocked { return }
-        readSaves = session.agentVaultLocked ? nil : read
+        var read: [String: String] = [:]
+        for path in session.agentOpenDatabases { read[path] = session.agentCustomData(in: path)?[AgentProposals.customDataKey] ?? "" }
+        if let last = readSaves, last == read { return }
+        readSaves = read
         let waiting = (saves.proposals ?? []).filter { $0.state == .pending }
         if waiting != waitingSaves {
             waitingSaves = waiting
@@ -235,6 +244,11 @@ final class AgentAccess: ObservableObject {
         }
         let ids = Set(waiting.map(\.id))
         if saveProblems.keys.contains(where: { !ids.contains($0) }) { saveProblems = saveProblems.filter { ids.contains($0.key) } }
+    }
+
+    /// The database that keeps a waiting save, for the pane.
+    func database(of proposal: AgentProposal) -> String? {
+        saves.databases(holding: proposal.id).first
     }
 
     /// Save in the list: Touch ID (or the login password), then the item is written. Returns when it is done.
@@ -248,7 +262,7 @@ final class AgentAccess: ObservableObject {
     /// Reject in the list. No Touch ID: nothing is written but the answer.
     func rejectProposal(_ proposal: AgentProposal) async {
         rejectAllProblem = nil
-        if !(await broker.rejectProposal(proposal.id)) { saveProblems[proposal.id] = "PasswordPie could not write the agents database." }
+        if !(await broker.rejectProposal(proposal.id)) { saveProblems[proposal.id] = "PasswordPie could not write the database." }
         refreshSaves()
     }
 
@@ -257,7 +271,7 @@ final class AgentAccess: ObservableObject {
     func rejectAllProposals() async {
         let rejected = await broker.rejectAllProposals()
         refreshSaves()
-        rejectAllProblem = rejected == nil ? "PasswordPie could not write the agents database." : nil
+        rejectAllProblem = rejected == nil ? "PasswordPie could not write the database." : nil
     }
 
     static func rejectAllQuestion(_ count: Int) -> String { "Reject all \(count) waiting saves?" }

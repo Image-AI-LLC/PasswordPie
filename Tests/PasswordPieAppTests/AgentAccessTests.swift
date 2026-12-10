@@ -788,7 +788,7 @@ final class AgentAccessTests: XCTestCase {
         XCTAssertTrue(AgentsPane.premiumEndedNote.contains("8 hours or longer"))
         let warning = AgentsPane.keepUnlockedWarning
         XCTAssertTrue(warning.contains("has to stay logged in, with no screen lock"))
-        XCTAssertTrue(warning.contains("Anyone who reaches this Mac then reaches everything on it, not only this database"))
+        XCTAssertTrue(warning.contains("Anyone who reaches this Mac then reaches everything on it, not only the open database"))
         // The pane shows each of them: the warning under the switch whether it is on or off.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let pane = try String(contentsOf: root.appendingPathComponent("Sources/PasswordPieApp/AgentsPane.swift"), encoding: .utf8)

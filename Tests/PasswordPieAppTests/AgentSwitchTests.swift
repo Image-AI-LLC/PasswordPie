@@ -244,8 +244,8 @@ final class AgentSwitchTests: XCTestCase {
         XCTAssertFalse(session.canShareWithAgents(token), "the details show no Share with Agents")
         XCTAssertFalse(session.isSharedWithAgents(token))
         XCTAssertNil(session.agentSharedFolder(of: token))
-        XCTAssertEqual(session.agentFolders, [])
-        XCTAssertEqual(session.agentSharedEntries, [])
+        XCTAssertEqual(session.agentFolders(in: path), [])
+        XCTAssertEqual(session.agentSharedEntries(in: path), [])
         XCTAssertNil(session.agentGrants)
         XCTAssertNil(session.agentCustomData)
         let before = try onDisk(agents, "agents-pw").customData

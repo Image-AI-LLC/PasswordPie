@@ -224,23 +224,31 @@ public enum AgentProposeResult: Equatable, Sendable {
     case notWritten
 }
 
-/// Where proposals are kept and how a saved one is written. The app's keeps them in the agents database (`AgentSaves`).
+/// Where proposals are kept and how a saved one is written. The app's keeps each in a database's custom data
+/// (`AgentSaves`): a change in the database of the item it changes, a new item in the default database for agent saves.
 @MainActor
 public protocol AgentSaveStore: AnyObject {
-    /// The proposals in the agents database, without those past their lifetime, oldest first; nil while it is not open or
-    /// agents may not use it (a save is then refused).
+    /// The proposals of every database open to agents, without those past their lifetime, oldest first; nil while none is
+    /// open to agents.
     var proposals: [AgentProposal]? { get }
-    /// Keeps a new proposal waiting in the agents database and writes the file, unless `AgentProposals.refusal(keeping:now:)`
-    /// says no when it is written (never for the output of an approved command).
-    func propose(_ proposal: AgentProposal) async -> AgentProposeResult
-    /// The owner saved a waiting one from the list: writes the value into the item and marks the proposal saved, in one write.
+    /// The proposals kept in `database`, or for nil in the default database for agent saves, where a new item goes; nil
+    /// while that database is not open to agents (a save there is then refused).
+    func proposals(in database: String?) -> [AgentProposal]?
+    /// Keeps a new proposal waiting in `database` (nil: the default database for agent saves) and writes the file, unless
+    /// `AgentProposals.refusal(keeping:now:)` says no when it is written, counting the proposals of every database open to
+    /// agents (never for the output of an approved command).
+    func propose(_ proposal: AgentProposal, in database: String?) async -> AgentProposeResult
+    /// The owner saved a waiting one from the list: writes the value into the item and marks the proposal saved, in one
+    /// write of the file that keeps it.
     func save(_ id: String) async -> AgentSaveResult
-    /// The owner saved it in its window: in one write, the item made or changed and the proposal kept as saved, without
-    /// its value and with `savedInWindow`. When it fails nothing at all is written. No limit applies.
-    func saveNow(_ proposal: AgentProposal) async -> AgentSaveResult
+    /// The owner saved it in its window: in one write of `database` (nil: the default database for agent saves), the item
+    /// made or changed and the proposal kept as saved, without its value and with `savedInWindow`. When it fails nothing
+    /// at all is written. No limit applies.
+    func saveNow(_ proposal: AgentProposal, in database: String?) async -> AgentSaveResult
     /// The owner rejected it: marks it rejected, without its value. False when it could not be written.
     func reject(_ id: String) async -> Bool
-    /// Reject All in the list: one write marks every waiting proposal rejected, without its value. The proposals as they
-    /// were, for Activity; empty when none waited (nothing is written); nil when the database could not be written.
+    /// Reject All in the list: one write of each database open to agents marks every waiting proposal it keeps rejected,
+    /// without its value. The proposals rejected, for Activity; empty when none waited (nothing is written); nil when no
+    /// database could be written.
     func rejectAll() async -> [AgentProposal]?
 }

@@ -15,7 +15,7 @@ struct AgentsPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             group("Agent access") { accessSection }
-            group("Agents database") { databaseSection }
+            group("Databases") { databaseSection }
             group("Saves waiting for you") { savesSection }
             group("Command-line tool") { toolSection }
             group("MCP server") { mcpSection }
@@ -50,52 +50,22 @@ struct AgentsPane: View {
         }
     }
 
-    // MARK: Agents database
+    // MARK: Databases
 
-    /// Which database serves agents, whether it is open, and "Keep unlocked while this Mac is awake". See "Two databases
-    /// at once, and a Mac nobody sits at" in docs/UX.md.
+    /// Each database of the list with its switch "Agents may use", where new items agents save go, and "Keep unlocked
+    /// while this Mac is awake". See "Two databases at once, and a Mac nobody sits at" in docs/UX.md.
     private var databaseSection: some View {
-        let path = session.agentDatabasePath
-        let name = URL(fileURLWithPath: path).lastPathComponent
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                if session.databasePaths.count > 1 {
-                    PaneMenu(title: "Agents database", value: name) {
-                        Picker("Agents database", selection: Binding(get: { session.agentDatabasePath }, set: { session.chooseAgentDatabase($0) })) {
-                            ForEach(Array(session.databasePaths.enumerated()), id: \.element) { index, option in
-                                Text(session.databaseMenuTitles[index] + (option == session.databaseURL.path ? " (current)" : "")).tag(option)
-                            }
-                        }
-                        .labelsHidden().pickerStyle(.inline)
-                    }
-                    .accessibilityIdentifier("agents.database")
-                } else {
-                    Text(name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                }
-                Text(databaseState).font(note).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(session.databasePaths, id: \.self) { path in
+                databaseRow(path)
             }
-            Toggle("Agents may use “\(name)”", isOn: Binding(
-                get: { session.agentsMayUse(path) },
-                set: { session.setAgentsMayUse(path, $0) }
-            ))
-            .disabled(!session.openDatabasePaths.contains(path) || session.agentSwitchUnreadable(path))
-            .accessibilityIdentifier("agents.mayUse")
+            if session.agentDatabaseNeedsUnlock, let waiting = session.agentWaitingLine {
+                Text(waiting).font(note).fixedSize(horizontal: false, vertical: true)
+            }
             Text(Self.mayUseNote)
                 .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if session.agentSwitchUnreadable(path) {
-                Text("A newer version of PasswordPie set this. This version counts it as off and leaves it as it is.")
-                    .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if session.agentDatabaseNeedsUnlock {
-                if let waiting = session.agentWaitingLine {
-                    Text(waiting).font(note).fixedSize(horizontal: false, vertical: true)
-                }
-                // A new field per database: a password typed for one never goes to another.
-                DatabaseUnlockField(session: session, path: path, startOpen: true).id(path)
-            }
-            Text("Agents ask for secrets from this database only: what is shared in it, its standing permissions, and the items references name. Other open databases are never searched.")
-                .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Toggle("Keep “\(name)” unlocked while this Mac is awake", isOn: Binding(
+            saveDatabasePicker.padding(.top, 4)
+            Toggle("Keep unlocked while this Mac is awake", isOn: Binding(
                 get: { session.agentKeepUnlocked },
                 set: { session.setKeepAgentDatabaseUnlocked($0) }
             ))
@@ -108,35 +78,91 @@ struct AgentsPane: View {
                 .font(note).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("agents.keepUnlocked.warning")
             if session.agentKeepUnlocked, !session.locked, !session.keepsAgentDatabaseUnlocked {
-                Text("Not in force now: it applies only while agent access is on and this database is the only one open, with no Chrome passwords shown.")
+                Text("Not in force now: it applies only while agent access is on and one database is the only one open, agents may use it, and no Chrome passwords are shown.")
                     .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    static let mayUseNote = "Off, agents reach nothing in this database, whatever is shared in it. Turning it off also ends the standing permissions kept in it. The setting is kept in the database, so it is the same on every Mac that uses the file."
-
-    /// The agents database is open, but agents may not use it: the sections below say so instead of offering controls
-    /// that would do nothing. Also while agent access is off, where they would show an empty database.
-    private var switchedOff: Bool {
-        !session.agentVaultLocked && !session.agentsMayUse(session.agentDatabasePath)
+    /// One database: its switch, whether it is open, and, for one agents may use that did not open, its password field.
+    @ViewBuilder
+    private func databaseRow(_ path: String) -> some View {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Toggle("Agents may use “\(title(path))”", isOn: Binding(
+                    get: { session.agentsMayUse(path) },
+                    set: { session.setAgentsMayUse(path, $0) }
+                ))
+                .disabled(!session.openDatabasePaths.contains(path) || session.agentSwitchUnreadable(path))
+                .accessibilityIdentifier("agents.mayUse.\(name)")
+                Text(databaseState(path)).font(note).foregroundStyle(.secondary)
+            }
+            if session.agentSwitchUnreadable(path) {
+                Text("A newer version of PasswordPie set this. This version counts it as off and leaves it as it is.")
+                    .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if session.agentDatabaseNeedsUnlock, session.agentLockedDatabasePaths.contains(path) {
+                // A new field per database: a password typed for one never goes to another.
+                DatabaseUnlockField(session: session, path: path, startOpen: true).id(path)
+            }
+        }
     }
 
-    private var switchedOffText: some View {
-        let name = URL(fileURLWithPath: session.agentDatabasePath).lastPathComponent
-        return Text("Agents cannot use this database. Turn on Agents may use “\(name)” under Agents database first.")
+    /// Where a new item an agent saves goes, among the databases whose switch is on.
+    @ViewBuilder
+    private var saveDatabasePicker: some View {
+        let open = session.agentOpenDatabases
+        let chosen = session.agentDatabasePath
+        HStack(spacing: 10) {
+            if open.count > 1 || (open.count == 1 && open[0] != chosen) {
+                PaneMenu(title: "New items agents save go to", value: title(chosen)) {
+                    Picker("New items agents save go to", selection: Binding(get: { session.agentDatabasePath }, set: { session.chooseAgentDatabase($0) })) {
+                        ForEach(open, id: \.self) { option in
+                            Text(title(option) + (option == session.databaseURL.path ? " (current)" : "")).tag(option)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.inline)
+                }
+                .accessibilityIdentifier("agents.saveDatabase")
+            } else {
+                Text("New items agents save go to").font(.system(size: 12))
+                Text(title(chosen)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    .accessibilityIdentifier("agents.saveDatabase")
+            }
+        }
+        if !open.contains(chosen) {
+            Text("Agents cannot save a new item while “\(title(chosen))” is not open or agents may not use it.")
+                .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The database's name as the list shows it.
+    private func title(_ path: String) -> String {
+        session.databasePaths.firstIndex(of: path).map { session.databaseMenuTitles[$0] } ?? URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    static let mayUseNote = "Agents reach only what is shared in a database whose switch is on. Off, agents reach nothing in it, whatever is shared there, and turning it off also ends the standing permissions kept in it. The setting is kept in the database, so it is the same on every Mac that uses the file. A switch can be turned only while its database is open."
+
+    /// Nothing is open to agents: the sections below say so instead of offering controls that would do nothing.
+    private var noneOpen: Bool { session.agentOpenDatabases.isEmpty }
+
+    private var noneOpenText: some View {
+        Text(session.locked
+             ? "Unlock PasswordPie to see this. It is kept in the databases."
+             : "No open database may be used by agents. Turn on Agents may use under Databases first.")
             .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
-    static let keepUnlockedNote = "On this Mac the lock no longer protects this database: what you share and the standing permissions you give are the whole protection. Being idle does not lock it; the Mac sleeping, logging out or restarting, the screen locking, switching users and Lock still do. A setting of this Mac, not of the file."
+    static let keepUnlockedNote = "On this Mac the lock no longer protects the open database: what you share and the standing permissions you give are the whole protection. Being idle does not lock it; the Mac sleeping, logging out or restarting, the screen locking, switching users and Lock still do. A setting of this Mac, not of the file."
 
-    /// What the setting needs from the Mac, and what that costs beyond this database.
-    static let keepUnlockedWarning = "For agents to work with nobody there, this Mac has to stay logged in, with no screen lock. Anyone who reaches this Mac then reaches everything on it, not only this database: its files, its keychain, its browsers and its keys. Turn it on only on a Mac that holds nothing but what agents need."
+    /// What the setting needs from the Mac, and what that costs beyond the open database.
+    static let keepUnlockedWarning = "For agents to work with nobody there, this Mac has to stay logged in, with no screen lock. Anyone who reaches this Mac then reaches everything on it, not only the open database: its files, its keychain, its browsers and its keys. Turn it on only on a Mac that holds nothing but what agents need."
 
-    private var databaseState: String {
+    private func databaseState(_ path: String) -> String {
         if session.locked { return "Locked" }
-        if session.agentDatabaseNeedsUnlock { return "Not open" }
-        return session.agentVaultLocked ? "Opening…" : "Open"
+        if session.openDatabasePaths.contains(path) { return "Open" }
+        return session.openingOthers ? "Opening…" : "Not open"
     }
 
     // MARK: Saves waiting
@@ -144,10 +170,8 @@ struct AgentsPane: View {
     /// The saves agents made that wait for the owner. See "Agents save a new secret" in docs/UX.md.
     @ViewBuilder
     private var savesSection: some View {
-        if session.agentVaultLocked {
-            Text("Unlock the agents database to see the saves that wait for you. They are kept in it.").font(note).foregroundStyle(.secondary)
-        } else if switchedOff {
-            switchedOffText
+        if noneOpen {
+            noneOpenText
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text(Self.savesExplained)
@@ -156,10 +180,12 @@ struct AgentsPane: View {
                     Text("None.").font(note).foregroundStyle(.secondary)
                 }
                 ForEach(access.waitingSaves) { proposal in
+                    let database = access.database(of: proposal)
                     WaitingSaveRow(
-                        proposal: session.agentSavePlaced(proposal),
-                        preview: session.agentSavePreview(proposal),
+                        proposal: database.map { session.agentSavePlaced(proposal, in: $0) } ?? proposal,
+                        preview: database.flatMap { session.agentSavePreview(proposal, in: $0) },
                         mac: access.macText(proposal),
+                        database: session.agentOpenDatabases.count > 1 ? database.map(title) : nil,
                         problem: access.saveProblems[proposal.id],
                         save: { Task { await access.saveProposal(proposal) } },
                         reject: { Task { await access.rejectProposal(proposal) } }
@@ -244,47 +270,57 @@ struct AgentsPane: View {
 
     // MARK: Sharing
 
+    /// What is shared, per database open to agents; a heading per database only when there is more than one.
     @ViewBuilder
     private var sharingSection: some View {
-        if session.agentVaultLocked {
-            Text("Unlock the agents database to see and change what agents may ask for.").font(note).foregroundStyle(.secondary)
-        } else if switchedOff {
-            switchedOffText
+        if noneOpen {
+            noneOpenText
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Agents see nothing until you share it, and every use still asks you. Tip: keep the keys and tokens agents need in a folder such as Agents or Developer, and share the folder.")
                     .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                let folders = session.agentFolders
-                if folders.isEmpty {
-                    Text("This database has no folders. Share items one by one from their details.").font(note).foregroundStyle(.secondary)
-                } else {
-                    Text("Folders").font(.system(size: 12, weight: .medium))
-                    ForEach(folders, id: \.self) { folder in
-                        Toggle(isOn: Binding(
-                            get: { session.agentSharing.isShared(folder: folder) },
-                            set: { session.setFolderSharedWithAgents(folder, $0) }
-                        )) {
-                            Text(folder.last ?? "")
-                                .padding(.leading, CGFloat(folder.count - 1) * 14)
-                        }
-                        .toggleStyle(.checkbox)
-                        .help(folder.joined(separator: " / "))
+                let databases = session.agentOpenDatabases
+                ForEach(databases, id: \.self) { path in
+                    if databases.count > 1 {
+                        Text(title(path)).font(.system(size: 13, weight: .semibold)).padding(.top, 4)
                     }
+                    sharing(in: path)
                 }
-                let items = session.agentSharedEntries
-                if !items.isEmpty {
-                    Text("Items shared on their own").font(.system(size: 12, weight: .medium)).padding(.top, 4)
-                    ForEach(items) { entry in
-                        HStack {
-                            Text(entry.title)
-                            if !entry.groupPath.isEmpty {
-                                Text(entry.groupPath.joined(separator: " / ")).font(note).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Stop Sharing") { session.setSharedWithAgents(entry.id, false) }
-                                .controlSize(.small)
-                        }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sharing(in path: String) -> some View {
+        let folders = session.agentFolders(in: path)
+        if folders.isEmpty {
+            Text("This database has no folders. Share items one by one from their details.").font(note).foregroundStyle(.secondary)
+        } else {
+            Text("Folders").font(.system(size: 12, weight: .medium))
+            ForEach(folders, id: \.self) { folder in
+                Toggle(isOn: Binding(
+                    get: { session.agentSharing(in: path).isShared(folder: folder) },
+                    set: { session.setFolderSharedWithAgents(folder, $0, in: path) }
+                )) {
+                    Text(folder.last ?? "")
+                        .padding(.leading, CGFloat(folder.count - 1) * 14)
+                }
+                .toggleStyle(.checkbox)
+                .help(folder.joined(separator: " / "))
+            }
+        }
+        let items = session.agentSharedEntries(in: path)
+        if !items.isEmpty {
+            Text("Items shared on their own").font(.system(size: 12, weight: .medium)).padding(.top, 4)
+            ForEach(items) { entry in
+                HStack {
+                    Text(entry.title)
+                    if !entry.groupPath.isEmpty {
+                        Text(entry.groupPath.joined(separator: " / ")).font(note).foregroundStyle(.secondary)
                     }
+                    Spacer()
+                    Button("Stop Sharing") { session.setSharedWithAgents(entry.id, false) }
+                        .controlSize(.small)
                 }
             }
         }
@@ -294,10 +330,11 @@ struct AgentsPane: View {
 
     @ViewBuilder
     private var standingSection: some View {
-        if session.agentVaultLocked {
-            Text("Unlock the agents database to see standing permissions. They are kept in it.").font(note).foregroundStyle(.secondary)
-        } else if switchedOff {
-            switchedOffText
+        if session.locked {
+            Text("Unlock PasswordPie to see standing permissions. They are kept in the database new items agents save go to.").font(note).foregroundStyle(.secondary)
+        } else if session.agentGrants == nil {
+            Text("Standing permissions are kept in “\(title(session.agentDatabasePath))”, the database new items agents save go to. It is not open, or agents may not use it.")
+                .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text(Self.standingNote)
@@ -355,6 +392,8 @@ private struct WaitingSaveRow: View {
     let proposal: AgentProposal
     let preview: Result<AgentSaveChange, AgentSaveApply.Problem>?
     let mac: String
+    /// The database that keeps it, named only when more than one is open to agents.
+    let database: String?
     let problem: String?
     let save: () -> Void
     let reject: () -> Void
@@ -387,6 +426,9 @@ private struct WaitingSaveRow: View {
                         Text("(\(proposal.folder.joined(separator: "/")))").font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Text(proposal.fieldValue.label).font(.system(size: 12))
+                }
+                if let database {
+                    Text("in \(database)").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Text(what.text).font(.system(size: 11)).foregroundStyle(what.savable ? Color.secondary : Color.red)
                     .fixedSize(horizontal: false, vertical: true)

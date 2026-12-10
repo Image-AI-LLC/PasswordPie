@@ -661,8 +661,8 @@ first. Each counts the proposals of every database open to agents together, not 
 ("Reject all 4 waiting saves? Their values are dropped and cannot be brought back.", **Reject All** or **Cancel**), and
 needs no Touch ID, like a single Reject. Then one write of each database open to agents that keeps one (`AgentSaveStore.rejectAll`)
 marks every waiting proposal rejected and drops its value, those made on another Mac too, and Activity gets one **rejected**
-line for each. When a write fails, that database's proposals stay as they were, and the pane says "PasswordPie could not
-write the database."
+line for each. When a write fails, that database's proposals stay waiting in the list; when none could be written the
+pane says "PasswordPie could not write the database."
 
 Two copies of the database merge proposals record by record (`AgentProposalsRecord` in the core library, in every build):
 every id either copy has is kept; an answered one wins over a pending one (saved over rejected, should two Macs answer it

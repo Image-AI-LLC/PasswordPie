@@ -84,9 +84,10 @@ extension VaultBroker {
             let places = shared.filter { $0.folder == subject.folder && $0.title == subject.title }
             // A variable the file sets to nothing is a field with nothing in it, which an item does not list.
             let holders = places.filter { $0.has(subject.field) || (subject.expected.isEmpty && subject.field.isCustom) }
-            if holders.count == 1 {
+            // An item two databases hold counts as more than one holder: which copy to compare is unclear.
+            if holders.count == 1, !AgentResolver.isDuplicate(holders[0], in: shared) {
                 rows.append((index, holders[0]))
-            } else if holders.count > 1 {
+            } else if !holders.isEmpty {
                 lines[index].status = .ambiguous
             }
         }
@@ -107,7 +108,7 @@ extension VaultBroker {
         defer { release(caller.sessionKey) }
         if Task.isCancelled { return refuse(.timeout, .timedOut, items: labels) }
         if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: labels) }
-        guard !vault.agentVaultLocked else { return refuse(.locked, .locked, items: labels) }
+        if let code = unreachable(rows.map(\.item)) { return refuse(code, Self.outcome(code), items: labels) }
         let prompt = AgentApprovalPrompt(
             id: UUID(), kind: .check, raw: false, agent: caller.agentName, signature: caller.signatureText, agentPID: caller.agent?.pid,
             startedIn: Self.startedIn(caller), command: nil, program: nil, project: caller.project,
@@ -129,8 +130,8 @@ extension VaultBroker {
         case .deny:
             selected = []
         case .dismissed, .later:
-            let locked = vault.agentVaultLocked
-            return refuse(locked ? .locked : .timeout, locked ? .locked : .timedOut, items: labels)
+            let code = unreachable(rows.map(\.item)) ?? (vault.agentVaultLocked ? .locked : .timeout)
+            return refuse(code, Self.outcome(code), items: labels)
         }
         guard !selected.isEmpty else {
             limiter.recordDenial(by: caller, now: clock())
@@ -143,7 +144,9 @@ extension VaultBroker {
         guard case .success(subjects) = latest else {
             return refuse(.usage, .usage, detail: "The files in \(folder) changed while PasswordPie waited. Run check-import again.", items: labels)
         }
-        guard !vault.agentVaultLocked else { return refuse(.locked, .locked, items: labels) }
+        if let code = unreachable(rows.enumerated().filter { selected.contains($0.offset) }.map(\.element.item)) {
+            return refuse(code, Self.outcome(code), items: labels)
+        }
         for (position, row) in rows.enumerated() {
             let subject = subjects[row.subject]
             guard selected.contains(position) else {
