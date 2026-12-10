@@ -113,13 +113,13 @@ extension VaultBroker {
             id: UUID(), kind: .check, raw: false, agent: caller.agentName, signature: caller.signatureText, agentPID: caller.agent?.pid,
             startedIn: Self.startedIn(caller), command: nil, program: nil, project: caller.project,
             reason: request.reason.flatMap { $0.isEmpty ? nil : $0 },
-            rows: rows.map { row in
+            rows: naming(rows.map { row in
                 let subject = subjects[row.subject]
                 return AgentApprovalRow(
                     title: row.item.title, folder: row.item.folderText, field: subject.field.label, delivery: .compare, name: subject.name,
                     tooShortToMask: false, item: row.item.id
                 )
-            },
+            }, rows.map(\.item.database)),
             // A check is never a standing permission's start: each one is an answer about values.
             lasting: .notOffered, via: Self.viaText(request), folder: folder
         )

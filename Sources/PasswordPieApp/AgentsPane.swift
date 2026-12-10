@@ -11,6 +11,7 @@ struct AgentsPane: View {
     @ObservedObject var session: VaultSession
     @State private var filter = ""
     @State private var confirmingRejectAll = false
+    @State private var confirmingRevokeAll = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
@@ -331,10 +332,9 @@ struct AgentsPane: View {
     @ViewBuilder
     private var standingSection: some View {
         if session.locked {
-            Text("Unlock PasswordPie to see standing permissions. They are kept in the database new items agents save go to.").font(note).foregroundStyle(.secondary)
-        } else if session.agentGrants == nil {
-            Text("Standing permissions are kept in “\(title(session.agentDatabasePath))”, the database new items agents save go to. It is not open, or agents may not use it.")
-                .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Unlock PasswordPie to see standing permissions. They are kept in the databases that hold the items.").font(note).foregroundStyle(.secondary)
+        } else if noneOpen, !access.anyGrants {
+            noneOpenText
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 Text(Self.standingNote)
@@ -349,19 +349,34 @@ struct AgentsPane: View {
                     Text(access.anyGrants ? "None in force on this Mac. The database still holds some (ended, or made on another Mac)." : "None. Every use asks.")
                         .font(note).foregroundStyle(.secondary)
                 }
-                ForEach(access.standing) { grant in
-                    StandingRow(grant: grant) { access.revoke(grant) }
-                    PaneRule()
+                let groups = access.standingByDatabase
+                ForEach(groups) { group in
+                    // A heading per database only when more than one holds any.
+                    if groups.count > 1 {
+                        Text(title(group.database)).font(.system(size: 13, weight: .semibold)).padding(.top, 4)
+                    }
+                    ForEach(group.grants) { grant in
+                        StandingRow(grant: grant) { access.revoke(grant, in: group.database) }
+                        PaneRule()
+                    }
                 }
                 if access.anyGrants {
-                    Button("Revoke All") { access.revokeAll() }
+                    Button("Revoke All") { confirmingRevokeAll = true }
                         .accessibilityIdentifier("agents.revokeAll")
+                        .confirmationDialog("Revoke all standing permissions?", isPresented: $confirmingRevokeAll) {
+                            Button("Revoke All", role: .destructive) { access.revokeAll() }
+                        } message: {
+                            Text(access.revokeAllQuestion)
+                        }
+                }
+                if let result = access.revokeAllResult {
+                    Text(result).font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
 
-    static let standingNote = "Choose Allow for 7 days ▾ in an agent's approval window to stop it asking every time, for the same items, agent, project and program (a login: the same item, site and agent, in any project). This agent session is free; 8 hours and longer need Premium."
+    static let standingNote = "Choose Allow for 7 days ▾ in an agent's approval window to stop it asking every time, for the same items, agent, project and program (a login: the same item, site and agent, in any project). Each is kept in the database that holds its items. This agent session is free; 8 hours and longer need Premium."
 
     static let premiumEndedNote = "Premium has ended on this Mac: the ones for 8 hours or longer do nothing until it is back."
 

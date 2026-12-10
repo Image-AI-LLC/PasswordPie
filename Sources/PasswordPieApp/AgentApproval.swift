@@ -102,6 +102,8 @@ final class AgentApprovalModel: ObservableObject {
         let title: String
         let folder: String
         let rows: [Int]
+        /// Its database's name, only when the rows come from more than one.
+        var database: String? = nil
     }
 
     enum Tick: Equatable {
@@ -118,10 +120,12 @@ final class AgentApprovalModel: ObservableObject {
         var place: [UUID: Int] = [:]
         for (index, row) in prompt.rows.enumerated() {
             if !isLogin, let item = row.item, let at = place[item] {
-                groups[at] = Group(id: groups[at].id, title: groups[at].title, folder: groups[at].folder, rows: groups[at].rows + [index])
+                groups[at] = Group(
+                    id: groups[at].id, title: groups[at].title, folder: groups[at].folder, rows: groups[at].rows + [index], database: groups[at].database
+                )
             } else {
                 if !isLogin, let item = row.item { place[item] = groups.count }
-                groups.append(Group(id: index, title: row.title, folder: row.folder, rows: [index]))
+                groups.append(Group(id: index, title: row.title, folder: row.folder, rows: [index], database: row.database))
             }
         }
         return groups
@@ -411,7 +415,7 @@ final class AgentApprovalModel: ObservableObject {
     var debugSummary: [String: Any] {
         [
             "title": title,
-            "rows": prompt.rows.map { "\($0.title) (\($0.folder)): \(rowLine($0))" },
+            "rows": prompt.rows.map { "\($0.title) (\($0.folder))\($0.database.map { " in \($0)" } ?? ""): \(rowLine($0))" },
             "allow": allowTitle,
             "deny": denyTitle,
             "note": note ?? NSNull(),
@@ -684,6 +688,7 @@ struct AgentApprovalView: View {
                             HStack(spacing: 6) {
                                 Text(group.title).font(.system(size: 13, weight: .medium))
                                 if !group.folder.isEmpty { Text("(\(group.folder))").font(.system(size: 12)).foregroundStyle(.secondary) }
+                                if let database = group.database { Text("in \(database)").font(.system(size: 12)).foregroundStyle(.secondary) }
                             }
                             // Closed, the row says what is in it. Open, the rows under it do.
                             if !open {
@@ -751,6 +756,7 @@ struct AgentApprovalView: View {
                 HStack(spacing: 6) {
                     Text(row.title).font(.system(size: 13, weight: .medium))
                     if !row.folder.isEmpty { Text("(\(row.folder))").font(.system(size: 12)).foregroundStyle(.secondary) }
+                    if let database = row.database { Text("in \(database)").font(.system(size: 12)).foregroundStyle(.secondary) }
                 }
                 Text(model.rowLine(row)).font(.system(size: 11)).foregroundStyle(.secondary)
                 if let note = row.note {

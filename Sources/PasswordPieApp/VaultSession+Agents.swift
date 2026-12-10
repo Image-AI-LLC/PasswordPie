@@ -60,9 +60,8 @@ extension VaultSession: AgentVault {
     // MARK: The default database for agent saves
 
     /// The default database for agent saves (Preferences > Agents > New items agents save go to): the one chosen on this
-    /// Mac while it is in the list, else the current database. It decides only where a new item an agent saves is put,
-    /// and, until standing permissions are kept per database, where they are kept. Before this Mac's migration, it is
-    /// also the database the migration turns on. See "Two databases at once, and a Mac nobody sits at" in docs/UX.md.
+    /// Mac while it is in the list, else the current database. It decides only where a new item an agent saves is put.
+    /// Before this Mac's migration, it is also the database the migration turns on. See "Two databases at once, and a Mac nobody sits at" in docs/UX.md.
     var agentDatabasePath: String {
         if let chosen = agentDatabaseChoice, databasePaths.contains(chosen) { return chosen }
         return databaseURL.path
@@ -117,8 +116,7 @@ extension VaultSession: AgentVault {
         return openedFiles.first { $0.url.path == path }
     }
 
-    /// The default database for agent saves, while it is open and its switch is on: where a new item an agent saves goes,
-    /// and where standing permissions are kept until they are kept per database.
+    /// The default database for agent saves, while it is open and its switch is on: where a new item an agent saves goes.
     private var agentFile: OpenedFile? {
         guard let file = openAgentFile, agentsMayUse(file.url.path) else { return nil }
         return file
@@ -507,25 +505,46 @@ extension VaultSession: AgentVault {
 
     // MARK: Standing permissions
 
-    /// The standing permissions kept in the default database for agent saves, or nil while it is not open or its switch is
-    /// off. Until they are kept per database they count only for requests whose items are all in it (`StandingPermissions`).
-    /// See "Standing permissions" in docs/AGENTS.md: kept in its custom data, so writing the app's preferences cannot add
-    /// one.
-    var agentGrants: AgentGrants? {
-        guard let file = agentFile else { return nil }
-        return AgentGrants(customData: file.vault.customData)
+    /// The name Preferences gives the database at `path`, for the approval window's rows.
+    func agentDatabaseName(_ path: String) -> String {
+        databasePaths.firstIndex(of: path).map { databaseMenuTitles[$0] } ?? URL(fileURLWithPath: path).lastPathComponent
     }
 
-    /// Changes the standing permissions in the default database for agent saves and writes the file.
-    func changeAgentGrants(_ edit: @escaping (inout AgentGrants) -> Void, then done: @escaping (Bool) -> Void = { _ in }) {
-        changeDatabase(at: agentDatabasePath, { vault in
+    /// Every open database, whatever its switch: where Revoke All and the end of session grants are written.
+    var agentGrantDatabases: [String] { locked ? [] : openedFiles.map(\.url.path) }
+
+    /// The standing permissions kept in the database at `path`, or nil while it is not open or its switch is off: it then
+    /// has none in force. See "Standing permissions" in docs/AGENTS.md: kept in the custom data of the database that holds
+    /// the items they name, so writing the app's preferences cannot add one.
+    func agentGrants(in path: String) -> AgentGrants? {
+        agentFile(path).map { AgentGrants(customData: $0.vault.customData) }
+    }
+
+    /// The open database at `path` holds a standing permission, of any Mac, whatever its switch: Revoke All has something
+    /// to remove there.
+    func agentHoldsGrants(in path: String) -> Bool {
+        guard !locked, let file = openedFiles.first(where: { $0.url.path == path }) else { return false }
+        return !AgentGrants(customData: file.vault.customData).isEmpty
+    }
+
+    /// Changes the standing permissions of the database at `path` and writes that file, and no other. A change that adds a
+    /// grant is refused when that database's switch is off at the moment of the write; one that only removes is not.
+    /// `done` gets true when the file holds the change, also when there was nothing to change.
+    func changeAgentGrants(in path: String, _ edit: @escaping (inout AgentGrants) -> Void, then done: @escaping (Bool) -> Void = { _ in }) {
+        var unchanged = false
+        changeDatabase(at: path, { vault in
             let before = AgentGrants(customData: vault.customData)
             var grants = before
             edit(&grants)
-            guard grants != before else { return false }
+            guard grants != before else {
+                unchanged = true
+                return false
+            }
+            let held = Set(before.all.map(\.id))
+            if grants.all.contains(where: { !held.contains($0.id) }), !AgentDatabaseAccess(customData: vault.customData).enabled { return false }
             grants.write(into: &vault.customData)
             return true
-        }, then: done)
+        }, then: { written in done(written || unchanged) })
     }
 }
 #endif

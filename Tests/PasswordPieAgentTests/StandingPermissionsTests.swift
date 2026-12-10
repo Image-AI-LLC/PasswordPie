@@ -9,6 +9,8 @@ final class FakeGrantDatabase {
     var customData: [String: String] = [:]
     var locked = false
     var deferWrites = false
+    /// Every write fails: the file keeps what it held.
+    var failWrites = false
     var writes = 0
     private var queued: [(edit: (inout AgentGrants) -> Void, done: (Bool) -> Void)] = []
 
@@ -25,6 +27,10 @@ final class FakeGrantDatabase {
         let all = queued
         queued = []
         for write in all {
+            if failWrites {
+                write.done(false)
+                continue
+            }
             var grants = AgentGrants(customData: customData)
             write.edit(&grants)
             grants.write(into: &customData)
@@ -40,6 +46,8 @@ final class StandingPermissionsTests: XCTestCase {
     private var approver: FakeApprover!
     private var activity: MemoryActivity!
     private var database: FakeGrantDatabase!
+    /// Every database by its path; a locked one is closed.
+    private var databases: [String: FakeGrantDatabase] = [:]
     private var store: StandingPermissions!
     private var premium = true
     private var now = Date(timeIntervalSince1970: 2_000_000_000)
@@ -51,6 +59,7 @@ final class StandingPermissionsTests: XCTestCase {
         approver = FakeApprover()
         activity = MemoryActivity()
         database = FakeGrantDatabase()
+        databases = [FakeVault.path: database]
         premium = true
         now = Date(timeIntervalSince1970: 2_000_000_000)
         vault.add("Token", password: planted, fields: ["Key ID": "KEYID-777777"])
@@ -69,8 +78,12 @@ final class StandingPermissionsTests: XCTestCase {
 
     private func makeStore(mac: String) -> StandingPermissions {
         let store = StandingPermissions(
-            mac: mac, hasPremium: { [unowned self] in self.premium }, read: { [unowned self] in self.database.read() },
-            write: { [unowned self] edit, done in self.database.write(edit, done) }, database: { FakeVault.path }
+            mac: mac, hasPremium: { [unowned self] in self.premium }, read: { [unowned self] in self.databases[$0]?.read() },
+            write: { [unowned self] path, edit, done in
+                guard let database = self.databases[path] else { return done(false) }
+                database.write(edit, done)
+            },
+            databases: { [unowned self] in self.databases.filter { !$0.value.locked }.keys.sorted() }
         )
         store.clock = { [unowned self] in self.now }
         store.sessionAlive = { _ in true }
@@ -456,7 +469,7 @@ final class StandingPermissionsTests: XCTestCase {
         _ = await grant(run(["Scripts/b.sh"]))
         database.deferWrites = true
         let a = store.inForce.first { $0.program?.display == "Scripts/a.sh" }!
-        store.revoke(a.id)
+        store.revoke(a.id, in: FakeVault.path)
         approver.script = [.allow([0])]
         _ = await broker().handle(run(["Scripts/a.sh"]), from: caller)
         XCTAssertEqual(approver.prompts.count, 3)
@@ -483,54 +496,199 @@ final class StandingPermissionsTests: XCTestCase {
         XCTAssertEqual(store.inForce.count, 1)
     }
 
-    /// A store that serves one of two databases at a time: what it holds for one does not count in the other.
-    private func switchingStore(_ served: @escaping () -> String, _ databases: [String: FakeGrantDatabase]) {
-        store = StandingPermissions(
-            mac: "this-mac", hasPremium: { [unowned self] in self.premium }, read: { databases[served()]!.read() },
-            write: { databases[served()]!.write($0, $1) }, database: served
-        )
-        store.clock = { [unowned self] in self.now }
-        store.sessionAlive = { _ in true }
+    // MARK: Two databases
+
+    private let otherPath = "/tmp/other.kdbx"
+
+    /// "Token" stays in the first database; "Other" moves to a second one, open, with its own grants.
+    private func twoDatabases() -> FakeGrantDatabase {
+        let other = FakeGrantDatabase()
+        databases[otherPath] = other
+        vault.items = vault.items.map { item in
+            var moved = item
+            if moved.title == "Other" { moved.database = otherPath }
+            return moved
+        }
+        return other
     }
 
-    /// Revoke All and a grant not yet written belong to the database they were made under. The items move with the
-    /// database served, as a grant is made only for items of the database it is kept in.
-    func testWhatIsKeptInMemoryBelongsToItsDatabase() async {
-        let (pathA, pathB) = (FakeVault.path, "/tmp/other.kdbx")
-        var served = pathA
-        func serve(_ path: String) {
-            served = path
-            vault.items = vault.items.map { item in
-                var moved = item
-                moved.database = path
-                return moved
-            }
+    private var both: AgentRequest {
+        run(["Scripts/a.sh"], secrets: [
+            AgentSecretRequest(name: "T", ref: "pp://Agents/Token", delivery: .env), AgentSecretRequest(name: "O", ref: "pp://Agents/Other", delivery: .env),
+        ])
+    }
+
+    private func only(_ ref: String, _ name: String) -> AgentRequest {
+        run(["Scripts/a.sh"], secrets: [AgentSecretRequest(name: name, ref: ref, delivery: .env)])
+    }
+
+    /// One approval over two databases: one grant in each file, each naming only its own item, with the same agent,
+    /// project, program, length, Mac and time, and each its own id. Together they let the same request through; each
+    /// alone lets its own database's part through.
+    func testOneApprovalOverTwoDatabasesMakesOneGrantInEach() async throws {
+        let other = twoDatabases()
+        approver.script = [.allowLasting([0, 1], .days7)]
+        let first = await broker().handle(both, from: caller)
+        XCTAssertEqual(first.secrets?.map(\.value), [planted, "other-secret-123"])
+        XCTAssertEqual(approver.prompts.last?.lasting, .offered, "items outside one database are offered the lasting choice")
+        let token = try XCTUnwrap(vault.items.first { $0.title == "Token" })
+        let moved = try XCTUnwrap(vault.items.first { $0.title == "Other" })
+        let here = try XCTUnwrap(database.read()?.all.first)
+        let there = try XCTUnwrap(other.read()?.all.first)
+        XCTAssertEqual(database.read()?.all.count, 1)
+        XCTAssertEqual(other.read()?.all.count, 1)
+        XCTAssertEqual(here.secrets.map(\.item), [token.id], "each names only its own database's items")
+        XCTAssertEqual(there.secrets.map(\.item), [moved.id])
+        XCTAssertEqual(here.labels, ["Agents/Token › password"])
+        XCTAssertEqual(there.labels, ["Agents/Other › password"])
+        XCTAssertFalse(database.customData.values.joined().contains(moved.id.uuidString), "nothing of the other database's item")
+        XCTAssertFalse(database.customData.values.joined().contains("Other"))
+        XCTAssertFalse(other.customData.values.joined().contains(token.id.uuidString))
+        XCTAssertFalse(other.customData.values.joined().contains("Token"))
+        XCTAssertNotEqual(here.id, there.id)
+        XCTAssertEqual([here.agent, here.project, here.mac], [there.agent, there.project, there.mac])
+        XCTAssertEqual(here.program?.key, there.program?.key)
+        XCTAssertEqual(here.created, there.created)
+        XCTAssertEqual(here.length, there.length)
+
+        let again = await broker().handle(both, from: caller)
+        XCTAssertEqual(again.secrets?.map(\.value), [planted, "other-secret-123"])
+        XCTAssertEqual(again.by, "7 days, this project")
+        let alone = await broker().handle(only("pp://Agents/Other", "O"), from: caller)
+        XCTAssertEqual(alone.by, "7 days, this project", "one database's part alone is covered by its own grant")
+        XCTAssertEqual(approver.prompts.count, 1, "no window after the first")
+        XCTAssertTrue(store.covers(moved, for: caller))
+        XCTAssertEqual(store.inForceByDatabase.map(\.database), [otherPath, FakeVault.path])
+    }
+
+    /// The answer names the covering grant that ends soonest.
+    func testTheCoveringGrantThatEndsSoonestIsNamed() async {
+        _ = twoDatabases()
+        approver.script = [.allowLasting([0], .days30)]
+        _ = await broker().handle(only("pp://Agents/Token", "T"), from: caller)
+        approver.script = [.allowLasting([0], .hours8)]
+        _ = await broker().handle(only("pp://Agents/Other", "O"), from: caller)
+        XCTAssertEqual(approver.prompts.count, 2)
+        let answer = await broker().handle(both, from: caller)
+        XCTAssertEqual(approver.prompts.count, 2, "covered by one grant in each database")
+        XCTAssertEqual(answer.by, "8 hours, this project")
+    }
+
+    /// Not covered when one database's part has no grant in force: revoked, missing, ended, or its database closed.
+    func testOneDatabaseWithoutAGrantAsks() async throws {
+        let other = twoDatabases()
+        approver.script = [.allowLasting([0, 1], .hours8)]
+        _ = await broker().handle(both, from: caller)
+        func asks(_ why: String, file: StaticString = #filePath, line: UInt = #line) async {
+            let before = approver.prompts.count
+            approver.script = [.allow([0, 1])]
+            let answer = await broker().handle(both, from: caller)
+            XCTAssertEqual(approver.prompts.count, before + 1, why, file: file, line: line)
+            XCTAssertEqual(answer.by, "once", why, file: file, line: line)
         }
-        let a = FakeGrantDatabase()
-        let b = FakeGrantDatabase()
-        switchingStore({ served }, [pathA: a, pathB: b])
+        let there = try XCTUnwrap(other.read()?.all.first)
+        other.locked = true
+        await asks("its database closed")
+        XCTAssertFalse(store.covers(try XCTUnwrap(vault.items.first { $0.title == "Other" }), for: caller))
+        other.locked = false
+        store.revoke(there.id, in: otherPath)
+        await asks("its grant revoked")
+        XCTAssertEqual(store.inForce.count, 1, "revoking one leaves the other")
+        XCTAssertEqual(database.read()?.all.count, 1)
+        XCTAssertEqual(other.read()?.all.count, 0)
+        let alone = await broker().handle(only("pp://Agents/Token", "T"), from: caller)
+        XCTAssertEqual(alone.by, "8 hours, this project", "the other one still covers its own part")
+        now = now.addingTimeInterval(8 * 3600 + 1)
+        approver.script = [.allow([0])]
+        _ = await broker().handle(only("pp://Agents/Token", "T"), from: caller)
+        XCTAssertEqual(approver.prompts.last?.lasting, .offered)
+    }
+
+    /// A grant in one database never covers the item with the same UUID and field in another (two copies of one file).
+    func testAGrantInOneCopyNeverCoversTheOtherCopysItem() async throws {
+        let copy = FakeGrantDatabase()
+        databases[otherPath] = copy
         _ = await grant(run(["Scripts/a.sh"]))
-        serve(pathB)
-        _ = await grant(run(["Scripts/a.sh"]))
-        serve(pathA)
-        a.deferWrites = true
-        store.revokeAll()
-        XCTAssertTrue(store.inForce.isEmpty)
-        serve(pathB)
-        XCTAssertEqual(store.inForce.count, 1, "Revoke All under A leaves B's grants in force")
-        serve(pathA)
-        XCTAssertTrue(store.inForce.isEmpty, "A's revoke still holds when A serves again")
-        // A grant still pending for A is not in force for B.
-        let c = FakeGrantDatabase()
-        c.deferWrites = true
-        serve(pathA)
-        switchingStore({ served }, [pathA: c, pathB: FakeGrantDatabase()])
-        _ = await grant(run(["Scripts/a.sh"]))
+        let token = try XCTUnwrap(vault.items.first { $0.title == "Token" })
+        var twin = token
+        twin.database = otherPath
+        XCTAssertFalse(store.covers(twin, for: caller))
+        let secret = AgentResolvedSecret(item: twin, field: .password, delivery: .env, name: "T", ref: "pp://Agents/Token")
+        let query = AgentGrantQuery(
+            caller: caller, kind: .use, raw: false, program: project.appendingPathComponent("Scripts/a.sh").path, argv: ["Scripts/a.sh"], secrets: [secret]
+        )
+        XCTAssertNil(store.grant(covering: query), "the grant is kept in the first file only")
+        var mine = query
+        mine.secrets = [AgentResolvedSecret(item: token, field: .password, delivery: .env, name: "T", ref: "pp://Agents/Token")]
+        XCTAssertEqual(store.grant(covering: mine), "7 days, this project")
+    }
+
+    /// One of the two writes fails: the use goes through, the other grant stays, the failed one does not exist, and the
+    /// next request asks again.
+    func testAFailedWriteOfOneOfTheTwoFiles() async throws {
+        let other = twoDatabases()
+        other.failWrites = true
+        approver.script = [.allowLasting([0, 1], .days7)]
+        let first = await broker().handle(both, from: caller)
+        XCTAssertEqual(first.secrets?.map(\.value), [planted, "other-secret-123"], "the owner's answer for this request")
+        XCTAssertEqual(database.read()?.all.count, 1, "the other grant exists")
+        XCTAssertEqual(other.read()?.all.count, 0, "the failed one does not")
+        XCTAssertTrue(other.customData.isEmpty)
+        XCTAssertFalse(database.customData.values.joined().contains("Other"), "not written into the other database instead")
         XCTAssertEqual(store.inForce.count, 1)
-        serve(pathB)
-        XCTAssertTrue(store.inForce.isEmpty, "a grant pending for A does not count for B")
-        serve(pathA)
-        XCTAssertEqual(store.inForce.count, 1)
+        approver.script = [.allow([0, 1])]
+        _ = await broker().handle(both, from: caller)
+        XCTAssertEqual(approver.prompts.count, 2, "asks again")
+        let alone = await broker().handle(only("pp://Agents/Token", "T"), from: caller)
+        XCTAssertEqual(alone.by, "7 days, this project")
+    }
+
+    /// Revoke All reaches every open database, each in its own write; a closed one keeps its grants, which count when it
+    /// opens. What is kept in memory for one database counts in no other.
+    func testRevokeAllReachesEveryOpenDatabaseAndNoClosedOne() async throws {
+        let other = twoDatabases()
+        approver.script = [.allowLasting([0, 1], .days7)]
+        _ = await broker().handle(both, from: caller)
+        let third = FakeGrantDatabase()
+        databases["/tmp/third.kdbx"] = third
+        var held = AgentGrants()
+        held.add(try XCTUnwrap(other.read()?.all.first))
+        held.write(into: &third.customData)
+        third.locked = true
+        database.deferWrites = true
+        var results: [String: Bool]?
+        store.revokeAll { results = $0 }
+        XCTAssertNil(results, "said only once the writes have landed")
+        XCTAssertTrue(store.inForce.isEmpty, "counts at once")
+        database.land()
+        XCTAssertEqual(results, [FakeVault.path: true, otherPath: true])
+        XCTAssertTrue(try XCTUnwrap(database.read()).isEmpty)
+        XCTAssertTrue(try XCTUnwrap(other.read()).isEmpty)
+        XCTAssertEqual(database.read()?.revoked.count, 1, "recorded as revoked")
+        XCTAssertEqual(other.read()?.revoked.count, 1)
+        third.locked = false
+        XCTAssertEqual(store.inForce(in: "/tmp/third.kdbx").count, 1, "a database closed at the time is not revoked by it")
+    }
+
+    /// Turning agent access off ends this Mac's session grants in every open database now, and in a closed one when it
+    /// opens.
+    func testEndingSessionsReachesEveryDatabase() async throws {
+        let other = twoDatabases()
+        approver.script = [.allowLasting([0, 1], .session)]
+        _ = await broker().handle(both, from: caller)
+        XCTAssertEqual(store.inForce.count, 2)
+        other.locked = true
+        now = now.addingTimeInterval(1)
+        store.endSessions()
+        XCTAssertEqual(database.read()?.all.count, 0, "the open one at once")
+        other.locked = false
+        XCTAssertEqual(other.read()?.all.count, 1, "the closed one is not written yet")
+        XCTAssertTrue(store.inForce.isEmpty, "but nothing counts")
+        store.unlocked()
+        XCTAssertEqual(other.read()?.all.count, 0, "written when it opens")
+        let writes = other.writes
+        store.unlocked()
+        XCTAssertEqual(other.writes, writes, "once")
     }
 
     func testLockedUsesNothing() async {

@@ -237,7 +237,7 @@ extension VaultBroker {
             program: nil,
             project: caller.project,
             reason: request.reason.flatMap { $0.isEmpty ? nil : $0 },
-            rows: rows,
+            rows: naming(rows, candidates.map(\.database)),
             site: site,
             browser: target.text,
             submit: request.submit == true,

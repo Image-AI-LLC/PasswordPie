@@ -69,17 +69,18 @@ final class AgentGrantsRevokedTests: XCTestCase {
         let short = grant(.hours8), long = grant(.days30)
         var stored = AgentGrants([short, long])
         let store = StandingPermissions(
-            mac: "mac", hasPremium: { true }, read: { stored },
-            write: { edit, done in
+            mac: "mac", hasPremium: { true }, read: { _ in stored },
+            write: { _, edit, done in
                 edit(&stored)
                 done(true)
-            }
+            },
+            databases: { ["/tmp/db.kdbx"] }
         )
         store.clock = { clock }
-        store.revoke(short.id)
+        store.revoke(short.id, in: "/tmp/db.kdbx")
         XCTAssertEqual(stored.revoked.map(\.id), [short.id])
         clock = now.addingTimeInterval(9 * 3600)
-        store.revoke(long.id)
+        store.revoke(long.id, in: "/tmp/db.kdbx")
         XCTAssertEqual(stored.revoked.map(\.id), [long.id], "the 8-hour grant would have ended by now")
         XCTAssertEqual(stored.all, [])
     }
