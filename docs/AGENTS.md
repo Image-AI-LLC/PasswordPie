@@ -14,8 +14,10 @@ asks the owner for every use (Allow Once, Show to Agent) unless a standing permi
 `passwordpie mcp` serves the same requests as MCP tools, and every run watches the command lines under it for
 the values it handed out. An agent can also log in on a website in the owner's browser (`passwordpie login`, or the
 `passwordpie_login` MCP tool: "Website login" below), and hand PasswordPie a key it made (`passwordpie save`, or
-`passwordpie_save`: "Saving a secret" below), which the owner saves with Touch ID. What the owner sees is in "Agents use
-a secret without seeing it", "Agents log in on a website" and "Agents save a new secret" in [UX.md](UX.md).
+`passwordpie_save`: "Saving a secret" below), which the owner saves with Touch ID. Every open database whose switch
+"Agents may use this database" is on serves agents ("Databases agents use, and a Mac nobody sits at" below). What the
+owner sees is in "Agents use a secret without seeing it", "Agents log in on a website" and "Agents save a new secret" in
+[UX.md](UX.md).
 
 Free or Premium: using a secret with an approval each time is free, and so are a raw read, a save, and a standing
 permission for this agent session. A standing permission that outlives the session (8 hours, 7 days, 30 days) is
@@ -37,9 +39,9 @@ Premium, checked by the app's own `appHasPremium()`; nothing in a request carrie
 | `VaultBroker` | `PasswordPieAgent/VaultBroker.swift` | The one place a request that is not the owner clicking in PasswordPie is answered |
 | `agent.sock` server | `PasswordPieAgent/AgentServer.swift` | Peer check, caller walk per request, hands requests to the broker |
 | Activity log | `PasswordPieAgent/AgentActivity.swift`, file `~/Library/Application Support/PasswordPie/agent-activity.jsonl` | One line per request, no values |
-| The app's side | `AgentAccess.swift` (switch, socket, link), `AgentApproval.swift` (the window, Touch ID), `AgentsPane.swift`, `VaultSession+Agents.swift` (what agents see, sharing, the agents database) | Direct download only |
-| The agents database | `VaultSession+Agents.swift` (`agentDatabasePath`, `keepsAgentDatabaseUnlocked`); `VaultSession.unlockAlongside` and `DatabaseAlongsideViews.swift` (a second database beside the first); `AutoLockPolicy.keepUnlocked` in `PasswordPieCore/AutoLock.swift` | Which database serves agents, and "Keep unlocked while this Mac is awake" ("The agents database and a Mac nobody sits at") |
-| Agents may use this database | `PasswordPieCore/AgentDatabaseAccess.swift` (direct download), in the database's custom data (key `PasswordPie.AgentAccess`); `AgentAccessRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); the session's `agentsMayUse`, `setAgentsMayUse` and the migration in `VaultSession+Agents.swift` | The database's own switch: the agents database serves agents only while it is on ("The switch") |
+| The app's side | `AgentAccess.swift` (switch, socket, link), `AgentApproval.swift` (the window, Touch ID), `AgentsPane.swift`, `VaultSession+Agents.swift` (what agents see, sharing, the databases agents use) | Direct download only |
+| Databases agents use | `VaultSession+Agents.swift` (`agentOpenDatabases`, `agentLockedDatabases`, `agentDatabasePath` for new items agents save, `keepsAgentDatabaseUnlocked`); `VaultSession.unlockAlongside` and `DatabaseAlongsideViews.swift` (a second database beside the first); `AutoLockPolicy.keepUnlocked` in `PasswordPieCore/AutoLock.swift` | Which databases serve agents, which closed one a request waits for, where a new item an agent saves goes, and "Keep unlocked while this Mac is awake" ("Databases agents use, and a Mac nobody sits at") |
+| Agents may use this database | `PasswordPieCore/AgentDatabaseAccess.swift` (direct download), in the database's custom data (key `PasswordPie.AgentAccess`); `AgentAccessRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); the session's `agentsMayUse`, `setAgentsMayUse` and the migration in `VaultSession+Agents.swift` | The database's own switch: a database serves agents only while it is on ("The switch") |
 | Sharing | `PasswordPieCore/AgentSharing.swift`, in the database's custom data (`Meta/CustomData`, key `PasswordPie.AgentSharing`) | Items by UUID, folders by path |
 | Standing permissions | `PasswordPieAgent/StandingPermissions.swift` (the store), `AgentGrants.swift` (what a grant is, matching), `AgentProgramRule.swift` (the program rule); in the database's custom data, key `PasswordPie.AgentGrants` | Grants made in the approval window (longer than the agent session: with Premium), revoked in the Agents pane or the gear menu |
 
@@ -50,6 +52,14 @@ Agents), which covers what is in it now, later and in its subfolders, never the 
 the database file itself, in its custom data: under the master key, moving with the file, written on every change. Not in
 the app's preferences, so `defaults write` cannot share anything. The switch itself is a preference
 (`agentAccessEnabled`): turning it on that way only opens the socket; every use still asks.
+
+**In which database.** Sharing counts in every open database whose switch "Agents may use this database" is on, each
+in its own file. Share with Agents is offered for an item stored in such a database (`canShareWithAgents`; never a
+Chrome login, never an item of a database whose switch is off), and ticking it writes the file that holds the item and
+no other. The pane's folder checkboxes and its list of items shared on their own are per database
+(`agentFolders(in:)`, `agentSharedEntries(in:)`, `setFolderSharedWithAgents(_:_:in:)`). Unsharing ends, in the same
+write, the standing permissions of that file that name an item no longer shared. Nothing is ever written into a second
+database to make an item reachable.
 
 **On more than one Mac.** When two copies of the database are merged (`KDBXMerge.swift`), sharing is merged item by
 item and folder by folder, not one copy's list over the other's. Each share and each unshare is kept with its time
@@ -74,8 +84,9 @@ Every request that does not come from the owner clicking in PasswordPie goes thr
 server and the website login are thin relays. For each request it:
 
 1. **Takes the caller** the app worked out from the kernel (below). Nothing in the request says who the agent is.
-2. **Waits for an unlock** when the vault is locked, up to `--wait` (default 60 s, at most 600). The app shows its lock
-   screen with "Claude Code is waiting for 2 secrets." Unlocking is only ever done by the owner.
+2. **Waits for an unlock** when what it needs may be in a database that is closed, up to `--wait` (default 60 s, at
+   most 600; "Waiting for an unlock" under "Databases agents use"). The app shows its lock screen with "Claude Code is
+   waiting for 2 secrets." Unlocking is only ever done by the owner.
 3. **Resolves references against shared items only.** Unshared and nonexistent give the same answer.
 4. **Decides**: a standing permission (`AgentGrantStore`, below), else the approval window (`AgentApprover`). A raw
    request never consults standing permissions, and an approval of one never starts one.
@@ -385,9 +396,14 @@ process tree as for the command-line tool.
 - `pp://id/<UUID>` survives renames and moves; the path form reads well in a committed `.env.pp`. `list` prints both.
 - A path can be read more than one way (is the last part a field or the title?). Every reading is tried against the
   shared items. More than one match answers `ambiguous` with the matches' `pp://id/` references, only among shared items.
-- References resolve against the agents database (Preferences > Agents > Agents database; until one is chosen, the
-  current one in the database list). Other open databases are not searched: a reference does not name a database, and
-  two copies of a file share item UUIDs. An item's UUID is its KeePass UUID.
+- References resolve against what is shared in every open database whose switch "Agents may use this database" is on.
+  A reference does not name a database. Matches in two databases that are different items answer `ambiguous`, as two
+  matches in one database do. A match whose item UUID is also shared in another database open to agents (two copies of
+  one file in the list) answers `duplicate`, for a `pp://id/` reference and for a path: the only reference that could
+  tell them apart would name both, so `ambiguous` would send the agent round in a circle. An item's UUID is its KeePass
+  UUID. The path of the item's database (`AgentItem.database`) is never sent to an agent; a value is read from that
+  database only, and only while it is open, its switch is on and the item is still shared there and not in the Recycle
+  Bin.
 - An answer must fit one 1 MiB frame as it would be sent (binary values travel as base64). A larger ask is refused with
   `usage` before anyone is asked.
 
@@ -575,14 +591,14 @@ What the owner sees is "Agents save a new secret" in [UX.md](UX.md).
   never the value. One window at a time per agent session, as for every request. The value stays in the app's memory
   until the answer:
 
-  | The answer | What is written to the agents database | The agent hears | Activity |
+  | The answer | What is written, to the database it is kept in (below) | The agent hears | Activity |
   |---|---|---|---|
   | **Save** (Touch ID, or the login password) | In one write, the item made or changed ("Applying it") and the proposal's record marked saved, without the value | `saved`, the item's reference and the change | saved |
   | **Reject** | Nothing | `denied`, which counts toward the rate limit | rejected |
   | **Decide Later** | The proposal, waiting, with its value | `pending` and the proposal's id | waiting for the owner |
   | No answer in 2 minutes, the tool still connected and the database still open | The proposal, waiting | `pending` and its id | waiting for the owner |
   | The tool hangs up first: while it waits for an unlock, for its turn, or with the window open | Nothing | `timeout` (nobody is listening) | timed out |
-  | The agents database locks with the window open | Nothing | `locked` | locked |
+  | That database closes, or its switch is turned off, with the window open | Nothing | `locked` (`not-available` when switched off) | locked (not available) |
   | A Mac where "Keep unlocked while this Mac is awake" is in effect: no window | The proposal, waiting, at once | `pending` and its id | waiting for the owner |
 
   When Save cannot write the item (it is no longer there, no longer shared, or two shared items now hold its place),
@@ -591,9 +607,15 @@ What the owner sees is "Agents save a new secret" in [UX.md](UX.md).
 - **On stdout**: `saved pp://id/<UUID>[/<field>]` (the item's reference), or `pending <id>` and exit 79. `--json`
   prints the answer (`outcome`, `proposal`, `ref`, `change`) instead. A line on standard error says the same in words.
 
-**Where it goes** (`VaultBroker+Save.swift`). The reference is resolved against the agents database's shared items, by
-place: a shared item whose folder and title one reading of the reference names (whatever fields it has) is changed;
-two are `ambiguous`; `pp://id/<UUID>` must name a shared item (else `not-available`, as for any reference). With none, a
+**Where it goes** (`VaultBroker+Save.swift`). The reference is resolved against the shared items of every database open
+to agents, by place: a shared item whose folder and title one reading of the reference names (whatever fields it has) is
+changed, and the proposal is kept in, and saved by one write of, that item's database; two are `ambiguous`, and the
+same item in two databases `duplicate`; `pp://id/<UUID>` must name a shared item (else `not-available`, as for any
+reference). A new item is kept in, and written to, the default database for agent saves (Preferences > Agents > New
+items agents save go to, preference `agentDatabasePath`; until one is chosen, the current database), which must be open
+with its switch on, else the save is refused `not-available`. A save that names no shared item first waits while a
+database that may serve agents is closed ("Waiting for an unlock"), so a second item is not made beside one in the
+closed database; when the wait ends with it still closed the answer is `locked` and nothing is proposed. With none, a
 new item is made at the reading where the last part is the field when the reference has three parts or more, or two
 and the last is `password`, `username`, `url` or `notes`; else the last part is the title and the value its password.
 `otp`, `title` and any custom name that is a standard field's (`Password`, `UserName`…), a two-step secret's
@@ -607,7 +629,7 @@ like these are not told apart, in a name or in a command.
 **Applying it** (the app's `AgentSaveApply`, when the owner saves: in the window, `AgentSaveStore.saveNow`, which writes
 nothing at all when it fails; from the list, `save`):
 
-| The proposal | What is written, in one write of the agents database |
+| The proposal | What is written, in one write of the database that keeps it |
 |---|---|
 | A new item | An item at the folder and title (folders made as needed) with the one field or attached file, protected for a password or a custom field; shared with agents on its own unless its folder is shared. The proposal is marked saved |
 | A change | The field set, or the attached file of that name replaced. The version before goes into the item's history (KeePass's own `History`, trimmed as KeePassXC trims it); a changed password is also listed in the item's previous passwords. The item stays where it is, keeps its title and every other field |
@@ -620,26 +642,27 @@ name and signature), the project, the reason, the place (item UUID, or folder an
 it was when proposed, the state (`pending`, `saved`, `rejected`), `savedInWindow` when the owner saved it in its window,
 and, while pending only, the value (base64). A waiting one is kept in the database because it must outlive a restart on
 a Mac nobody sits at, and because the owner may answer it on the other Mac: the value stays under the master key, and
-is not an item, so nothing lists, searches, fills or hands it out. A proposal older than 30 days counts as gone and is
+is not an item, so nothing lists, searches, fills or hands it out. The pane lists the waiting proposals of every
+database open to agents; saving, rejecting and expiry work on the file that keeps the proposal. A proposal older than 30 days counts as gone and is
 dropped on the next write; an answered one keeps its record, without the value, until then.
 
 **Limits** (`AgentProposals.refusal(keepingFor:now:)`, one function for all three). They are checked before any window
 opens, before a save is kept at once on a Mac that keeps the database unlocked, and before a command is approved; then
 again inside the write that keeps a proposal, so requests sent together cannot pass them. The agent's own limits come
-first. Over one, the agent hears `too-many-requests` with its sentence, no window opens and nothing is kept:
+first. Each counts the proposals of every database open to agents together, not each file on its own. Over one, the agent hears `too-many-requests` with its sentence, no window opens and nothing is kept:
 
 | Limit | What counts | The sentence |
 |---|---|---|
 | 5 waiting per agent | Waiting proposals of this agent (its grant identity), made on any Mac | "5 saves from this agent already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
 | 5 kept waiting per agent per hour | This agent's proposals kept to wait in the last hour, whatever their state now. One the owner saved in its window, or the output of an approved command (`approvedCommand`), does not count; a record from an older build, without `savedInWindow`, does | "5 saves from this agent were kept waiting in the last hour and this one was not kept. Try again later." |
-| 20 waiting | Every waiting proposal in the database: every agent, every Mac | "20 saves already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
+| 20 waiting | Every waiting proposal in the databases open to agents: every agent, every Mac | "20 saves already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
 
 **Reject All.** Preferences > Agents > Saves waiting for you shows **Reject All** when two or more wait. It asks once
 ("Reject all 4 waiting saves? Their values are dropped and cannot be brought back.", **Reject All** or **Cancel**), and
-needs no Touch ID, like a single Reject. Then one write of the agents database (`AgentSaveStore.rejectAll`) marks
-every waiting proposal rejected and drops its value, those made on another Mac too, and Activity gets one **rejected**
-line for each. When the write fails nothing changes, and the pane says "PasswordPie could not write the agents
-database."
+needs no Touch ID, like a single Reject. Then one write of each database open to agents that keeps one (`AgentSaveStore.rejectAll`)
+marks every waiting proposal rejected and drops its value, those made on another Mac too, and Activity gets one **rejected**
+line for each. When a write fails, that database's proposals stay as they were, and the pane says "PasswordPie could not
+write the database."
 
 Two copies of the database merge proposals record by record (`AgentProposalsRecord` in the core library, in every build):
 every id either copy has is kept; an answered one wins over a pending one (saved over rejected, should two Macs answer it
@@ -705,8 +728,9 @@ ticket works once: the second request removes it, whatever the answer. It ends w
 3600 seconds) and 30 seconds more have passed. One that is not there, has ended, or comes from another tool process,
 another agent session or with another reference is refused (`usage`, "The approval for this command is no longer
 valid. Nothing was saved.", Activity **not understood**) and nothing is written; a wrong caller does not use up another
-caller's ticket. When the agents database locks between the two steps, or goes away from agents while it stays open
-(its switch turned off, another agents database chosen), or agent access is turned off, every ticket is voided: the value that then
+caller's ticket. When a database open to agents locks or closes between the two steps, or goes away from agents while
+it stays open (its switch turned off), or another database is chosen under New items agents save go to, or agent access
+is turned off, every ticket is voided: the value that then
 arrives is not written into the item but kept as a waiting proposal, and the agent hears `pending`. That needs the
 database open again: the second request waits for an unlock as any request does, and when the database stays locked
 past that wait the agent hears `locked`, the value is dropped (a locked app keeps no value in memory) and the key has
@@ -813,7 +837,8 @@ is the party asking.
 | 76 | `timed-out` | `login`: no tab took the fill within 30 seconds |
 | 77 | `no-fields` | `login`: the tab took the fill, but no password field appeared within 30 seconds |
 | 78 | `check-failed` | `check-import`: a name differs, is missing, is ambiguous or was not checked. The lines on standard output say which |
-| 79 | `pending` | `save`: the owner chose Decide Later, nobody answered the window in 2 minutes, or this Mac keeps the agents database unlocked; or the owner approved it but it could not be written then. It waits in Preferences > Agents; `passwordpie status` shows it by its id |
+| 79 | `pending` | `save`: the owner chose Decide Later, nobody answered the window in 2 minutes, or this Mac keeps its database unlocked; or the owner approved it but it could not be written then. It waits in Preferences > Agents; `passwordpie status` shows it by its id |
+| 80 | `duplicate` | More than one database open to agents holds this same item (one item UUID). Trying again will not help: the owner removes one of the two, or turns "Agents may use this database" off for one of them. The line names no database |
 
 Each refusal prints one line (control characters from what the agent typed are percent-encoded) on standard error that
 says what to do, for the agent to relay, and ends with "Do not ask
@@ -929,14 +954,13 @@ in Preferences > Agents is a line of its own, with the proposing agent's name, a
 step of `passwordpie_save` is a line with the command: "command approved", "rejected", "timed out", then "command
 failed, nothing saved", "saved" or "waiting for the owner".
 
-## The agents database and a Mac nobody sits at
+## Databases agents use, and a Mac nobody sits at
 
 What the owner sees is "Two databases at once, and a Mac nobody sits at" in [UX.md](UX.md).
 
 [ONE_COPY.md](ONE_COPY.md) (every database with its switch on serves agents, so a secret is kept once) is built in
-stages. Built: its section 1, the switch ("The switch" below). Not built yet: serving more than one database, sharing
-where the item is, standing permissions by database, and Move. Until then one agents database serves, and only while
-its switch is on. This section says what the code does today.
+stages. Built: stage 1, the switch ("The switch" below), and stage 2, every open database whose switch is on serving
+agents. Not built yet: standing permissions by database, and Move. This section says what the code does today.
 
 **Two databases open.** The session holds every open database (`openedFiles`), the current one first; the list and
 search are all of them. Unlocking opens the others in the list from their saved Touch ID unlocks, as it always did;
@@ -944,45 +968,77 @@ search are all of them. Unlocking opens the others in the list from their saved 
 locking anything, and saves its Touch ID unlock under the same rule as an unlock with the master password
 (`UnlockMemory.shouldStore`). Locking closes every one. `openDatabasePaths` publishes which are open.
 
-**Which one serves agents.** `agentDatabasePath` is the database chosen in Preferences > Agents > Agents database
-(preference `agentDatabasePath`, this Mac's), while it is in the list; otherwise the current database, which was the
-only one before. Choosing the current one stores nothing, so it follows a switch. Everything an agent reaches goes
-through it: `agentSharedItems`, `agentSecret` and `agentEntry` (references, `list`, `run`, `read`, `check`, `login`),
-the sharing the pane and the details change, and the standing permissions the grant store reads and writes. An item of
-another open database is not shared and cannot be (`canShareWithAgents`), whatever that file's own custom data says.
-Each `AgentItem` carries its database's path, and a value is read only from that database and only while it is still
-the agents database. Activity is one file per Mac, not per database.
+**Which ones serve agents.** Every open database whose switch is on (`agentOpenDatabases`). `agentSharedItems` returns
+the shared items of each, each `AgentItem` carrying its database's path; `agentSecret`, `agentEntry` and `agentListID`
+read from that database only, and check at the moment of reading that it is open, its switch is on, and the item is
+still shared there and not in the Recycle Bin. References, `list`, `run`, `read`, `check` and `login` all look among
+the same items. Activity is one file per Mac, not per database.
 
-While the agents database is not open, `agentVaultLocked` is true: a request waits as it does while locked (`--wait`).
-`onNeedsUnlock` shows the lock screen when PasswordPie is locked, and Preferences > Agents (its password field and the
-waiting line) when PasswordPie is unlocked but the agents database did not open with this unlock
-(`agentDatabaseNeedsUnlock`). `AgentAccess.agentStateChanged()` runs on every change of what that depends on (locking,
-a database opening or closing, the list, the choice): a database closing counts as a lock to agents, and another one
-taking its place withdraws the windows open for the first.
+**The default database for agent saves.** `agentDatabasePath` (preference `agentDatabasePath`, this Mac's; Preferences >
+Agents > New items agents save go to) is the database chosen there while it is in the list, else the current database.
+It decides only where a new item an agent saves is put, and, until stage 3, where standing permissions are kept and
+which requests they may cover (below). Choosing the current one stores nothing, so it follows a switch.
 
-**The switch.** The agents database serves agents only while its own switch "Agents may use this database" is on
+**Standing permissions until stage 3.** The grant store reads and writes the grants of the default database for agent
+saves only. A grant is offered, made and used only for a request whose secrets are all in that database
+(`StandingPermissions` compares each `AgentItem.database` with its `database()`); for any other request it answers that
+no grant covers it and offers no lasting choice, so the owner is asked each time, and a grant kept in one file never
+covers an item of another, even one with the same UUID.
+
+**Waiting for an unlock.** The session tells the broker which databases are open to agents (`agentOpenDatabases`) and
+how many that may serve agents are closed (`agentLockedDatabases`): the databases of the list whose hint says their
+switch was on when this Mac last had them open, and that are not open now; while PasswordPie is locked, every hinted
+one. Until this Mac's migration has run, `agentDatabasePath` counts as hinted too. `agentVaultLocked` is true when no
+database is open to agents and PasswordPie is locked or a hinted database is closed; `hello` and `status` report it.
+
+- `use`, `read` and `login` with a reference resolve first against what is open. All found: no wait, whatever else is
+  closed. A reference not found while `agentLockedDatabases > 0` waits up to `--wait`, looking again at each change and
+  going on as soon as everything is found; when the wait ends with one still closed the answer is `locked`, with none
+  closed `not-available`. `ambiguous`, `duplicate` and `usage` answer at once.
+- `list`, `check`, `status` and `login --url` wait only while `agentVaultLocked`; with a database open they answer from
+  what is open.
+- `save` waits as a reference does unless it names a shared item that is there; the question a `passwordpie_save` asks
+  before its command runs (`validateOnly`) never waits, and answers `locked` while a hinted database is closed and
+  nothing matches.
+- PasswordPie locked and nothing hinted: `locked` at once, whatever `--wait` says, and `onNeedsUnlock` is not called,
+  so no lock screen is raised: no database on this Mac is known to serve agents, so no agent gets to ask the owner for
+  an unlock.
+
+`onNeedsUnlock` shows the lock screen when PasswordPie is locked, and Preferences > Agents (the waiting line and the
+password field of each hinted database that did not open) when PasswordPie is unlocked (`agentDatabaseNeedsUnlock`).
+`AgentAccess.agentStateChanged()` runs on every change of what that depends on (locking, a database opening or
+closing, the list, a switch) and tracks the set of databases open to agents. A database leaving the set (PasswordPie
+locks, the database leaves the list, its switch is turned off) withdraws every open approval window: what was asked
+may have been in it. A request whose window was withdrawn answers `locked` when an item it named is in a database that
+closed, and `not-available` when that database's switch was turned off. A database joining the set withdraws nothing.
+Before a value is handed out, after the window, each approved item is read again through `agentSecret`, so an item
+unshared, or whose database closed or was switched off meanwhile, is not delivered.
+
+**The switch.** A database serves agents only while its own switch "Agents may use this database" is on
 (`agentsMayUse`). The switch is in the database's custom data, key `PasswordPie.AgentAccess`, JSON
 `{"version":1,"enabled":true,"at":<seconds since 1970>}`, `at` being when the owner last turned it: under the master key,
 moving with the file, the same on every Mac that uses it. No record is off; a record this version cannot read is off and
 is left as it is (`AgentDatabaseAccess`). Off, everything agents reach answers as if nothing were shared:
 `agentSharedItems`, `agentSecret`, `agentEntry`, `agentGrants`, the saves store, and the owner's sharing controls
-(`canShareWithAgents`). `agentVaultLocked` stays about being open, so an open database whose switch is off is not
-locked: nothing waits for it and no lock screen is raised. A save is refused `not-available` before anything is
-proposed or any window opens. Keep unlocked is not in force while it is off.
+(`canShareWithAgents`). An open database whose switch is off is not locked: its hint says off, so nothing waits for it
+and no lock screen is raised for it. A save of a new item while the default database for agent saves is switched off
+is refused `not-available` before anything is proposed or any window opens. Keep unlocked is not in force while it is
+off.
 
 `setAgentsMayUse` turns it in one write of the file, only while the database is open, with a time later than the one
 stored. Turning it off also removes every standing permission the file holds, of every Mac, in the same write,
 recorded as revoked (`AgentGrants.removeAll`), so nothing is let through without the owner being asked when it is
 turned on again; turning it on from off removes them the same way, for one that reached the file while it was off (a
 copy merged in). What is shared stays as it is. Off counts at once, before the write lands: `agentSwitches` publishes
-it, and `AgentAccess.agentStateChanged()` treats it as a lock to agents, withdrawing open approval windows. Two copies
-are merged by `AgentAccessRecord.merged` in every build: the later `at`, and at the same second, off.
+it, and `AgentAccess.agentStateChanged()` treats it as a database leaving the set, withdrawing open approval windows.
+Two copies are merged by `AgentAccessRecord.merged` in every build: the later `at`, and at the same second, off.
 
 Each time a database is open (`publishCatalog`) and each time its switch turns, its entry in the one preference
 `agentEnabledHints` (path to whether it was on, written only when it changes) notes the state. The entry is removed
 when the database leaves the list (`forgetDatabase`), and every entry whose path is not in `databasePaths` is dropped at
-each publish; a listed database that is not open keeps its own. `agentHint(_:)` is the one reader, and nothing reads it
-to serve agents.
+each publish; a listed database that is not open keeps its own. It is read for one thing, through `agentHint(_:)`:
+whether a database that is not open is worth waiting for (`agentLockedDatabases`). Nothing reads it to serve agents: a
+hint that says on for a database whose switch is off costs one request for an unlock and gives nothing.
 
 Migration, once per Mac (preference `agentSwitchMigrated`), the first time the database that is `agentDatabasePath` is
 open: its switch is turned on when it has no record and agents were in use (`agentAccessOn`, or the file holds anything
@@ -993,12 +1049,13 @@ switch, and any open database with no record that holds agent data of its own (s
 or a pending proposal) gets an explicit off record, in its own write after the open has been published, one attempt per
 unlock; a database with no record and nothing of agents in it is not written.
 
-**A Mac nobody sits at** keeps only the agents database in its list. Its sharing and standing permissions come with
-the file ("On more than one Mac" under "Sharing" and "Standing permissions"); a grant counts only on the Mac it was given on.
+**A Mac nobody sits at** keeps only the agents database in its list, with its switch on. Its sharing and standing
+permissions come with the file ("On more than one Mac" under "Sharing" and "Standing permissions"); a grant counts only
+on the Mac it was given on.
 
 **Keep unlocked while this Mac is awake** (preference `agentKeepUnlocked`, this Mac's, off by default). In force
-(`keepsAgentDatabaseUnlocked`) only while it is on, agent access is on, and the agents database is the only thing open:
-no other database and no Chrome passwords. Auto-lock reads it at each event (`AutoLockPolicy.keepUnlocked`):
+(`keepsAgentDatabaseUnlocked`) only while it is on, agent access is on, exactly one database is open, agents may use it
+(its switch is on), and no Chrome passwords are shown. Auto-lock reads it at each event (`AutoLockPolicy.keepUnlocked`):
 
 | Event | In force | Not in force |
 |---|---|---|
@@ -1007,8 +1064,8 @@ no other database and no Chrome passwords. Auto-lock reads it at each event (`Au
 | The Mac sleeps (`willSleep`), the screen locks (`com.apple.screenIsLocked`), a user switch, power off or log out | Locks, whatever the switches | As the switches say; power off always |
 | Lock (⌘L, the gear menu) | Locks | Locks |
 
-Decision: it never keeps anything but the agents database unlocked: with a personal database open too, the usual
-locking applies to both, rather than locking one and keeping the other.
+Decision: it never keeps more than one database unlocked, and only one agents may use: with a personal database open
+too, the usual locking applies to both, rather than locking one and keeping the other.
 
 Decision: the screen lock still locks, as the PRD asks. A Mac whose screen locks when its display sleeps ("Require
 password after screen saver begins or display is turned off" in Lock Screen settings) therefore locks the database
@@ -1059,7 +1116,7 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | A process listens on `agent.sock` first | The tool checks the server is `com.passwordpie`; it sends references and a command line, never a value | Denial of service |
 | Malware runs `passwordpie` | The agent is worked out from the parent chain, with signatures; outside the agent's tree it is a different agent and asks. An agent on an interpreter is the interpreter and its script's path, so another program on the same `node` is a different agent; a program that is not signed, a Homebrew shell or `tmux`, and an interpreter running anything but a known agent's script get the session length at most | Malware inside the agent's tree is the agent. An agent that is not signed is told apart by paths, not by a signature: an interpreter's script and options are the process's own word, and same-user code can replace the script or the program at that path. A signed program that runs commands for others (an automation app, a terminal not on the list) is the agent for what it starts |
 | Reading the secret in transit or use | No values on command lines; files 0600 in 0700, removed after the run; hardened runtime on the tool | Same-user code can read the file during the run, and a child's environment by other means; root can read anything |
-| Replay | The tool holds no token; an approval answers one request on one connection. The one exception, the ticket of an approved command save, lives in the app's memory, works once, only for the same tool process, agent session and reference, and ends with the command's time limit; a lock, the switch turning off or another agents database voids it | none known |
+| Replay | The tool holds no token; an approval answers one request on one connection. The one exception, the ticket of an approved command save, lives in the app's memory, works once, only for the same tool process, agent session and reference, and ends with the command's time limit; a lock, a database leaving agents or another default database for agent saves voids it | none known |
 | Leaks into logs | No value in any log or the activity file; tests plant values and grep | The command's own logs |
 | Leaks into the transcript | Output masking of exact values; files removed at exit | Transformed values; a command that writes the value to a project file |
 | Clicking the prompt | Touch ID (or the login password) on every Allow, lasting or not | none known |
@@ -1074,8 +1131,8 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | An agent uses `check-import` to learn a value | It learns only whether a file it names holds the same value, after the owner approved that request with Touch ID; no standing permission covers a check; denials count toward the rate limit; only shared items are compared | A guess the owner approves the check of is confirmed or not: one answer per name per approval |
 | Prompt fatigue | One prompt per session at a time and three windows at most in all; 3 denials block the session for 10 minutes, and the agent program's windows in every session | The counts are forgotten when PasswordPie quits; each known or signed agent program has its own three denials |
 | Unlock coercion | Only the owner unlocks, in the lock screen; no message unlocks | |
-| A database kept unlocked on a Mac nobody sits at | Only the agents database, only while it is the only thing open; sleep, the screen lock, a user switch, logging out and Lock still lock it; sharing and standing permissions still decide what an agent gets; the pane says under the switch what the setting needs and what that costs | For jobs to run there the Mac stays logged in with no screen lock, so anyone who reaches it reaches everything on it (the account's files, keychain, browsers and keys), not only the open database; anyone with its login can use the open database; same-user code can turn the preference on |
-| A reference reaches the personal database | References, sharing and grants come from the agents database only; another open database's sharing never counts | none known |
+| A database kept unlocked on a Mac nobody sits at | Only a database agents may use, only while it is the only thing open; sleep, the screen lock, a user switch, logging out and Lock still lock it; sharing and standing permissions still decide what an agent gets; the pane says under the switch what the setting needs and what that costs | For jobs to run there the Mac stays logged in with no screen lock, so anyone who reaches it reaches everything on it (the account's files, keychain, browsers and keys), not only the open database; anyone with its login can use the open database; same-user code can turn the preference on |
+| A reference reaches the personal database | A reference reaches only what is shared in a database whose switch "Agents may use this database" is on; the switch is in the file, under its master key, off for a new database; a database whose switch is off serves nothing, whatever its sharing says; standing permissions count only for items of the default database for agent saves | An owner who turns the personal database's switch on and shares from it opens what is shared there to agents, every use still asking. The owner who wants the hard boundary leaves the personal database's switch off, which is the default |
 | A preference rewritten to open a database to agents | Whether agents may use a database is in its custom data, under the master key; no record or an unreadable one is off; the hint preference is never read to serve anything; the migration turns a switch on only where it finds no record and agents were in use, runs once, and writes an explicit off into other open databases that hold old sharing | Before the migration has run on a Mac, the preference naming the agents database decides which switch is turned on |
 | Prompt injection replaces a key through `save` (the next deploy goes to the attacker) | Every save is written only with the owner's Touch ID, in the window or from the list; no standing permission covers one; the window says new item or change and names the field; the value is not used until saved | The owner saves a value they did not expect |
 | An agent learns a value through `save` | A save's answer never says whether the value was the same; only shared items are found, and an unshared one answers as one that does not exist | none known |
@@ -1277,15 +1334,27 @@ command save's title and buttons with no Decide Later, its Program row, its comm
 on a 1280×800 screen, the plain save's Decide Later), and `AgentRecordsMergeTests` (proposals of two Macs merged, an
 answered one not pending again).
 
-The agents database and the Mac nobody sits at: `AgentsDatabaseTests` in PasswordPieAppTests, with two real database
+Databases agents use and the Mac nobody sits at: `AgentsDatabaseTests` in PasswordPieAppTests, with two real database
 files: a second database unlocked beside the first (a wrong password opens nothing, nothing is locked to do it, the list
-and search hold both and name them, locking closes both, a change saved into its own file); until one is chosen the
-current database serves agents; references, sharing, folders and standing permissions only from the agents database
-(the personal file's own sharing never counts, its items cannot be shared, a grant is written into the agents file and
-read back from it); a request waiting until the agents database is unlocked beside the open one; locking answers
-`locked`; the keep-unlocked setting in force only with the agents database alone; and the auto-lock monitor locking on
-the screen lock, sleep, a user switch and power off but not on the screen saver or the display sleeping, and as before
-with it off. `AgentSwitchTests` in PasswordPieAppTests covers the switch with real files: off without a record (nothing
+and search hold both and name them, locking closes both, a change saved into its own file). Then, through the real
+session, `AgentAccess` and broker: an item of a database whose switch is off is not found, not listed, not shareable,
+and its value is not read even for an `AgentItem` that names it; an item shared in a second database whose switch is
+on is found, used and listed, and sharing it wrote only that file; the same path in two databases is `ambiguous` with
+both `pp://id/` references, each of which then resolves; the same item in two copies of one file is `duplicate` (exit
+80) for its id and its path, with nothing delivered and no window, and is served from the other copy once one switch is
+off; a found reference does not wait for a closed database, a missing one waits for a hinted one, goes on when it
+opens and is `locked` when the wait ends, and does not wait for one that is not hinted; locked with nothing hinted
+answers `locked` at once and asks for no unlock; a database that closes or is switched off withdraws the open window,
+and an item unshared or switched off between the approval and the delivery is not delivered; a change is kept in the
+item's file and a new item in the default database, which refuses while switched off, and a new-item save waits for a
+hinted database; a request with an item outside the default database is asked every time, offered no lasting choice
+and not covered by a grant naming the same UUID; keep-unlocked in force with exactly one open database whose switch
+is on, not with two or with the switch off; `login` and `check` finding items of the second database, and `login
+--url` answering `duplicate`; and the auto-lock monitor locking on the screen lock, sleep, a user switch and power off
+but not on the screen saver or the display sleeping, and as before with it off. `AgentReferenceTests` covers
+`duplicate` in the resolver and its exit code; `StandingPermissionsTests` that a grant of one database never covers an
+item of another with the same UUID.
+`AgentSwitchTests` in PasswordPieAppTests covers the switch with real files: off without a record (nothing
 served, `not-available`, nothing shareable, not locked) and with an unreadable record (left in the file); the hint, the
 migration flag and the agents database preference written by hand turning nothing on; the migration turning on
 today's agents database for agent access, sharing, a standing permission or a waiting save, not on a fresh install,

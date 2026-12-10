@@ -2175,9 +2175,11 @@ plain text on disk or in the model's context, and none asks the owner first.
    no socket for agents and the tool answers "Agent access is off".
 2. **Put the tool on the PATH.** **Create Link in ~/.local/bin** links `passwordpie` from inside the app
    (`PasswordPie.app/Contents/Helpers/passwordpie`); the pane shows the exact command it runs. No administrator password.
-3. **Share what agents may ask for.** Agents see nothing until you share it. Tick a folder in Preferences > Agents (it
-   covers what is in it now, later, and in its subfolders; never the Recycle Bin), or tick **Share with Agents** in an
-   item's details. Suggested: a folder **Agents** or **Developer** with the keys and tokens agents need.
+3. **Share what agents may ask for.** Agents see nothing until you share it, and only from a database whose switch
+   **Agents may use “<name>”** is on (Preferences > Agents > Databases; off for a new database). Tick a folder in
+   Preferences > Agents (it covers what is in it now, later, and in its subfolders; never the Recycle Bin), or tick
+   **Share with Agents** in an item's details. Suggested: a folder **Agents** or **Developer** with the keys and tokens
+   agents need.
 4. **The agent asks.** It runs `passwordpie run --env TOKEN=pp://Agents/Cloudflare -- npm run deploy`. PasswordPie
    shows the approval window over whatever is in front.
 5. **You approve.** Allow Once, then Touch ID (or your login password on a Mac without Touch ID). The command runs with the
@@ -2404,10 +2406,11 @@ items, the program and project, and when it ends ("until 26 Nov, 16:02", or "unt
 ### Locked
 
 A request while PasswordPie is locked does not fail at once. The lock screen opens with a line under the database name,
-**Claude Code is waiting for 1 secret.** (With an agents database other than the current one that did not open, Preferences >
-Agents opens instead, with the same line and a field for its password.) Unlock, and the request continues to the approval window. Nobody but you
-unlocks; agent use never counts as activity for auto-lock. After 60 seconds (`--wait`, up to 600) the agent hears
-`locked`. Locking closes any approval window that is open.
+**Claude Code is waiting for 1 secret.** (With PasswordPie unlocked and a database agents may use that did not open,
+Preferences > Agents opens instead, with the same line and a field for its password.) Unlock, and the request continues
+to the approval window. Nobody but you unlocks; agent use never counts as activity for auto-lock. After 60 seconds
+(`--wait`, up to 600) the agent hears `locked`. Locking closes any approval window that is open. When no database on
+this Mac is known to serve agents, a request while locked hears `locked` at once and no lock screen opens.
 
 ### Activity
 
@@ -2429,8 +2432,8 @@ never holds a value.
 - Hand anything out while locked, or unlock.
 - Put a value on a command line, or in a log.
 - Hide a value the command transforms (base64, part of it), or stop a command from sending what it was given elsewhere.
-- Serve any database but the agents database ("Two databases at once, and a Mac nobody sits at"), or an agent on
-  another Mac.
+- Serve a database whose switch **Agents may use this database** is off ("Two databases at once, and a Mac nobody sits
+  at"), or an agent on another Mac.
 
 ### Demo script
 
@@ -2438,8 +2441,8 @@ Use the direct download, a database with a folder **Agents** holding an item **T
 a terminal.
 
 1. `passwordpie status`: "Agent access: off". Preferences > Agents: turn it on, Create Link in ~/.local/bin.
-2. `passwordpie run --env T=pp://Agents/Token -- sh -c 'echo "$T"'`: "Nothing shared with agents matches". Tick
-   **Agents** under Shared with agents and run it again: the approval window says "A command in Terminal" with "no agent
+2. `passwordpie run --env T=pp://Agents/Token -- sh -c 'echo "$T"'`: "Nothing shared with agents matches". Turn on
+   **Agents may use “<name>”** under Databases, tick **Agents** under Shared with agents and run it again: the approval window says "A command in Terminal" with "no agent
    found" (nothing but shells between it and Terminal), the command and the project. Allow Once, Touch ID: the output is `[concealed by PasswordPie]`.
 3. Run it again and press Deny: exit code 67, one line telling the agent what to do. Activity shows both lines.
 4. `passwordpie read pp://Agents/Token`: the window says **wants to see** and **Show to Agent**; after Touch ID the value
@@ -2753,7 +2756,8 @@ Two Macs, or two user accounts, with Syncthing sharing one folder that holds `Pa
 Mac, and on a Mac where agents work alone keep only that one, unlocked while the Mac is awake if you choose.
 
 **What you see:** Preferences > Database says which databases are open, with **Unlock…** for one that is not.
-Preferences > Agents starts with **Agents database**. Nothing changes until you use them.
+Preferences > Agents starts with **Databases**: a switch per database, **Agents may use “<name>”**. Nothing changes
+until you use them.
 
 ### The problem
 
@@ -2783,20 +2787,34 @@ this Mac remembers for it), and opens it beside the one that is open. Nothing is
 Decision: the two databases are one list, not two lists or a database picker in the menu. The menu stays one search
 field, and the cost is one line in the details. Two items of one title already said their database.
 
-**The agents database.** Preferences > Agents > **Agents database** chooses which database in the list serves agents.
-Until you choose, it is the current database, as it always was. Agents get only what is shared in that database, its
-standing permissions are the ones that count, and every reference (`pp://…`) is resolved there and nowhere else: an
-item of the same name in your personal database is not found, and cannot be shared (its details have no Share with
-Agents). Activity stays one list per Mac.
+**Agents may use this database.** Preferences > Agents > **Databases** lists every database of the list, each with
+its switch **Agents may use “Agents.kdbx”** and whether it is open. Every open database whose switch is on serves
+agents; one whose switch is off serves nothing, whatever is shared in it. A switch can be turned only while its
+database is open (it is grey otherwise). A new database starts with it off. The setting is kept in the database itself,
+so it is the same on every Mac that uses the file; when two copies are merged, the later decision counts, and at the
+same second, off.
 
-**Agents may use this database.** Under the picker, **Agents may use “Agents.kdbx”** turns agents on or off for that
-database. It can be turned only while the database is open. Off, agents reach nothing in it, whatever is shared there:
-a request answers that nothing shared matches, a save is refused, the details of its items have no Share with Agents,
-and the sharing, standing permission and saves sections of the pane say that agents cannot use this database and point
-at the switch. Turning it off also ends every standing permission kept in the database, of every Mac; what is shared
-stays ticked and counts again once it is on. Keep unlocked is not in force while it is off. The setting is kept in the
-database itself, so it is the same on every Mac that uses the file; when two copies are merged, the later decision
-counts, and at the same second, off. A new database starts with it off.
+- **Sharing where the item is.** Share with Agents is in the details of any item of a database whose switch is on, and
+  ticking it writes that item's own database and no other. Nothing is copied: you and the agents use the same item, so
+  a change is one edit. **Shared with agents** in the pane shows the folders and the items shared on their own of
+  each database agents may use, under the database's name when there is more than one.
+- **What an agent finds.** A reference (`pp://…`) is looked for among what is shared in every database agents may use.
+  When two databases each share an item at the same place (Agents/Token in both), the agent hears `ambiguous` with the
+  `pp://id/` reference of each, as for two items of one database; either reference then works. When two databases hold
+  the same item (two copies of one file, both in the list with their switches on), the agent hears `duplicate`:
+  trying again will not help, and nothing is handed out until you remove one of the two or turn one switch off.
+- **Switched off.** Off, agents reach nothing in that database: a request answers that nothing shared matches, the
+  details of its items have no Share with Agents, and its folders are not in the pane. Turning it off also ends every
+  standing permission kept in the database, of every Mac, and closes any approval window that is open; what is shared
+  stays ticked and counts again once it is on.
+- **New items agents save go to** (under the switches) chooses the database a new item an agent saves is put in,
+  among the databases whose switch is on. Until you choose, it is the current database. A save that changes an item
+  goes to that item's own database. While the chosen one is closed or switched off, a save of a new item is refused.
+- **Standing permissions**, until a later version keeps them per database, are kept in that same database and count
+  only for a request whose items are all in it; a request that names an item of another database asks every time, and
+  its window offers no Allow for 7 days.
+
+Activity stays one list per Mac.
 
 Updating from a version without the switch changes nothing for a Mac that used agents: the first time today's agents
 database is open, PasswordPie turns its switch on if agent access is on or the database holds anything for agents
@@ -2804,26 +2822,32 @@ database is open, PasswordPie turns its switch on if agent access is on or the d
 permissions gets its switch written off, so its old ticks do not come back later. A Mac where agent access was never
 used turns nothing on. This happens once per Mac.
 
-While the agents database is not open, a request waits, as it does while PasswordPie is locked. If PasswordPie is
-locked, its lock screen says who is waiting; if it is unlocked but the agents database is not open, Preferences >
-Agents opens with the same line and a field for that database's master password.
+**When a request waits.** PasswordPie notes on this Mac whether each database's switch was on when it was last open.
+A request whose items are all found in what is open now never waits, whatever else is locked. One that names
+something not found waits (`--wait`) while a database whose switch was on is closed, and goes on as soon as it opens
+and holds the item; if the wait ends with it still closed the agent hears `locked`, else that nothing shared matches.
+`list`, `check-import` and `status` wait only when no database is open to agents. A save of a new item waits the same
+way, so a second item is not made beside one in the closed database. If PasswordPie is locked, its lock screen says
+who is waiting; if it is unlocked, Preferences > Agents opens with the same line and a field for the master password
+of each such database that did not open. A Mac where no database was ever open with its switch on raises nothing: a
+request while locked hears `locked` at once.
 
-**A Mac where agents work alone.** Keep only the agents database in its list: then it is both the current database and
-the agents database, and nothing personal is on that Mac. Sharing and standing permissions are in the database file, so
+**A Mac where agents work alone.** Keep only the agents database in its list, with its switch on: then it is both the
+current database and the one agents save to, and nothing personal is on that Mac. Sharing and standing permissions are in the database file, so
 they come with it ("The same database on two Macs"); a standing permission still counts only on the Mac it was given on.
 
-**Keep unlocked while this Mac is awake.** Under Agents database, off by default, a setting of this Mac (not of the
-file): **Keep “Agents.kdbx” unlocked while this Mac is awake**. Two notes under the switch, there before it is turned on
-and after, say what it costs. The first: "On this Mac the lock no longer protects this database: what you share and the
+**Keep unlocked while this Mac is awake.** Under Databases, off by default, a setting of this Mac (not of the
+file): **Keep unlocked while this Mac is awake**. Two notes under the switch, there before it is turned on
+and after, say what it costs. The first: "On this Mac the lock no longer protects the open database: what you share and the
 standing permissions you give are the whole protection." The second is about the Mac, not the database:
 
 > For agents to work with nobody there, this Mac has to stay logged in, with no screen lock. Anyone who reaches this
-> Mac then reaches everything on it, not only this database: its files, its keychain, its browsers and its keys. Turn
+> Mac then reaches everything on it, not only the open database: its files, its keychain, its browsers and its keys. Turn
 > it on only on a Mac that holds nothing but what agents need.
 
 With it on:
 
-| | Locks the agents database |
+| | Locks the database |
 |---|---|
 | The Mac sleeps, logs out, restarts or shuts down | Yes |
 | The screen locks (the power button, ⌃⌘Q, Lock Screen, or the screen saver or display asking for a password) | Yes |
@@ -2832,8 +2856,8 @@ With it on:
 | No activity for the time in Preferences > Security | No |
 | The display sleeping or the screen saver starting, without a password | No |
 
-It applies only while the agents database is the only thing open: agent access is on, no other database is open, and
-no Chrome passwords are shown. With your personal database open too, the usual locking applies to both, so it never
+It applies only while one database is the only thing open and agents may use it: agent access is on, its switch is
+on, no other database is open, and no Chrome passwords are shown. With your personal database open too, the usual locking applies to both, so it never
 keeps anything personal unlocked. The switches in Preferences > Security do not change the table above. Could
 auto-lock simply be turned off? Lock after inactivity: Never, and the switches below it off, does stop it, but for every
 database and also on sleep and screen lock: this setting stops only the idle lock, for one database.
@@ -2860,11 +2884,12 @@ lid, no sensor, a remote screen) asks for the password. If that Mac is locked, u
 
 - **A database that needs a key file this Mac does not remember.** Unlock… says so: switch to it once, choose its key
   file on the lock screen, and this Mac remembers it.
-- **The App Store app** has no agent access, so no agents database and no keep-unlocked setting. Two databases unlocked
-  at once work in both apps.
-- **A database removed from the list** closes, and if it was the agents database, agents go back to the current one.
-- **An agents database whose switch is off** is open, not locked: a request does not wait for it, and gets nothing
-  from it. Turn the switch on in Preferences > Agents.
+- **The App Store app** has no agent access, so no switches and no keep-unlocked setting. Two databases unlocked at
+  once work in both apps.
+- **A database removed from the list** closes, and its approval windows close with it; if new items agents save went
+  to it, they go to the current database.
+- **A database whose switch is off** is open, not locked: a request does not wait for it, and gets nothing from it.
+  Turn the switch on in Preferences > Agents.
 - **A switch set by a newer version of PasswordPie** that this version cannot read counts as off, and is left as it
   is. The pane says so and does not turn it.
 - **Approving from your own Mac** without going to the other one's screen is not built: approve there over Screen
@@ -2877,13 +2902,16 @@ lid, no sensor, a remote screen) asks for the password. If that Mac is locked, u
 
 - Each database is decrypted with its own master password and stays encrypted on disk. Unlocking a second one keeps
   its password in memory only while it is open, like the first.
-- Which database serves agents and the keep-unlocked setting are this Mac's preferences, not in the file: another Mac
-  opening the same file keeps its own choice. Anything that can write this Mac's preferences can turn the setting on;
-  it still cannot share anything or give a standing permission, which are in the database.
+- Where new items agents save go and the keep-unlocked setting are this Mac's preferences, not in the file: another
+  Mac opening the same file keeps its own choice. Anything that can write this Mac's preferences can turn the setting
+  on; it still cannot share anything, turn a switch on or give a standing permission, which are in the database.
 - Whether agents may use a database is in the database, under its master key, not in the preferences. PasswordPie also
-  notes in this Mac's preferences whether each database's switch was on when it was last open; that note never makes a
-  database serve agents. Before the one-time update above has run on a Mac, the preference that names the agents
-  database decides which database gets its switch turned on, as it decided before which one served agents.
+  notes in this Mac's preferences whether each database's switch was on when it was last open, to know which closed
+  database is worth waiting for; that note never makes a database serve agents. Before the one-time update above has
+  run on a Mac, the preference that names the agents database decides which database gets its switch turned on, as it
+  decided before which one served agents.
+- A reference reaches what is shared in every database whose switch is on. To keep your personal database out of
+  agents' reach entirely, leave its switch off, which is how every database starts.
 
 ### Demo script
 
@@ -2894,12 +2922,15 @@ Two databases, `Personal.kdbx` and `Agents.kdbx`, each with its own master passw
    both, `Agents.kdbx` **Open** (its Touch ID unlock was saved), or **Locked** with **Unlock…** on a Mac without Touch
    ID: type its password there.
 2. Search "token": the Token row is there beside your own items, and its details say **database** Agents.kdbx.
-3. Preferences > Agents > Agents database: choose `Agents.kdbx`, turn agent access on, turn on **Agents may use
-   “Agents.kdbx”**, tick **Agents**.
+3. Preferences > Agents: turn agent access on, and under Databases turn on **Agents may use “Agents.kdbx”** (leave
+   `Personal.kdbx` off); under Shared with agents tick **Agents**.
    `passwordpie run --env T=pp://Agents/Token -- sh -c 'echo "$T"'` asks, then prints `[concealed by PasswordPie]`.
-   Turn **Agents may use “Agents.kdbx”** off: the same command answers that nothing shared matches, and the Shared with
-   agents section says agents cannot use this database. Turn it on again for the next steps.
-4. Make an item **Token** in a folder **Agents** of `Personal.kdbx` too: the same command still uses `Agents.kdbx`'s.
+   Turn **Agents may use “Agents.kdbx”** off: the same command answers that nothing shared matches, and `Agents.kdbx`
+   leaves Shared with agents. Turn it on again for the next steps.
+4. Make an item **Token** in a folder **Agents** of `Personal.kdbx` too: the same command still uses `Agents.kdbx`'s,
+   and the details of the personal Token have no Share with Agents. Turn on **Agents may use “Personal.kdbx”** and tick
+   **Share with Agents** in the personal Token's details: the command now answers `ambiguous` with two `pp://id/`
+   references, and each of them works. Untick it and turn `Personal.kdbx` off again.
 5. ⌘L: both are locked. Run step 3's command: the lock screen says "A command in Terminal is waiting for 1 secret".
 6. On a second Mac with only `Agents.kdbx`: turn on **Keep “Agents.kdbx” unlocked while this Mac is awake**, set Lock
    after inactivity to 1 minute, and wait two minutes: still unlocked. Lock the screen (⌃⌘Q) and log back in: locked.
@@ -2925,7 +2956,8 @@ some folder. On a Mac nobody sits at, the file is the only choice.
    `passwordpie save pp://Agents/Stripe/API key --reason "Webhook key for the shop"`, or calls the
    `passwordpie_save` MCP tool with that command, which you approve before it runs (below). The value goes from the
    command into PasswordPie; it is never an argument, never printed, and never in the agent's conversation.
-2. **PasswordPie shows a window**, and keeps nothing yet:
+2. **PasswordPie shows a window**, and keeps nothing yet. What is kept goes into the database of the item it
+   changes, or for a new item into the database chosen under **New items agents save go to** in Preferences > Agents:
 
         Claude Code wants to save a secret
 
@@ -2948,12 +2980,13 @@ some folder. On a Mac nobody sits at, the file is the only choice.
    window closes and nothing is kept; locking PasswordPie with the window open keeps nothing either, and the agent hears
    `locked`.
 
-On a Mac where **Keep “Agents.kdbx” unlocked while this Mac is awake** is on, nobody is there to answer: a save opens
+On a Mac where **Keep unlocked while this Mac is awake** is in force, nobody is there to answer: a save opens
 no window, waits in the list at once, and the agent hears `pending`.
 
 **Saves waiting.** Preferences > Agents > **Saves waiting for you** lists the saves you chose Decide Later on, those
-whose window nobody answered, and those made while a Mac kept the agents database unlocked: the agent, where it would
-go (folder, title, field, new item or a change), when, the agent's reason, and on which Mac it was made. **Save**
+whose window nobody answered, and those made while a Mac kept its database unlocked, from every open database whose switch is on: the
+agent, where it would go (folder, title, field, new item or a change, and its database when more than one is open to
+agents), when, the agent's reason, and on which Mac it was made. **Save**
 (Touch ID) and **Reject** answer one. With two or more, **Reject All** rejects every save in the list, those made on
 your other Mac too, after one question and no Touch ID, like Reject:
 
@@ -2972,7 +3005,7 @@ any window opens, nothing is kept, and the agent hears `too-many-requests` with 
 |---|---|
 | 5 saves from this agent waiting | "5 saves from this agent already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
 | 5 saves from this agent kept waiting in the last hour (one you saved in its window does not count) | "5 saves from this agent were kept waiting in the last hour and this one was not kept. Try again later." |
-| 20 saves waiting, from every agent and every Mac | "20 saves already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
+| 20 saves waiting, from every agent and every Mac, in every database open to agents | "20 saves already wait for the owner and this one was not kept. Tell the owner to save or reject them in PasswordPie > Preferences > Agents, then save again." |
 
 `passwordpie status` shows the agent its own proposals made on this Mac, waiting, saved or rejected, by id.
 
@@ -3012,14 +3045,14 @@ approve the command before it runs:
   exists to keep until the command has run.
 - The command runs as you, outside whatever limits the agent's app puts on the agent: read it before you approve. What
   it writes to its error output goes back to the agent, with the value concealed.
-- If PasswordPie locks between your approval and the command's end (or you turn off "Agents may use this database", or
-  choose another agents database), the key is not written into the item: it waits in
+- If PasswordPie locks between your approval and the command's end (or a database closes, you turn off "Agents may use this
+  database", or you choose another database under New items agents save go to), the key is not written into the item: it waits in
   the list for you. So it does when, by the time the command ends, the place is no longer what you approved: a shared
   item now at the place of a new one, or a value now in what was a new field. The list then shows the place as it is.
   Since you approved the command, its key waits even when the limits on waiting saves are reached.
   If PasswordPie is still locked a minute after the command ended, the key is dropped and the agent is told so: unlock
   when the lock screen says an agent is waiting, or have the agent make the key again.
-- No standing permission covers it, and on a Mac that keeps the agents database unlocked the window still asks you. An
+- No standing permission covers it, and on a Mac that keeps its database unlocked the window still asks you. An
   agent working there alone pipes its command into `passwordpie save` instead.
 
 ### Which item a reference names

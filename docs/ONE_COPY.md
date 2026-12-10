@@ -1,6 +1,7 @@
 # One copy of each secret: technical design
 
-Status: design, 2026-12-11. Stage 1 (section 1, the switch) is built; the rest is not yet. It is built in four
+Status: design, 2026-12-11. Stages 1 (section 1, the switch) and 2 (every database with its switch on: sections 2, 3,
+4, 6 and 9) are built; stages 3 and 4 are not yet. It is built in four
 stages, each a pull request of its own ("Stages"). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) stay the as-built references and change with each stage; when
 the last stage has merged, this file is kept as the record of why the pieces are the way they are.
 
@@ -118,6 +119,11 @@ whose second write failed): nothing is handed out while it is unclear which copy
 
 `list` shows the shared items of every database open to agents. `check` and `login` look among the same items.
 
+As built, `duplicate` is answered for every match whose item UUID is shared in another database open to agents,
+whichever field or reading matched, so a copy that lacks the field asked for does not make the other copy look like
+the only one. `login --url` answers it when a candidate is such an item, and `check` counts such a name as `ambiguous`
+(its own status for a name with more than one holder) rather than comparing one copy.
+
 ## 4. Waiting for an unlock
 
 The session tells the broker two things: which databases are open to agents now (`agentOpenDatabases`), and whether a
@@ -143,7 +149,8 @@ same line and the password field of each hinted database that did not open (Pass
 
 A database open to agents that closes (PasswordPie locks, the database leaves the list, its switch is turned off)
 withdraws every approval window: what was asked may have been in it. A request whose window was withdrawn answers
-`locked` when an item it named is in a database that is no longer open.
+`locked` when an item it named is in a database that is no longer open, and `not-available` when that database is
+open but its switch was turned off.
 
 ## 5. Standing permissions
 
@@ -172,7 +179,10 @@ reaches.
   `agentDatabasePath`, narrowed to this meaning (the one chosen, else the current database). That database's switch
   must be on and it must be open; otherwise the save is refused (`not-available`) or waits as above. The new item is
   shared on its own unless its folder is shared, as today.
-- The pane lists the waiting saves of every open database whose switch is on, and names the database of each.
+- The pane lists the waiting saves of every open database whose switch is on, and names the database of each when
+  more than one is open to agents. The limit of 20 waiting saves is per file.
+- As built: a proposal whose id is pending in two files (two copies of one file, both open to agents) is not saved
+  from the list, since it is unclear which copy is meant; Reject rejects it in each.
 
 ## 7. Move to Another Database…
 
