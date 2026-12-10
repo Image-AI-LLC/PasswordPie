@@ -61,7 +61,7 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: VaultSession.agentDatabaseKey)
         UserDefaults.standard.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
         UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
-        for url in [macbookFile, m2File] { UserDefaults.standard.removeObject(forKey: VaultSession.agentHintKey(url.path)) }
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintsKey)
         if ProcessInfo.processInfo.environment["PASSWORDPIE_ACCEPTANCE_KEEP"] == nil {
             try? FileManager.default.removeItem(at: directory)
         }

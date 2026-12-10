@@ -804,8 +804,10 @@ turned on again; what is shared stays as it is. Off counts at once, before the w
 it, and `AgentAccess.agentStateChanged()` treats it as a lock to agents, withdrawing open approval windows. Two copies
 are merged by `AgentAccessRecord.merged` in every build: the later `at`, and at the same second, off.
 
-Each time a database is open (`publishCatalog`) and each time its switch turns, the preference
-`agentEnabledHint.<path>` notes whether it was on; it is removed when the database leaves the list. Nothing reads it
+Each time a database is open (`publishCatalog`) and each time its switch turns, its entry in the one preference
+`agentEnabledHints` (path to whether it was on, written only when it changes) notes the state. The entry is removed
+when the database leaves the list (`forgetDatabase`), and every entry whose path is not in `databasePaths` is dropped at
+each publish; a listed database that is not open keeps its own. `agentHint(_:)` is the one reader, and nothing reads it
 to serve agents.
 
 Migration, once per Mac (preference `agentSwitchMigrated`), the first time the database that is `agentDatabasePath` is
@@ -1067,8 +1069,8 @@ migration flag and the agents database preference written by hand turning nothin
 today's agents database for agent access, sharing, a standing permission or a waiting save, not on a fresh install,
 once, and writing off into another database with old sharing, which then stays off, also when that database opens
 only after the migration, while one with nothing of agents in it is not written; turning off removing every Mac's
-grants (read back from the file) and withdrawing an open window; the hint written on open and on a turn and removed
-with the database; keep-unlocked not in force; and a save refused with nothing written. `KDBXMergeTests` covers the
+grants (read back from the file) and withdrawing an open window; the hint written on open and on a turn, removed
+with the database and dropped for a path not in the list; keep-unlocked not in force; and a save refused with nothing written. `KDBXMergeTests` covers the
 record's merge, also through `VaultMerge.merge` in both orders, and `AgentDatabaseAccessTests` the record itself.
 `KeepUnlockedTests` in PasswordPieCoreTests covers the policy (idle, the switches not weakening it, off
 unchanged); `ApprovalWithoutTouchIDTests` that the window's confirmation falls back to the login password.

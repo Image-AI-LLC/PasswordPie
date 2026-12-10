@@ -1022,7 +1022,7 @@ final class VaultSession: ObservableObject {
             return
         }
         #if PP_DIRECT
-        UserDefaults.standard.removeObject(forKey: Self.agentHintKey(resolved))
+        forgetAgentHint(resolved)
         #endif
         guard next.current != databaseURL.path else {
             adopt(next)

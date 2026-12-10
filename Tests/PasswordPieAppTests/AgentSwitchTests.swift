@@ -53,7 +53,14 @@ final class AgentSwitchTests: XCTestCase {
         defaults.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
         defaults.removeObject(forKey: VaultSession.agentDatabaseKey)
         defaults.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
-        for url in [personal!, agents!] { defaults.removeObject(forKey: VaultSession.agentHintKey(url.path)) }
+        defaults.removeObject(forKey: VaultSession.agentHintsKey)
+    }
+
+    /// Writes the hint preference by hand, as any program of the user could.
+    private func setHint(_ path: String, _ on: Bool) {
+        var hints = VaultSession.storedAgentHints
+        hints[path] = on
+        defaults.set(hints, forKey: VaultSession.agentHintsKey)
     }
 
     // MARK: Databases
@@ -283,7 +290,7 @@ final class AgentSwitchTests: XCTestCase {
         }
         XCTAssertFalse(session.agentsMayUse(path))
         XCTAssertEqual(session.agentSharedItems(), [])
-        XCTAssertFalse(defaults.bool(forKey: VaultSession.agentHintKey(path)))
+        XCTAssertEqual(session.agentHint(path), false)
         let turned = await turn(session, path, true)
         XCTAssertFalse(turned, "not turned over a record this version cannot read")
         let turnedOff = await turn(session, path, false)
@@ -302,15 +309,14 @@ final class AgentSwitchTests: XCTestCase {
     func testWritingThePreferencesTurnsNothingOn() async throws {
         let path = agents.path
         // A hint that says on, for a database whose file has no record.
-        defaults.set(true, forKey: VaultSession.agentHintKey(path))
+        setHint(path, true)
         let session = oneDatabase()
         await plant(session, path, shareFolder(["Agents"]))
         XCTAssertFalse(session.agentsMayUse(path), "a hint is never authority")
         XCTAssertEqual(session.agentSharedItems(), [])
-        XCTAssertFalse(defaults.bool(forKey: VaultSession.agentHintKey(path)), "rewritten from the file")
-        XCTAssertNotNil(defaults.object(forKey: VaultSession.agentHintKey(path)))
+        XCTAssertEqual(session.agentHint(path), false, "rewritten from the file")
         // Rewritten again while the database is open: still off.
-        defaults.set(true, forKey: VaultSession.agentHintKey(path))
+        setHint(path, true)
         XCTAssertFalse(session.agentsMayUse(path), "a hint is never authority")
         XCTAssertEqual(session.agentSharedItems(), [])
 
@@ -328,7 +334,7 @@ final class AgentSwitchTests: XCTestCase {
         defaults.set(path, forKey: VaultSession.agentDatabaseKey)
         session.agentDatabaseChoice = path
         session.agentAccessOn = true
-        defaults.set(true, forKey: VaultSession.agentHintKey(path))
+        setHint(path, true)
         defaults.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
         await plant(session, path) { $0["Nudge"] = "1" }
         try await until({ self.defaults.bool(forKey: VaultSession.agentSwitchMigratedKey) }, "the migration decided")
@@ -399,9 +405,10 @@ final class AgentSwitchTests: XCTestCase {
             try await until({ self.defaults.bool(forKey: VaultSession.agentSwitchMigratedKey) }, "the migration decided: \(what)")
             XCTAssertTrue(session.agentsMayUse(url.path), what)
             XCTAssertTrue(AgentDatabaseAccess(customData: try onDisk(url, "pw").customData).enabled, "written into the file: \(what)")
-            XCTAssertTrue(defaults.bool(forKey: VaultSession.agentHintKey(url.path)), what)
+            XCTAssertEqual(session.agentHint(url.path), true, what)
             session.lock()
-            for key in ["touchIDDeclined", "agentEnabledHint"] { defaults.removeObject(forKey: "\(key).\(url.path)") }
+            defaults.removeObject(forKey: "touchIDDeclined.\(url.path)")
+            defaults.removeObject(forKey: VaultSession.agentHintsKey)
         }
     }
 
@@ -543,21 +550,31 @@ final class AgentSwitchTests: XCTestCase {
 
     // MARK: The hint
 
-    /// Written each time a database opens and each time its switch turns, removed when it leaves the list.
+    /// One preference: an entry written each time a database opens and each time its switch turns, dropped when the
+    /// database leaves the list; an entry of a path not in the list is dropped at the next publish, so it never grows
+    /// past the list.
     func testTheHintFollowsTheFileAndLeavesWithTheDatabase() async throws {
         let session = twoDatabases()
-        let (agentsHint, personalHint) = (VaultSession.agentHintKey(agents.path), VaultSession.agentHintKey(personal.path))
-        XCTAssertEqual(defaults.object(forKey: personalHint) as? Bool, false, "written on open")
-        defaults.removeObject(forKey: agentsHint)
+        XCTAssertEqual(session.agentHint(personal.path), false, "written on open")
+        XCTAssertEqual(session.agentHint(agents.path), false, "a listed database that is not open keeps its entry")
+        var hints = VaultSession.storedAgentHints
+        hints.removeValue(forKey: agents.path)
+        hints["/nowhere/unlisted.kdbx"] = true
+        defaults.set(hints, forKey: VaultSession.agentHintsKey)
         _ = await unlockAlongside(session, agents.path, "agents-pw")
-        XCTAssertEqual(defaults.object(forKey: agentsHint) as? Bool, false)
+        XCTAssertEqual(session.agentHint(agents.path), false)
+        XCTAssertNil(session.agentHint("/nowhere/unlisted.kdbx"), "a path not in the list is dropped")
         await turn(session, agents.path, true)
-        XCTAssertEqual(defaults.object(forKey: agentsHint) as? Bool, true, "written on a change")
+        XCTAssertEqual(session.agentHint(agents.path), true, "written on a change")
         await turn(session, agents.path, false)
-        XCTAssertEqual(defaults.object(forKey: agentsHint) as? Bool, false)
+        XCTAssertEqual(session.agentHint(agents.path), false)
+        session.lock()
+        XCTAssertEqual(session.agentHint(agents.path), false, "kept while locked: it is still in the list")
+        // Forgotten while not open: nothing is published, the entry goes with the database at once.
         session.forgetDatabase(agents.path)
-        XCTAssertNil(defaults.object(forKey: agentsHint), "removed with the database")
-        XCTAssertNotNil(defaults.object(forKey: personalHint))
+        XCTAssertNil(session.agentHint(agents.path), "removed with the database")
+        XCTAssertEqual(session.agentHint(personal.path), false)
+        XCTAssertEqual(Set(VaultSession.storedAgentHints.keys), [personal.path], "one entry per listed database, no more")
     }
 
     // MARK: Keep unlocked

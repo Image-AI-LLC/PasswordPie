@@ -38,7 +38,7 @@ final class AgentSavesTests: XCTestCase {
             UserDefaults.standard.removeObject(forKey: "\(key).\(database.path)")
         }
         UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintKey(database.path))
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintsKey)
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: socketFolder)
     }

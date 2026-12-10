@@ -17,7 +17,30 @@ extension VaultSession: AgentVault {
 
     /// Whether the switch of the database at `path` was on when this Mac last had it open. Written on every open and
     /// every turn, removed with the database; never read to serve anything.
-    static func agentHintKey(_ path: String) -> String { "agentEnabledHint.\(path)" }
+    /// One preference, path to whether its switch was on when last open; only paths in the database list are kept.
+    static let agentHintsKey = "agentEnabledHints"
+
+    /// What the hint preference holds for `path`. Never read to serve agents.
+    func agentHint(_ path: String) -> Bool? { Self.storedAgentHints[path] }
+
+    static var storedAgentHints: [String: Bool] {
+        (UserDefaults.standard.dictionary(forKey: agentHintsKey) ?? [:]).compactMapValues { $0 as? Bool }
+    }
+
+    /// Drops the hint of a database that leaves the list.
+    func forgetAgentHint(_ path: String) {
+        var hints = Self.storedAgentHints
+        guard hints.removeValue(forKey: path) != nil else { return }
+        Self.storeAgentHints(hints)
+    }
+
+    private static func storeAgentHints(_ hints: [String: Bool]) {
+        if hints.isEmpty {
+            UserDefaults.standard.removeObject(forKey: agentHintsKey)
+        } else {
+            UserDefaults.standard.set(hints, forKey: agentHintsKey)
+        }
+    }
 
     // MARK: The agents database
 
@@ -136,16 +159,22 @@ extension VaultSession: AgentVault {
         })
     }
 
-    /// Publishes each open database's switch and writes its hint. Called wherever the open set is published.
+    /// Publishes each open database's switch and writes the hints: each open database's entry set, the entry of every
+    /// path that is no longer in the list dropped, a listed database that is not open keeping its own. Written only when
+    /// it changes. Called wherever the open set is published.
     func publishAgentSwitches() {
         var switches: [String: Bool] = [:]
+        let listed = Set(databasePaths)
+        let stored = UserDefaults.standard.dictionary(forKey: Self.agentHintsKey)
+        var hints = Self.storedAgentHints.filter { listed.contains($0.key) }
         for file in openedFiles {
             let path = file.url.path
             let on = AgentDatabaseAccess(customData: file.vault.customData).enabled
-            if UserDefaults.standard.object(forKey: Self.agentHintKey(path)) as? Bool != on {
-                UserDefaults.standard.set(on, forKey: Self.agentHintKey(path))
-            }
+            if listed.contains(path) { hints[path] = on }
             switches[path] = on && !agentSwitchesTurningOff.contains(path)
+        }
+        if stored.map({ NSDictionary(dictionary: $0) != NSDictionary(dictionary: hints) }) ?? !hints.isEmpty {
+            Self.storeAgentHints(hints)
         }
         if switches != agentSwitches { agentSwitches = switches }
         scheduleAgentSwitchWork()

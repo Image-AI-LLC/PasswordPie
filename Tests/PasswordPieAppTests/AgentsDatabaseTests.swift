@@ -50,7 +50,7 @@ final class AgentsDatabaseTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: VaultSession.agentDatabaseKey)
         UserDefaults.standard.removeObject(forKey: VaultSession.agentKeepUnlockedKey)
         UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
-        for url in [personal!, agents!] { UserDefaults.standard.removeObject(forKey: VaultSession.agentHintKey(url.path)) }
+        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintsKey)
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: socketFolder)
     }

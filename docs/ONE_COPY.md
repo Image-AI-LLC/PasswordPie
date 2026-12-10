@@ -56,9 +56,10 @@ is turned on again without the owner being asked. What is shared stays ticked an
 **On two Macs.** The switch travels with the file. Two copies are merged like a sharing record: the later `at` counts,
 and at the same second, off (`AgentAccessRecord.merged`, in every build).
 
-**The hint.** Preferences keep, per database path, `agentEnabledHint.<path>`: whether the switch was on when this Mac
-last had the database open. It is written each time a database opens, each time the switch is turned, and removed when
-the database leaves the list. It is read for one thing: whether a database that is not open is worth waiting for
+**The hint.** One preference, `agentEnabledHints`, maps each database path to whether the switch was on when this Mac
+last had the database open. An entry is written each time a database opens and each time the switch is turned, and
+removed when the database leaves the list; an entry for a path not in the list is dropped the next time the open
+databases are published, so it never holds more than the list. It is read for one thing: whether a database that is not open is worth waiting for
 ("Waiting for an unlock"). It never makes a database serve agents: a hint that says on for a database whose switch is
 off costs one request for an unlock and gives nothing.
 
