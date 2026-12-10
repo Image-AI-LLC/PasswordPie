@@ -496,7 +496,7 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertEqual(model.denyTitle, "Reject")
         XCTAssertFalse(model.offersLater, "no Decide Later: there is no value yet")
         XCTAssertFalse(model.offersLasting)
-        XCTAssertEqual(model.note, "PasswordPie runs this command as you, in the project folder, and saves what it prints. The command is not held to the limits your agent runs under. The value is not shown.")
+        XCTAssertEqual(model.note, "PasswordPie runs this command as you, in the folder named below, and saves what it prints. The command is not held to the limits your agent runs under. The value is not shown.")
         model.later()
         XCTAssertTrue(decided.isEmpty, "Decide Later does nothing here")
         model.allow()

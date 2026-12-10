@@ -485,6 +485,7 @@ final class SaveTests: XCTestCase {
         XCTAssertEqual(prompt.kind, .save)
         XCTAssertEqual(prompt.command, "sh -c 'openssl rand -hex 32'")
         XCTAssertEqual(prompt.program, "/bin/sh")
+        XCTAssertEqual(prompt.folder, "/tmp/project", "the folder the command runs in, as the app read it from the tool")
         XCTAssertEqual(prompt.rows.map(\.title), ["Stripe"])
         XCTAssertEqual(prompt.rows.map(\.folder), ["Agents"])
         XCTAssertEqual(prompt.rows.map(\.field), ["field API key"])

@@ -259,7 +259,7 @@ final class AgentApprovalModel: ObservableObject {
     /// What a check tells the agent, said in the window: an answer about each value, never the value.
     static let saveNote = "The value is not shown. It came from the agent: save it only if you expect this secret."
 
-    static let commandSaveNote = "PasswordPie runs this command as you, in the project folder, and saves what it prints. The command is not held to the limits your agent runs under. The value is not shown."
+    static let commandSaveNote = "PasswordPie runs this command as you, in the folder named below, and saves what it prints. The command is not held to the limits your agent runs under. The value is not shown."
 
     /// The line under a save's rows.
     var note: String? {

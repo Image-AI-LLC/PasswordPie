@@ -569,7 +569,8 @@ neither carries anything about who is asking, which the app works out from the s
    (`program`), the reason and the command's time limit (`commandSeconds`), and no value. It waits for an unlock like
    any request. The broker checks it as a save (the reference, the field, the names, the denial block, the limits),
    takes the session's turn and shows the window for a command save: "Claude Code wants to run a command and save what
-   it prints", the command (hovering shows it in full and the program's path), where the output will be saved (folder,
+   it prints", the command (hovering shows it in full and the program's path), the folder it runs in (the tool's
+   working folder, which the app reads from the kernel, not from the request), where the output will be saved (folder,
    title, field, new item or a change), **Reject** and **Run and Save**, and no Decide Later: there is no value yet.
    Control characters and bidirectional overrides in the command are shown escaped (`\u{…}`), so the owner reads the
    command that will run. **Run and Save** (Touch ID) answers with a `ticket`, and Activity says **command approved**,

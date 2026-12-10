@@ -2875,17 +2875,19 @@ approve the command before it runs:
 
         Demo  (Agents)
           field token · a new item
+        PasswordPie runs this command as you, in the folder named below, and saves what it prints. The command is not
+        held to the limits your agent runs under. The value is not shown.
         Command   openssl rand -hex 16
+        Folder    ~/projects/shop/api
         Project   ~/projects/shop
         Agent     Claude Code, signed by Anthropic PBC, started in Terminal   (pid 4182)
                   through MCP; the client says it is “claude-code 2.1”
         The agent says:
         “Token for the demo”
-        PasswordPie runs this command as you, in the project folder, and saves what it prints. The command is not held
-        to the limits your agent runs under. The value is not shown.
 
         [ Reject ]                              [ Run and Save ]
 
+- **Folder** is where the command runs: the folder the agent named, which may be one inside the project.
 - Hovering the command shows it in full and the program it runs (`/usr/bin/openssl`). A character that does not print,
   or one that turns text around, is shown as `\u{…}`, so you read the command that will run.
 - **Run and Save** asks for Touch ID. The command runs, and what it prints is saved where the window says, with no

@@ -116,7 +116,7 @@ extension VaultBroker {
         if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests, items: labels) }
         if vault.agentVaultLocked { return refuse(.locked, .locked, items: labels) }
         if let over = overLimit() { return over }
-        let prompt = AgentApprovalPrompt(
+        var prompt = AgentApprovalPrompt(
             id: UUID(), kind: .save, raw: false, agent: caller.agentName, signature: caller.signatureText, agentPID: caller.agent?.pid,
             startedIn: Self.startedIn(caller), command: shownCommand, program: command ? request.program.map(Self.spelledOut) : nil,
             project: caller.project, reason: request.reason.flatMap { $0.isEmpty ? nil : $0 },
@@ -127,6 +127,8 @@ extension VaultBroker {
             // A save is never a standing permission's start, and none covers one.
             lasting: .notOffered, via: Self.viaText(request)
         )
+        // The folder the command runs in, as the kernel gives the tool's: it may be a folder inside the project.
+        if command { prompt.folder = Self.spelledOut(caller.cwd) }
         let decision = await ask(prompt)
         switch decision {
         case .allow, .allowLasting:
