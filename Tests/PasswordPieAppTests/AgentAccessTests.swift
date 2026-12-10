@@ -452,26 +452,69 @@ final class AgentAccessTests: XCTestCase {
         return prompt
     }
 
-    /// Without Premium the lasting choices say Premium; choosing one opens the Premium window, asks for no Touch ID and
-    /// approves nothing. Allow Once still works from the same window.
-    func testWithoutPremiumALastingChoiceOpensThePremiumWindowAndApprovesNothing() async {
+    /// Without Premium the lengths that outlive the session say Premium; choosing one opens the Premium window, asks
+    /// for no Touch ID and approves nothing. Allow Once still works from the same window.
+    func testWithoutPremiumALongerChoiceOpensThePremiumWindowAndApprovesNothing() async {
         let probe = LastingProbe(premium: false)
         let touch = CountingConfirmation()
         var decisions: [AgentApprovalDecision] = []
         let model = AgentApprovalModel(prompt: Self.lastingPrompt(), confirmation: touch, lasting: probe.options) { decisions.append($0) }
         XCTAssertTrue(model.offersLasting)
-        XCTAssertEqual(model.lastingTitle, "Allow for 7 days · Premium")
+        XCTAssertEqual(model.lengths, AgentGrantLength.allCases)
         XCTAssertEqual(AgentGrantLength.allCases.map(model.lengthTitle), [
-            "This agent session — Premium", "8 hours — Premium", "7 days — Premium", "30 days — Premium",
+            "This agent session", "8 hours — Premium", "7 days — Premium", "30 days — Premium",
         ])
-        for length in AgentGrantLength.allCases { model.allow(for: length) }
+        for length in [AgentGrantLength.hours8, .days7, .days30] { model.allow(for: length) }
         for _ in 0..<20 { await Task.yield() }
-        XCTAssertEqual(probe.premiumShown, 4)
+        XCTAssertEqual(probe.premiumShown, 3)
         XCTAssertEqual(touch.asked, 0)
         XCTAssertTrue(decisions.isEmpty, "nothing approved; the window stays")
         model.allow()
         for _ in 0..<20 { await Task.yield() }
         XCTAssertEqual(decisions, [.allow([0])])
+    }
+
+    /// "This agent session" is free: without Premium the button names it, whatever was chosen last, and it asks for
+    /// Touch ID like Allow Once. The Premium window is not shown, and the length chosen with Premium is left as it was.
+    func testWithoutPremiumTheButtonIsThisAgentSessionAndItIsFree() async {
+        let probe = LastingProbe(premium: false)
+        probe.last = .days30
+        let touch = CountingConfirmation()
+        var decisions: [AgentApprovalDecision] = []
+        let model = AgentApprovalModel(prompt: Self.lastingPrompt(), confirmation: touch, lasting: probe.options) { decisions.append($0) }
+        XCTAssertEqual(model.length, .session)
+        XCTAssertEqual(model.lastingTitle, "Allow for This Agent Session")
+        XCTAssertEqual(model.lastingHelp, "Allow, and do not ask again for the same request until this agent quits. Confirm with Touch ID. Longer than the session needs Premium.")
+        XCTAssertEqual(model.debugSummary["lasting"] as? String, "Allow for This Agent Session")
+        model.allow(for: model.length)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(probe.premiumShown, 0)
+        XCTAssertEqual(touch.reasons, ["let Claude Code use 1 secret until it quits in this project"])
+        XCTAssertEqual(decisions, [.allowLasting([0], .session)])
+        XCTAssertEqual(probe.last, .days30)
+        // With Premium the button is back at the length chosen last, and its help says nothing of Premium.
+        probe.premium = true
+        let paid = AgentApprovalModel(prompt: Self.lastingPrompt(), confirmation: touch, lasting: probe.options) { _ in }
+        XCTAssertEqual(paid.lastingTitle, "Allow for 30 days")
+        XCTAssertEqual(paid.lastingHelp, "Allow, and do not ask again for the same request until the time is up. Confirm with Touch ID.")
+    }
+
+    /// A caller offered the session only gets it without Premium too: the one length, with no word about Premium.
+    func testWithoutPremiumACallerOfferedTheSessionOnlyGetsIt() async {
+        let probe = LastingProbe(premium: false)
+        var decisions: [AgentApprovalDecision] = []
+        let model = AgentApprovalModel(prompt: Self.lastingPrompt(.sessionOnly), confirmation: Confirms(true), lasting: probe.options) { decisions.append($0) }
+        XCTAssertEqual(model.lengths, [.session])
+        XCTAssertEqual(model.lengths.map(model.lengthTitle), ["This agent session"])
+        XCTAssertEqual(model.lastingTitle, "Allow for This Agent Session")
+        XCTAssertEqual(model.lastingHelp, model.sessionOnlyReason)
+        model.allow(for: .days7)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertTrue(decisions.isEmpty)
+        XCTAssertEqual(probe.premiumShown, 0, "a length that is not offered opens nothing")
+        model.allow(for: .session)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(decisions, [.allowLasting([0], .session)])
     }
 
     /// With Premium: Touch ID, then the lasting decision with the chosen length, which is preselected next time.
@@ -569,14 +612,19 @@ final class AgentAccessTests: XCTestCase {
         XCTAssertEqual(AgentApprovalScript.steps("@/tmp/missing") { _ in nil }, [.deny], "a file that cannot be read denies")
     }
 
-    /// `lasting,allow` without Premium: the Premium window opens, nothing is approved by it, then Allow Once answers.
+    /// `lasting:7d,allow` without Premium: the Premium window opens, nothing is approved by it, then Allow Once
+    /// answers. `lasting` alone is the button as it stands, which for a free user is the session.
     func testTheDebugScriptWalksAFreeUsersPath() async {
         let probe = LastingProbe(premium: false)
         var decisions: [AgentApprovalDecision] = []
         let model = AgentApprovalModel(prompt: Self.lastingPrompt(), confirmation: Confirms(true), lasting: probe.options) { decisions.append($0) }
-        await AgentApprovalScript.run([.lasting(nil), .allow, .deny], on: model, every: 0).value
+        await AgentApprovalScript.run([.lasting(.days7), .allow, .deny], on: model, every: 0).value
         XCTAssertEqual(probe.premiumShown, 1)
         XCTAssertEqual(decisions, [.allow([0])], "answered once; the steps after the answer do nothing")
+        let free = AgentApprovalModel(prompt: Self.lastingPrompt(), confirmation: Confirms(true), lasting: probe.options) { decisions.append($0) }
+        await AgentApprovalScript.run([.lasting(nil), .deny], on: free, every: 0).value
+        XCTAssertEqual(probe.premiumShown, 1)
+        XCTAssertEqual(decisions.last, .allowLasting([0], .session))
     }
 
     func testTheDebugScriptChoosesALength() async {
@@ -700,6 +748,57 @@ final class AgentAccessTests: XCTestCase {
         probe.premium = true
         XCTAssertEqual(access.grants.lastingChoice(for: query), .offered)
         XCTAssertNotNil(access.grants.approved(query, decision: .allowLasting([0], .days7)), "the same call with Premium does make one")
+    }
+
+    /// "This agent session" is free, in the app: a free user's choice of it is written into the database file and
+    /// lets the next identical request through. The pane's line about Premium is for the longer ones only.
+    func testAFreeUsersSessionChoiceThroughTheApp() async throws {
+        let session = populated()
+        session.setFolderSharedWithAgents(["Developer"], true)
+        let project = try project()
+        let (access, probe, shown) = try grantingAccess(session, premium: false) { $0.allow(for: $0.length) }
+        let first = await access.broker.handle(deploy(project), from: caller(in: project))
+        XCTAssertEqual(first.secrets?.first?.value, planted)
+        XCTAssertEqual(probe.premiumShown, 0)
+        let loaded = try KDBX.load(data: Data(contentsOf: session.databaseURL), password: "pw", keyFile: nil)
+        XCTAssertEqual(AgentGrants(customData: loaded.customData).all.map(\.length), [.session])
+        let second = await access.broker.handle(deploy(project), from: caller(in: project))
+        XCTAssertEqual(second.secrets?.first?.value, planted)
+        XCTAssertEqual(second.by, "this agent session, this project")
+        XCTAssertEqual(shown(), 1, "no window the second time")
+        XCTAssertEqual(access.standing.map(\.length), [.session])
+        XCTAssertFalse(access.standingWaitsForPremium, "nothing listed needs Premium")
+        // A longer one, made while Premium was here, is what waits for Premium.
+        probe.premium = true
+        let token = try XCTUnwrap(session.agentSharedItems().first)
+        let secret = AgentResolvedSecret(item: token, field: .password, delivery: .env, name: "T", ref: "pp://Developer/Token")
+        let query = AgentGrantQuery(caller: caller(in: project), kind: .use, raw: false, program: deploy(project).program, argv: ["Scripts/deploy.sh"], secrets: [secret])
+        XCTAssertEqual(access.grants.lastingChoice(for: query), .offered)
+        XCTAssertNotNil(access.grants.approved(query, decision: .allowLasting([0], .days7)))
+        XCTAssertEqual(access.standing.count, 2)
+        XCTAssertFalse(access.standingWaitsForPremium)
+        probe.premium = false
+        XCTAssertTrue(access.standingWaitsForPremium)
+    }
+
+    /// What the Agents pane says about Premium and standing permissions, and about a Mac left unlocked.
+    func testThePaneSaysWhatIsFreeAndWhatAnUnlockedMacCosts() throws {
+        XCTAssertTrue(AgentsPane.standingNote.contains("This agent session is free"))
+        XCTAssertTrue(AgentsPane.standingNote.contains("8 hours and longer need Premium"))
+        XCTAssertTrue(AgentsPane.premiumEndedNote.contains("8 hours or longer"))
+        let warning = AgentsPane.keepUnlockedWarning
+        XCTAssertTrue(warning.contains("has to stay logged in, with no screen lock"))
+        XCTAssertTrue(warning.contains("Anyone who reaches this Mac then reaches everything on it, not only this database"))
+        // The pane shows each of them: the warning under the switch whether it is on or off.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let pane = try String(contentsOf: root.appendingPathComponent("Sources/PasswordPieApp/AgentsPane.swift"), encoding: .utf8)
+        for name in ["standingNote", "premiumEndedNote", "keepUnlockedNote", "keepUnlockedWarning"] {
+            XCTAssertTrue(pane.contains("Text(Self.\(name))"), name)
+        }
+        XCTAssertTrue(DirectPremiumCopy.make(status: .none, lapse: nil, now: Date()).detail.contains("standing permissions that outlast the agent session"))
+        // docs/UX.md quotes the warning as the pane has it.
+        let ux = try String(contentsOf: root.appendingPathComponent("docs/UX.md"), encoding: .utf8)
+        XCTAssertTrue(ux.replacingOccurrences(of: "\n> ", with: " ").contains(warning))
     }
 
     /// PRD check 9: writing PasswordPie's preferences cannot add a standing permission, and one made on another Mac does

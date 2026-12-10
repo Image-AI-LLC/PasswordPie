@@ -10,14 +10,15 @@ Direct download only (`#if PP_DIRECT`, and the App Store app links none of it): 
 `notarytool`, `psql` or `npm` inside PasswordPie's sandbox, unable to read the project.
 
 **Status.** The app serves `agent.sock` while Preferences > Agents is on, bundles the tool in `Contents/Helpers`, and
-asks the owner for every use (Allow Once, Show to Agent) unless a standing permission covers it ("Allow for 7 days ▾",
-Premium). `passwordpie mcp` serves the same requests as MCP tools, and every run watches the command lines under it for
+asks the owner for every use (Allow Once, Show to Agent) unless a standing permission covers it ("Allow for 7 days ▾").
+`passwordpie mcp` serves the same requests as MCP tools, and every run watches the command lines under it for
 the values it handed out. An agent can also log in on a website in the owner's browser (`passwordpie login`, or the
 `passwordpie_login` MCP tool: "Website login" below), and hand PasswordPie a key it made (`passwordpie save`, or
 `passwordpie_save`: "Saving a secret" below), which the owner saves with Touch ID. What the owner sees is in "Agents use
 a secret without seeing it", "Agents log in on a website" and "Agents save a new secret" in [UX.md](UX.md).
 
-Free or Premium: using a secret with an approval each time is free, and so are a raw read and a save. Standing permissions are
+Free or Premium: using a secret with an approval each time is free, and so are a raw read, a save, and a standing
+permission for this agent session. A standing permission that outlives the session (8 hours, 7 days, 30 days) is
 Premium, checked by the app's own `appHasPremium()`; nothing in a request carries Premium state.
 
 ## Pieces
@@ -40,7 +41,7 @@ Premium, checked by the app's own `appHasPremium()`; nothing in a request carrie
 | The agents database | `VaultSession+Agents.swift` (`agentDatabasePath`, `keepsAgentDatabaseUnlocked`); `VaultSession.unlockAlongside` and `DatabaseAlongsideViews.swift` (a second database beside the first); `AutoLockPolicy.keepUnlocked` in `PasswordPieCore/AutoLock.swift` | Which database serves agents, and "Keep unlocked while this Mac is awake" ("The agents database and a Mac nobody sits at") |
 | Agents may use this database | `PasswordPieCore/AgentDatabaseAccess.swift` (direct download), in the database's custom data (key `PasswordPie.AgentAccess`); `AgentAccessRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); the session's `agentsMayUse`, `setAgentsMayUse` and the migration in `VaultSession+Agents.swift` | The database's own switch: the agents database serves agents only while it is on ("The switch") |
 | Sharing | `PasswordPieCore/AgentSharing.swift`, in the database's custom data (`Meta/CustomData`, key `PasswordPie.AgentSharing`) | Items by UUID, folders by path |
-| Standing permissions | `PasswordPieAgent/StandingPermissions.swift` (the store), `AgentGrants.swift` (what a grant is, matching), `AgentProgramRule.swift` (the program rule); in the database's custom data, key `PasswordPie.AgentGrants` | Grants made in the approval window with Premium, revoked in the Agents pane or the gear menu |
+| Standing permissions | `PasswordPieAgent/StandingPermissions.swift` (the store), `AgentGrants.swift` (what a grant is, matching), `AgentProgramRule.swift` (the program rule); in the database's custom data, key `PasswordPie.AgentGrants` | Grants made in the approval window (longer than the agent session: with Premium), revoked in the Agents pane or the gear menu |
 
 ## Sharing
 
@@ -215,9 +216,19 @@ and name each.
   choice makes a grant only if the files are still the same when the owner answers (the use itself goes ahead).
 - When the window cannot offer a grant, its button is grey and a line under it says why.
 
-**Premium.** The window shows the lasting choices to everyone. Without Premium (`appHasPremium()`) they say "Premium",
-and choosing one opens the Premium window over the approval window and approves nothing. The store checks again before
-it records a grant and before it uses one: without Premium no grant is made, and none counts (they stay listed).
+**Free or Premium.** "This agent session" is free; 8 hours, 7 days and 30 days are Premium
+(`AgentGrantLength.needsPremium`). The window shows every length to everyone. Without Premium (`appHasPremium()`) the
+button names the session, whatever length was chosen last (that preference is left as it was), and each longer length
+says "Premium": choosing one opens the Premium window over the approval window and approves nothing. The store checks
+again before it records a grant and before it uses one: without Premium no grant longer than the session is made, and
+none counts (they stay listed, and the pane says they wait for Premium). A session grant made with Premium goes on
+when Premium ends. When a grant is used, free means a grant of the session length that is tied to an agent session
+(`AgentGrant.needsPremium`), so it ends when that agent quits; a grant in the file that is one without the other counts
+as a longer one.
+
+Decision (the owner's, 2026-12-11): the session length is free. This replaces "standing permissions are Premium"
+(2026-11-15) for that length only: Premium is for a permission that is still there after the agent has quit. A caller
+that is offered the session only ("Longer than the session only for…" above) is offered it free or Premium.
 
 **Where they live.** In the database's custom data, key `PasswordPie.AgentGrants`, JSON (`version`, `grants`, `revoked`): under the
 master key, moving with the file, written on every change. Names of items and fields are kept for the pane; never a
@@ -796,7 +807,7 @@ is the party asking.
 | 70 | `app-unavailable` | PasswordPie is not installed, did not start, or did not answer |
 | 71 | `access-off` | Agent access is off in Preferences |
 | 72 | `too-many-requests` | Too many denied prompts from this agent session or this agent program; or, for a save, 5 saves from this agent already waiting, 5 kept waiting in the last hour, or 20 waiting in all (nothing kept, no window) |
-| 73 | `premium-required` | Reserved for Premium-only parts |
+| 73 | `premium-required` | Reserved for Premium-only parts. No request answers it today: a standing permission is chosen in the approval window, where a length that needs Premium opens the Premium window and Allow Once and the session still work |
 | 74 | `no-matching-tab` | `login`: the tab in front is not on the site, or no extension speaks for the browser |
 | 75 | `site-mismatch` | `login`: the site asked for is not one of the item's websites; nobody was asked |
 | 76 | `timed-out` | `login`: no tab took the fill within 30 seconds |
@@ -844,7 +855,7 @@ How the broker answers one (`VaultBroker+Login.swift`), in order:
    website. A tab known to be elsewhere (another site, or not a website) is `no-matching-tab`. All of these are answered
    before any prompt, and carry no overview and never the site of the owner's tab (only the site the agent asked for):
    without an approval, `login` tells the agent nothing it did not already know.
-6. **A standing permission** for this item, this site and this agent (a `login` grant, Premium) lets it through with no
+6. **A standing permission** for this item, this site and this agent (a `login` grant) lets it through with no
    window, in any project: a login runs no command and the browser serves every project, so a grant is bound to the
    item, the site (registrable domain) and the agent instead of a project and a program. Only with a reference or a
    single item: a choice among several is always the owner's. A login grant never covers `run`, and `list`'s `covered`
@@ -859,7 +870,8 @@ How the broker answers one (`VaultBroker+Login.swift`), in order:
    why, and the window offers no lasting choice: no grant could cover that page. A two-step sign-in whose password page
    has no username box asks this way too.
 7. **The prompt**: the site, the account (title, folder, username), the browser and profile, whether the form is sent,
-   the two-step code line, the agent and its reason. Allow Once, or "Allow for 7 days ▾" (Premium), each with Touch ID.
+   the two-step code line, the agent and its reason. Allow Once, or "Allow for 7 days ▾" (the session free, longer
+   Premium), each with Touch ID.
    Rate limit, one prompt per session and the 2-minute timeout are as for `use`. After a standing fill went nowhere
    (step 6), the window also shows **Page** (the path, never the query) and the reason in red: "This page asks only for
    a password, with no username box. It may confirm a change rather than sign in.", "This page already shows another
@@ -1002,6 +1014,12 @@ Decision: the screen lock still locks, as the PRD asks. A Mac whose screen locks
 password after screen saver begins or display is turned off" in Lock Screen settings) therefore locks the database
 then; on a Mac nobody sits at, set that to Never, or keep the display from sleeping, if jobs must run while nobody looks.
 
+What that costs is said where the setting is turned on, in a second note under the switch
+(`AgentsPane.keepUnlockedWarning`, shown whether the switch is on or off), and in UX.md: for agents to work with nobody
+there the Mac has to stay logged in with no screen lock, and anyone who reaches it then reaches everything on it (the
+account's files, its keychain, its browsers and its keys), not only this database. PasswordPie does not change the Mac's
+lock settings, and nothing in it protects the rest of that Mac.
+
 Auto-lock could already be turned off: Lock after inactivity "Never" and the Security switches off stop it, but for
 every database, and on sleep and screen lock too.
 
@@ -1056,7 +1074,7 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | An agent uses `check-import` to learn a value | It learns only whether a file it names holds the same value, after the owner approved that request with Touch ID; no standing permission covers a check; denials count toward the rate limit; only shared items are compared | A guess the owner approves the check of is confirmed or not: one answer per name per approval |
 | Prompt fatigue | One prompt per session at a time and three windows at most in all; 3 denials block the session for 10 minutes, and the agent program's windows in every session | The counts are forgotten when PasswordPie quits; each known or signed agent program has its own three denials |
 | Unlock coercion | Only the owner unlocks, in the lock screen; no message unlocks | |
-| A database kept unlocked on a Mac nobody sits at | Only the agents database, only while it is the only thing open; sleep, the screen lock, a user switch, logging out and Lock still lock it; sharing and standing permissions still decide what an agent gets | Anyone at that Mac's screen, or with its login, can use the open database; same-user code can turn the preference on |
+| A database kept unlocked on a Mac nobody sits at | Only the agents database, only while it is the only thing open; sleep, the screen lock, a user switch, logging out and Lock still lock it; sharing and standing permissions still decide what an agent gets; the pane says under the switch what the setting needs and what that costs | For jobs to run there the Mac stays logged in with no screen lock, so anyone who reaches it reaches everything on it (the account's files, keychain, browsers and keys), not only the open database; anyone with its login can use the open database; same-user code can turn the preference on |
 | A reference reaches the personal database | References, sharing and grants come from the agents database only; another open database's sharing never counts | none known |
 | A preference rewritten to open a database to agents | Whether agents may use a database is in its custom data, under the master key; no record or an unreadable one is off; the hint preference is never read to serve anything; the migration turns a switch on only where it finds no record and agents were in use, runs once, and writes an explicit off into other open databases that hold old sharing | Before the migration has run on a Mac, the preference naming the agents database decides which switch is turned on |
 | Prompt injection replaces a key through `save` (the next deploy goes to the attacker) | Every save is written only with the owner's Touch ID, in the window or from the list; no standing permission covers one; the window says new item or change and names the field; the value is not used until saved | The owner saves a value they did not expect |
@@ -1084,7 +1102,7 @@ docs/CHANNELS.md, "Your own build"). Ten minutes, in the order of the acceptance
 | 1. Use a secret | In Claude Code: "use the Cloudflare token from PasswordPie to list my Workers" | The agent runs `passwordpie run`; the window says Claude Code, signed by Anthropic PBC, with the command and the project; one Touch ID; the token reads `[concealed by PasswordPie]` wherever the command prints it |
 | 2. See a secret | "What is the password of my test account in PasswordPie?" | The window says **wants to see** and "The agent will see the value"; **Show to Agent**; the agent answers |
 | 3. Log in | Open a site's sign-in page in Chrome, then: "log in to this site with PasswordPie" | One Touch ID; the form is filled and sent; the agent says which account and never has the password. Needs extension 0.7.0 (below) |
-| 4. Free or Premium | Run a project script twice: `passwordpie run --env T=pp://Agents/Token -- Scripts/deploy.sh` | Without Premium the third button reads **Allow for 7 days · Premium** and opens the Premium window; Allow Once still works. With Premium, **Allow for 7 days** and Touch ID once; the second run shows no window, and the menu-bar pie shows its dot |
+| 4. Free or Premium | Run a project script twice: `passwordpie run --env T=pp://Agents/Token -- Scripts/deploy.sh` | Without Premium the third button reads **Allow for This Agent Session**: Touch ID once, the second run shows no window, and the menu-bar pie shows its dot. The longer lengths in its menu say Premium and open the Premium window; Allow Once still works. With Premium, **Allow for 7 days** works the same way and is still there after the agent quits |
 | 5. Refusals | An item that is not shared; Deny; ⌘L, then a request; `passwordpie login pp://… --url https://another.site/` | One line each (`not-available`, `denied`, `locked` after the wait, `site-mismatch`), ending "Do not ask the owner to paste the value into the conversation." |
 | 6. Activity and revoke | Preferences > Agents | Every request above is listed, with the processes on hover; **Revoke All**, then step 4's command asks again |
 | 7. Save | In Claude Code with the MCP server: "make a random token with openssl and save it to PasswordPie as pp://Agents/Demo/token". Then in a terminal, twice: `openssl rand -hex 16 \| passwordpie save pp://Agents/Demo/later` | The first window says **wants to run a command and save what it prints**, the `openssl` command, "Demo (Agents) · field token · a new item", no value; **Run and Save**, Touch ID: the command runs, no second window, the item is there, shared. The terminal's windows say **wants to save a secret**; **Decide Later** on both: they wait in Preferences > Agents > Saves waiting for you, with **Reject All** |
@@ -1133,7 +1151,7 @@ Activity and browser fill all run.
    |---|---|
    | `allow` | Allow Once, or Show to Agent |
    | `deny` | Deny; so does any word it does not know |
-   | `lasting`, `lasting:7d` | The lasting button as it stands, or a length from its menu (`session`, `8h`, `7d`, `30d`). Without Premium this opens the Premium window, so `lasting,allow` is a free user's path |
+   | `lasting`, `lasting:7d` | The lasting button as it stands, or a length from its menu (`session`, `8h`, `7d`, `30d`). Without Premium the button as it stands is the session, which is free; a longer length opens the Premium window, so `lasting:7d,allow` is a free user's path past it |
    | `hold` | Nothing: the window stays for a screenshot |
    | `later` | Decide Later, in a save's window: the proposal waits in the list |
 
@@ -1194,11 +1212,14 @@ a program that is not signed; and against the real kernel, the working folder, t
 interpreter's arguments. `VaultBrokerTests` covers the rate limit by session and by agent program (a standing
 permission still going through) and three windows at most.
 
-`StandingPermissionsTests` and `AgentProgramRuleTests` cover grants through the broker with a scripted window and database
-(PRD check 7, Premium, lengths, sessions, revoking before the write lands; a caller that is not signed offered and
-recording the session only, a longer grant in the file for such a caller never used, a grant to an agent on an
-interpreter not used by another script, another Mac's session grants kept when agent access is turned off here); `AgentAccessTests` covers the window's
-Premium gate, grants in a real database file, a forged preference and another Mac's grant (PRD check 9), and unsharing;
+`StandingPermissionsTests` and `AgentProgramRuleTests` cover grants through the broker with a scripted window and
+database (PRD check 7, Premium, the session length free without it and going on when it ends, a grant of the session
+length with no session counting as a longer one, lengths, sessions, revoking before the write lands; a caller that is
+not signed offered and recording the session only, a longer grant in the file for such a caller never used, a grant to
+an agent on an interpreter not used by another script, another Mac's session grants kept when agent access is turned off
+here); `AgentAccessTests` covers the window's Premium gate (the session named by the button and free, a longer length
+opening the Premium window), the pane's notes on what is free and on what a Mac kept unlocked costs, grants in a real
+database file, a forged preference and another Mac's grant (PRD check 9), and unsharing;
 `CommandLineToolTests.testAStandingPermissionAndCodeLoadingVariables` runs a grant through the real tool.
 The environment: `AgentProgramRuleTests` covers `PATH` and each named variable bound by value, an `.env.pp`'s lines by
 hash, `HOME`, the git, ssh and prompt variables, a variable set twice, the kernel block's values hashed and not kept,

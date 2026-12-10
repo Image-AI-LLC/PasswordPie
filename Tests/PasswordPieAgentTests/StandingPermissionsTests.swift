@@ -121,17 +121,92 @@ final class StandingPermissionsTests: XCTestCase {
         XCTAssertFalse(logged.contains(planted), "no value in the log or the stored grant")
     }
 
-    /// A free user's lasting choice never produces a grant: the store refuses it, and the next request asks.
+    /// A free user's choice of a length that outlives the session never produces a grant: the store refuses it, and
+    /// the next request asks.
     func testWithoutPremiumALastingChoiceMakesNoGrant() async {
         premium = false
-        let first = await grant(run(["Scripts/a.sh"]))
-        XCTAssertNil(first.errorCode, "the owner approved with Touch ID: this one use goes ahead")
-        XCTAssertEqual(activity.records.last?.outcome, .allowedOnce)
-        XCTAssertTrue(database.customData.isEmpty, "nothing was stored")
-        XCTAssertEqual(store.inForce, [])
+        for (index, length) in [AgentGrantLength.hours8, .days7, .days30].enumerated() {
+            let first = await grant(run(["Scripts/a.sh"]), length: length)
+            XCTAssertNil(first.errorCode, "the owner approved with Touch ID: this one use goes ahead")
+            XCTAssertEqual(activity.records.last?.outcome, .allowedOnce, length.label)
+            XCTAssertTrue(database.customData.isEmpty, "nothing was stored for \(length.label)")
+            XCTAssertEqual(store.inForce, [])
+            approver.script = [.allow([0])]
+            _ = await broker().handle(run(["Scripts/a.sh"]), from: caller)
+            XCTAssertEqual(approver.prompts.count, 2 * (index + 1), "it asks again")
+        }
+    }
+
+    /// "This agent session" is free: without Premium it makes a grant, the same request then goes through with no
+    /// window, and `status` and `list` say so. It is still that agent session's alone.
+    func testThisAgentSessionIsFree() async {
+        premium = false
+        let first = await grant(run(["Scripts/a.sh"]), length: .session)
+        XCTAssertEqual(first.secrets?.first?.value, planted)
+        XCTAssertEqual(activity.records.last?.outcomeText, "allowed, and for this agent session, this project")
+        XCTAssertEqual(store.inForce.map(\.length), [.session])
+        XCTAssertEqual(store.inForce.first?.session, caller.sessionKey)
+        let second = await broker().handle(run(["Scripts/a.sh"]), from: caller)
+        XCTAssertEqual(second.secrets?.first?.value, planted)
+        XCTAssertEqual(second.by, "this agent session, this project")
+        XCTAssertEqual(approver.prompts.count, 1, "no window the second time")
+        XCTAssertEqual(activity.records.last?.outcome, .allowedByGrant)
+        XCTAssertEqual(store.grants(for: caller), ["this agent session, this project: Scripts/a.sh (Agents/Token › password)"])
+        XCTAssertTrue(store.covers(vault.items.first { $0.title == "Token" }!, for: caller))
         approver.script = [.allow([0])]
-        _ = await broker().handle(run(["Scripts/a.sh"]), from: caller)
-        XCTAssertEqual(approver.prompts.count, 2, "it asks again")
+        _ = await broker().handle(run(["Scripts/a.sh"]), from: Callers.make(session: "agent:101:5", project: project.path))
+        XCTAssertEqual(approver.prompts.count, 2, "a later run of the same agent program asks")
+    }
+
+    /// Premium ending stops the permissions that outlive a session. The session's own goes on, and both stay listed.
+    func testWhenPremiumEndsASessionGrantStillCounts() async {
+        _ = await grant(run(["Scripts/a.sh"]), length: .session)
+        _ = await grant(run(["Scripts/b.sh"]), length: .days7)
+        premium = false
+        let a = await broker().handle(run(["Scripts/a.sh"]), from: caller)
+        XCTAssertEqual(a.by, "this agent session, this project")
+        approver.script = [.allow([0])]
+        let b = await broker().handle(run(["Scripts/b.sh"]), from: caller)
+        XCTAssertEqual(b.by, "once")
+        XCTAssertEqual(approver.prompts.count, 3, "7 days asks without Premium")
+        XCTAssertEqual(store.inForce.count, 2, "both still listed")
+        XCTAssertEqual(store.grants(for: caller), ["this agent session, this project: Scripts/a.sh (Agents/Token › password)"])
+    }
+
+    /// What is free is a grant of the session length that is tied to an agent session. A grant in the file that is one
+    /// without the other needs Premium, whatever it says of itself.
+    func testOnlyAGrantOfTheSessionLengthTiedToItsSessionIsFree() async throws {
+        _ = await grant(run(["Scripts/a.sh"]), length: .session)
+        let made = try XCTUnwrap(store.inForce.first)
+        XCTAssertFalse(made.needsPremium)
+        var long = made
+        long.id = UUID()
+        long.length = .days30
+        long.ends = now.addingTimeInterval(AgentGrantLength.days30.seconds)
+        var untied = made
+        untied.id = UUID()
+        untied.session = nil
+        for grant in [long, untied] {
+            XCTAssertTrue(grant.needsPremium)
+            database.customData = [:]
+            AgentGrants([grant]).write(into: &database.customData)
+            store = makeStore(mac: "this-mac")
+            XCTAssertEqual(store.inForce.map(\.id), [grant.id])
+            premium = false
+            let before = approver.prompts.count
+            approver.script = [.allow([0])]
+            _ = await broker().handle(run(["Scripts/a.sh"]), from: caller)
+            XCTAssertEqual(approver.prompts.count, before + 1, "it asks without Premium")
+            XCTAssertEqual(store.grants(for: caller), [])
+            XCTAssertFalse(store.covers(vault.items.first { $0.title == "Token" }!, for: caller))
+            premium = true
+            _ = await broker().handle(run(["Scripts/a.sh"]), from: caller)
+            XCTAssertEqual(approver.prompts.count, before + 1, "with Premium the same grant counts: only Premium stopped it")
+        }
+        for length in [AgentGrantLength.hours8, .days7, .days30] {
+            let grant = AgentGrant(mac: "m", created: now, length: length, session: nil, kind: .use, agent: "a", agentName: "A", project: "/p", program: nil, secrets: [], labels: [])
+            XCTAssertTrue(grant.needsPremium, length.label)
+        }
     }
 
     /// Premium ending makes standing permissions do nothing until it is back; they stay listed.

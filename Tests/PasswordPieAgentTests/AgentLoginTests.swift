@@ -369,6 +369,24 @@ final class AgentLoginTests: XCTestCase {
         XCTAssertTrue(approver.script.isEmpty)
     }
 
+    /// "This agent session" is free for a login as for a run: without Premium it makes a grant, and that agent's next
+    /// login with the item on the site asks nothing.
+    func testALoginForThisAgentSessionIsFree() async {
+        let (store, database) = grantStore(premium: false)
+        let broker = broker(grants: store)
+        logins.target?.page = .url("https://github.com/")
+        approver.script = [.allowLasting([0], .session)]
+        _ = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        XCTAssertEqual(AgentGrants(customData: database.customData).all.map(\.length), [.session])
+        XCTAssertEqual(activity.records.last?.outcomeText, "filled and sent, and for this agent session, github.com")
+        let again = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make())
+        XCTAssertEqual(again.by, "this agent session, github.com")
+        XCTAssertEqual(approver.prompts.count, 1, "no window the second time")
+        approver.script = [.allow([0])]
+        _ = await broker.handle(.login("pp://Web/GitHub"), from: Callers.make(session: "agent:300:3"))
+        XCTAssertEqual(approver.prompts.count, 2, "another session of the same agent asks")
+    }
+
     /// A login grant never makes `run` (or `list`'s "covered") skip the window for the same item.
     func testALoginGrantDoesNotCoverRunningWithTheItem() async {
         let (store, _) = grantStore(premium: true)

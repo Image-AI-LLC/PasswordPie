@@ -103,6 +103,10 @@ struct AgentsPane: View {
             .accessibilityIdentifier("agents.keepUnlocked")
             Text(Self.keepUnlockedNote)
                 .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            // About the whole Mac, not this database: in the text's own colour, shown whether the switch is on or off.
+            Text(Self.keepUnlockedWarning)
+                .font(note).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("agents.keepUnlocked.warning")
             if session.agentKeepUnlocked, !session.locked, !session.keepsAgentDatabaseUnlocked {
                 Text("Not in force now: it applies only while agent access is on and this database is the only one open, with no Chrome passwords shown.")
                     .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -125,6 +129,9 @@ struct AgentsPane: View {
     }
 
     static let keepUnlockedNote = "On this Mac the lock no longer protects this database: what you share and the standing permissions you give are the whole protection. Being idle does not lock it; the Mac sleeping, logging out or restarting, the screen locking, switching users and Lock still do. A setting of this Mac, not of the file."
+
+    /// What the setting needs from the Mac, and what that costs beyond this database.
+    static let keepUnlockedWarning = "For agents to work with nobody there, this Mac has to stay logged in, with no screen lock. Anyone who reaches this Mac then reaches everything on it, not only this database: its files, its keychain, its browsers and its keys. Turn it on only on a Mac that holds nothing but what agents need."
 
     private var databaseState: String {
         if session.locked { return "Locked" }
@@ -293,13 +300,13 @@ struct AgentsPane: View {
             switchedOffText
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Choose Allow for 7 days ▾ in an agent's approval window to stop it asking every time, for the same items, agent, project and program (a login: the same item, site and agent, in any project). Premium.")
+                Text(Self.standingNote)
                     .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if !access.enabled, !access.standing.isEmpty {
                     Text("Agent access is off: these do nothing until it is on again.").font(note).foregroundStyle(.secondary)
                 }
-                if !access.standing.isEmpty, !access.premiumForStanding {
-                    Text("Premium has ended on this Mac: these do nothing until it is back.").font(note).foregroundStyle(.secondary)
+                if access.standingWaitsForPremium {
+                    Text(Self.premiumEndedNote).font(note).foregroundStyle(.secondary)
                 }
                 if access.standing.isEmpty {
                     Text(access.anyGrants ? "None in force on this Mac. The database still holds some (ended, or made on another Mac)." : "None. Every use asks.")
@@ -316,6 +323,10 @@ struct AgentsPane: View {
             }
         }
     }
+
+    static let standingNote = "Choose Allow for 7 days ▾ in an agent's approval window to stop it asking every time, for the same items, agent, project and program (a login: the same item, site and agent, in any project). This agent session is free; 8 hours and longer need Premium."
+
+    static let premiumEndedNote = "Premium has ended on this Mac: the ones for 8 hours or longer do nothing until it is back."
 
     // MARK: Activity
 
