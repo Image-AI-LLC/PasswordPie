@@ -720,6 +720,9 @@ in Preferences > Agents is a line of its own, with the proposing agent's name.
 
 What the owner sees is "Two databases at once, and a Mac nobody sits at" in [UX.md](UX.md).
 
+Planned for 0.4.0, not built: every database with its own switch serves agents, so a secret is kept once
+([ONE_COPY.md](ONE_COPY.md)). This section says what the code does today.
+
 **Two databases open.** The session holds every open database (`openedFiles`), the current one first; the list and
 search are all of them. Unlocking opens the others in the list from their saved Touch ID unlocks, as it always did;
 `unlockAlongside` opens one more with its own master password (and the key file this Mac remembers for it) without
