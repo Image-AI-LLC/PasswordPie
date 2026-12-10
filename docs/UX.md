@@ -2669,7 +2669,8 @@ the search field says how many, on each of your Macs, once. **Review** opens the
   it replaces goes into the history, so Restore can be taken back the same way. A version whose fields are the item's
   own has nothing to restore, and an item the other Mac moved to the Recycle Bin after your change is listed as being
   there. An item moved to another database that a change on the other Mac brought back says so: "Moved to another
-  database on 11 Dec 2026 at 09:14:02. A change made after that, of 11 Dec 2026 at 09:20:45, is in the Recycle Bin.";
+  database on <the time of the move>. A change made after that, of <the time of that change>, is in the Recycle
+  Bin.";
 - **Show Item** opens the item's details.
 
 **×** on the line dismisses it. The list stays in the gear menu as **Changed on Both Macs…** while the database has any
