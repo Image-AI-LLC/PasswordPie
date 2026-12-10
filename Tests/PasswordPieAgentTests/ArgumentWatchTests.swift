@@ -31,7 +31,7 @@ final class ArgumentWatchTests: XCTestCase {
             10: ["sh", "-c", "release.sh"],
             12: ["notarytool", "submit", "--password", "abcdef-secret"],
             13: ["echo", "x=abcdef-secret;"],
-        ]), report: found.add)
+        ]), report: { found.add($0) })
         watch.look()
         watch.look()
         XCTAssertEqual(found.findings.map(\.pid).sorted(), [12, 13])
@@ -44,10 +44,10 @@ final class ArgumentWatchTests: XCTestCase {
     func testShortValuesAndOtherTextAreNotReported() {
         let found = Found()
         let short = ArgumentWatch.Watched(name: "PIN", ref: "pp://Dev/Pin", delivery: .env, value: Data("1234".utf8))
-        let watch = ArgumentWatch(root: 10, watched: [short, value], facts: facts([12: ["tool", "1234", "abcdef-secre"]]), report: found.add)
+        let watch = ArgumentWatch(root: 10, watched: [short, value], facts: facts([12: ["tool", "1234", "abcdef-secre"]]), report: { found.add($0) })
         watch.look()
         XCTAssertTrue(found.findings.isEmpty)
-        XCTAssertTrue(ArgumentWatch(root: 10, watched: [short], facts: facts([:]), report: found.add).isEmpty)
+        XCTAssertTrue(ArgumentWatch(root: 10, watched: [short], facts: facts([:]), report: { found.add($0) }).isEmpty)
     }
 
     /// The kernel's record of a process holds its environment after its arguments (when it shows it at all); only the

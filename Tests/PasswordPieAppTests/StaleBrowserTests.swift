@@ -70,16 +70,16 @@ final class VerifiedBrowsersTests: XCTestCase {
 
     func testABrowserNeverSeenInThisRunMustRestartAndIsRemembered() {
         let browsers = browsers()
-        var changes = 0
-        browsers.restartChanged = { changes += 1 }
+        let changes = Counter()
+        browsers.restartChanged = { changes.increment() }
         XCTAssertFalse(browsers.mustRestart(500))
         XCTAssertEqual(browsers.ruleConnection(from: 500, .unverified) { kernel(chromeHash) }, .mustRestart)
         XCTAssertTrue(browsers.mustRestart(500))
         XCTAssertFalse(browsers.mustRestart(501), "only the process whose extension tried")
-        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(changes.value, 1)
         // Its extension tries again every minute: nothing changes.
         XCTAssertEqual(browsers.ruleConnection(from: 500, .unverified) { kernel(chromeHash) }, .mustRestart)
-        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(changes.value, 1)
     }
 
     func testAskingWhichBrowserRunsRemembersNoProcess() {
@@ -190,6 +190,13 @@ final class VerifiedBrowsersTests: XCTestCase {
             XCTAssertEqual(browsers.identity(forCDHash: Data(repeating: UInt8(program), count: 20)), chrome)
         }
         XCTAssertNil(browsers.identity(forCDHash: Data(repeating: 0xEE, count: 20)), "never verified, never recorded")
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = 0
+        func increment() { lock.lock(); stored += 1; lock.unlock() }
+        var value: Int { lock.lock(); defer { lock.unlock() }; return stored }
     }
 
     private final class Current: @unchecked Sendable {

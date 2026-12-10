@@ -17,12 +17,12 @@ final class SwitcherPresence {
         return current == .regular && otherWindowOpen ? .regular : .accessory
     }
 
-    private let current: () -> NSApplication.ActivationPolicy
-    private let apply: (NSApplication.ActivationPolicy) -> Void
+    private let current: @MainActor () -> NSApplication.ActivationPolicy
+    private let apply: @MainActor (NSApplication.ActivationPolicy) -> Void
 
     init(
-        current: @escaping () -> NSApplication.ActivationPolicy = { NSApp.activationPolicy() },
-        apply: @escaping (NSApplication.ActivationPolicy) -> Void = { NSApp.setActivationPolicy($0) }
+        current: @escaping @MainActor () -> NSApplication.ActivationPolicy = { NSApp.activationPolicy() },
+        apply: @escaping @MainActor (NSApplication.ActivationPolicy) -> Void = { NSApp.setActivationPolicy($0) }
     ) {
         self.current = current
         self.apply = apply
