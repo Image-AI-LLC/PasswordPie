@@ -253,6 +253,13 @@ final class BridgeAgentLoginTests: XCTestCase {
         XCTAssertEqual(more, [.declined(token, reason: nil, path: nil)])
     }
 
+    /// The path is the page's text shown in the owner's window: control and direction-changing characters are dropped.
+    func testThePathLosesControlAndDirectionCharacters() {
+        XCTAssertEqual(AgentFillResult.path("/a\u{202E}b\nc\u{200F}d\te"), "/abcde")
+        XCTAssertEqual(AgentFillResult.path("/" + String(repeating: "x", count: 500))?.count, 200)
+        XCTAssertNil(AgentFillResult.path("\u{202E}/x"))
+    }
+
     /// `filled` with `no-sign-in-button`: the form was not sent because no button said sign in. Another detail is dropped.
     func testAFilledResultSaysWhyTheFormWasNotSent() {
         let entry = login()

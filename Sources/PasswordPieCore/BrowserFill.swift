@@ -448,12 +448,19 @@ public enum AgentFillResult: String, Sendable, CaseIterable {
         }
     }
 
-    /// The page's path, for the owner's window only: from the first slash, without a query or fragment, at most 200
-    /// characters. Nil when it is not a path.
+    /// The page's path, for the owner's window only: from the first slash, without a query or fragment, without control
+    /// or format characters (a page must not turn the line around or break it), at most 200 characters. Nil when it is
+    /// not a path.
     static func path(_ raw: String?) -> String? {
         guard let raw, raw.hasPrefix("/") else { return nil }
         let path = raw.prefix { $0 != "?" && $0 != "#" }
-        return String(path.prefix(200))
+        let shown = path.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: return false
+            default: return true
+            }
+        }
+        return String(String.UnicodeScalarView(shown).prefix(200))
     }
 }
 #endif
