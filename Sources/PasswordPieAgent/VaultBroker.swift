@@ -575,7 +575,7 @@ public final class VaultBroker {
     var closedMayServe: Bool { vault.agentLockedDatabases > 0 || vault.agentVaultLocked }
 
     /// Why `items` cannot be handed out now, or nil while each is in a database open to agents: `locked` when one's
-    /// database closed, `not-available` when it is open with its switch off.
+    /// database closed, `not-available` when it is open with its switch off, `duplicate` when another holds it too.
     func unreachable(_ items: [AgentItem]) -> AgentErrorCode? {
         let open = Set(vault.agentOpenDatabases)
         let away = items.filter { !open.contains($0.database) }
