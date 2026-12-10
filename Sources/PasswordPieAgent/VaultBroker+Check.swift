@@ -51,7 +51,9 @@ extension VaultBroker {
         guard let folders, let folder = request.folder, folder.hasPrefix("/"), !folder.contains("\0") else {
             return refuse(.usage, .usage, detail: "check-import needs a folder.")
         }
-        if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests) }
+        // No standing permission covers a check, so a blocked agent program is refused before the folder is read or an
+        // unlock is waited for.
+        if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, .tooManyRequests) }
         let inside = (request.inside ?? "").split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         // Reading a folder can take a moment, and needs nothing of the vault.
         let read = await Task.detached(priority: .userInitiated) {

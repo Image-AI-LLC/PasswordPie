@@ -130,6 +130,18 @@ final class CallerIdentityTests: XCTestCase {
         XCTAssertEqual(apple.signatureText, "runs on osascript: /tmp/x.scpt")
     }
 
+    /// An interpreter is a known host only by its script, whatever it is signed with.
+    func testAnInterpreterCarryingAHostsSigningIdentifierIsKnownOnlyByItsScript() throws {
+        let signed: (String?, String?, String?) = ("Q6L2SF6YDW", "com.anthropic.claude-code", "Anthropic PBC")
+        let noScript = try onInterpreter(["node", "-e", "1"], signature: signed)
+        XCTAssertEqual(noScript.agentName, "node")
+        XCTAssertFalse(noScript.holdsLongGrants)
+        let other = try onInterpreter(["node", "/Users/me/project/build.js"], signature: signed)
+        XCTAssertEqual(other.agentName, "node build.js")
+        XCTAssertFalse(other.holdsLongGrants)
+        XCTAssertEqual(try onInterpreter(["node", codexScript], signature: signed).agentName, "Codex")
+    }
+
     /// Options that load no code may come before the script. A number is read only as `--name=123`, as node reads it,
     /// so the word after such an option is never taken for the script's argument.
     func testHarmlessOptionsBeforeTheScript() throws {

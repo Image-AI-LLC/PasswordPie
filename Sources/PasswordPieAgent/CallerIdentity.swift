@@ -220,8 +220,7 @@ public enum AgentHosts {
     /// its script (`AgentProcess.script`) and the script is named for a known agent, as typed or where its link leads:
     /// the npm packages' entry points are named for the tool (@openai/codex/bin/codex.js, gemini-cli/bundle/gemini.js).
     public static func knownName(_ process: AgentProcess, typedScript: String?) -> String? {
-        if let identifier = process.identifier, let name = byIdentifier[identifier] { return name }
-        guard process.interpreter != nil else { return byName[(process.path as NSString).lastPathComponent.lowercased()] }
+        guard process.interpreter != nil else { return knownProgram(identifier: process.identifier, path: process.path) }
         guard let script = process.script else { return nil }
         return typedScript.flatMap { byName[scriptName($0)] } ?? byName[scriptName(script)]
     }
