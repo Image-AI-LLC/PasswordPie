@@ -621,8 +621,8 @@ final class AgentSwitchTests: XCTestCase {
 
     // MARK: Saves
 
-    /// A save while the switch is off is refused before anything is proposed or any window opens, also the question an
-    /// MCP save asks before its command runs.
+    /// A save while the switch is off is refused before anything is proposed or any window opens, also the approval an
+    /// MCP save asks for before its command runs.
     func testASaveIsRefusedWithTheSwitchOffAndNothingIsWritten() async throws {
         let session = oneDatabase()
         let path = agents.path
@@ -632,18 +632,26 @@ final class AgentSwitchTests: XCTestCase {
         let before = try onDisk(agents, "agents-pw")
         let project = try project()
         let (access, windows) = try access(session) { $0.allow() }
-        func save(validateOnly: Bool, _ ref: String) async -> AgentResponse {
+        func save(command: Bool, _ ref: String) async -> AgentResponse {
             var request = AgentRequest(type: .save, id: 3)
             request.secrets = [AgentSecretRequest(name: nil, ref: ref, delivery: .save)]
-            if validateOnly { request.validateOnly = true } else { request.setSaved(Data("PLANTED-save-1".utf8)) }
+            if command {
+                request.argv = ["openssl", "rand", "-hex", "32"]
+                request.program = "/usr/bin/openssl"
+                request.commandSeconds = 120
+                request.client = "mcp"
+            } else {
+                request.setSaved(Data("PLANTED-save-1".utf8))
+            }
             request.wait = 0
             return await access.broker.handle(request, from: caller(in: project))
         }
         for ref in ["pp://Agents/Token/API key", "pp://Agents/New item/token"] {
-            for validateOnly in [true, false] {
-                let answer = await save(validateOnly: validateOnly, ref)
-                XCTAssertEqual(answer.code, AgentErrorCode.notAvailable.rawValue, "\(ref) validateOnly \(validateOnly)")
+            for command in [true, false] {
+                let answer = await save(command: command, ref)
+                XCTAssertEqual(answer.code, AgentErrorCode.notAvailable.rawValue, "\(ref) command \(command)")
                 XCTAssertNil(answer.save)
+                XCTAssertNil(answer.ticket, "no approval for a command")
             }
         }
         XCTAssertEqual(windows.shown, 0, "no window")
@@ -653,10 +661,12 @@ final class AgentSwitchTests: XCTestCase {
         XCTAssertEqual(after.entries.map(\.id), before.entries.map(\.id), "nothing made")
         XCTAssertEqual(access.saves.proposals, nil)
 
-        // On, the same question is accepted: the switch is what refused it.
+        // On, the same command is shown and approved: the switch is what refused it.
         await turn(session, path, true)
-        let accepted = await save(validateOnly: true, "pp://Agents/Token/API key")
+        let accepted = await save(command: true, "pp://Agents/Token/API key")
         XCTAssertNil(accepted.code)
+        XCTAssertNotNil(accepted.ticket)
+        XCTAssertEqual(windows.shown, 1)
     }
 }
 
