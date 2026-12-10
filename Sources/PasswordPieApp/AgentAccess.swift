@@ -171,10 +171,11 @@ final class AgentAccess: ObservableObject {
 
     var isListening: Bool { server.isRunning }
 
-    /// The vault locked or unlocked. Locking withdraws every prompt: nothing is handed out while locked.
-    func vaultStateChanged(locked: Bool) {
+    /// The vault locked or unlocked. Locking withdraws every prompt: nothing is handed out while locked. Locked, or another
+    /// agents database in its place, voids every approval of a command save.
+    func vaultStateChanged(locked: Bool, anotherDatabase: Bool = false) {
         if locked { approver.withdrawAll() } else { grants.unlocked() }
-        broker.vaultStateChanged()
+        broker.vaultStateChanged(voidingApprovals: locked || anotherDatabase)
         refreshStanding()
     }
 
@@ -202,7 +203,7 @@ final class AgentAccess: ObservableObject {
         let switched = servedPath != nil && path != nil
         servedPath = path
         if switched { approver.withdrawAll() }
-        vaultStateChanged(locked: path == nil)
+        vaultStateChanged(locked: path == nil, anotherDatabase: switched)
     }
 
     // MARK: Standing permissions

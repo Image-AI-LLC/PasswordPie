@@ -715,6 +715,33 @@ final class SaveTests: XCTestCase {
         XCTAssertEqual(approver.prompts.count, 1)
     }
 
+    /// The switch "Agents may use this database" turning off, or another agents database being chosen, is a lock to agents:
+    /// what was approved before is not written into an item without the owner seeing it again.
+    func testTheAgentsDatabaseGoingAwayFromAgentsVoidsTheApproval() async throws {
+        let broker = broker()
+        let ticket = try await approve(broker, "pp://Agents/Stripe/API key")
+        broker.vaultStateChanged(voidingApprovals: true)
+        let answer = await broker.handle(.saveOutput("pp://Agents/Stripe/API key", ticket: ticket, value: value), from: Callers.make())
+        XCTAssertEqual(answer.save?.outcome, .pending)
+        XCTAssertEqual(saves.writes, ["propose"], "not written into the item without the owner's Save")
+        XCTAssertEqual(vault.values[stripe.id]?[.custom("API key")], Data("PLANTED-old-key".utf8))
+    }
+
+    /// A tool that hung up as the owner chose Run and Save gets no approval, and none is left behind for its process.
+    func testAToolThatHangsUpAsTheCommandIsApprovedGetsNoTicket() async throws {
+        let broker = broker()
+        let task = Task { @MainActor in await broker.handle(.saveCommand("pp://Agents/Stripe/API key"), from: Callers.make()) }
+        approver.onPresent = { [unowned self] _ in
+            self.approver.answer(.allow([0]))
+            task.cancel()
+        }
+        let answer = await task.value
+        XCTAssertNil(answer.ticket)
+        XCTAssertEqual(answer.errorCode, .timeout)
+        XCTAssertNotEqual(activity.records.last?.outcome, .commandApproved)
+        XCTAssertTrue(broker.saveTickets.isEmpty, "no approval waits for a tool that is gone")
+    }
+
     func testOutputThatCannotBeWrittenIntoTheItemWaitsInstead() async throws {
         let broker = broker()
         let ticket = try await approve(broker, "pp://Agents/Stripe/API key")

@@ -647,7 +647,8 @@ ticket works once: the second request removes it, whatever the answer. It ends w
 3600 seconds) and 30 seconds more have passed. One that is not there, has ended, or comes from another tool process,
 another agent session or with another reference is refused (`usage`, "The approval for this command is no longer
 valid. Nothing was saved.", Activity **not understood**) and nothing is written; a wrong caller does not use up another
-caller's ticket. When the agents database locks between the two steps every ticket is voided: the value that then
+caller's ticket. When the agents database locks between the two steps, or goes away from agents while it stays open
+(its switch turned off, another agents database chosen), every ticket is voided: the value that then
 arrives is not written into the item but kept as a waiting proposal, and the agent hears `pending`. That needs the
 database open again: the second request waits for an unlock as any request does, and when the database stays locked
 past that wait the agent hears `locked`, the value is dropped (a locked app keeps no value in memory) and the key has
@@ -980,7 +981,7 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | A process listens on `agent.sock` first | The tool checks the server is `com.passwordpie`; it sends references and a command line, never a value | Denial of service |
 | Malware runs `passwordpie` | The agent is worked out from the parent chain, with signatures; outside the agent's tree it is a different agent and asks. An agent on an interpreter is the interpreter and its script's path, so another program on the same `node` is a different agent; a program that is not signed, a Homebrew shell or `tmux`, and an interpreter running anything but a known agent's script get the session length at most | Malware inside the agent's tree is the agent. An agent that is not signed is told apart by paths, not by a signature: an interpreter's script and options are the process's own word, and same-user code can replace the script or the program at that path. A signed program that runs commands for others (an automation app, a terminal not on the list) is the agent for what it starts |
 | Reading the secret in transit or use | No values on command lines; files 0600 in 0700, removed after the run; hardened runtime on the tool | Same-user code can read the file during the run, and a child's environment by other means; root can read anything |
-| Replay | The tool holds no token; an approval answers one request on one connection. The one exception, the ticket of an approved command save, lives in the app's memory, works once, only for the same tool process, agent session and reference, and ends with the command's time limit; a lock voids it | none known |
+| Replay | The tool holds no token; an approval answers one request on one connection. The one exception, the ticket of an approved command save, lives in the app's memory, works once, only for the same tool process, agent session and reference, and ends with the command's time limit; a lock, the switch turning off or another agents database voids it | none known |
 | Leaks into logs | No value in any log or the activity file; tests plant values and grep | The command's own logs |
 | Leaks into the transcript | Output masking of exact values; files removed at exit | Transformed values; a command that writes the value to a project file |
 | Clicking the prompt | Touch ID (or the login password) on every Allow, lasting or not | none known |

@@ -2940,7 +2940,8 @@ approve the command before it runs:
   exists to keep until the command has run.
 - The command runs as you, outside whatever limits the agent's app puts on the agent: read it before you approve. What
   it writes to its error output goes back to the agent, with the value concealed.
-- If PasswordPie locks between your approval and the command's end, the key is not written into the item: it waits in
+- If PasswordPie locks between your approval and the command's end (or you turn off "Agents may use this database", or
+  choose another agents database), the key is not written into the item: it waits in
   the list for you. So it does when, by the time the command ends, the place is no longer what you approved: a shared
   item now at the place of a new one, or a value now in what was a new field. The list then shows the place as it is.
   Since you approved the command, its key waits even when the limits on waiting saves are reached.

@@ -303,9 +303,11 @@ public final class VaultBroker {
     }
 
     /// The vault locked or unlocked: requests waiting for it look again.
-    public func vaultStateChanged() {
+    /// `voidingApprovals` when the agents database went away from agents while it stays open (its switch turned off,
+    /// another one chosen): a lock to agents, as a lock is.
+    public func vaultStateChanged(voidingApprovals: Bool = false) {
         // What was approved before a lock is not written into an item without the owner seeing it again.
-        if vault.agentVaultLocked { saveTickets.voidAll() }
+        if voidingApprovals || vault.agentVaultLocked { saveTickets.voidAll() }
         let waiters = stateWaiters
         stateWaiters = [:]
         for waiter in waiters.values { waiter.resume() }

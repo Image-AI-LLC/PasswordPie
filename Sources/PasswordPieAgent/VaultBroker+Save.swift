@@ -124,6 +124,8 @@ extension VaultBroker {
         switch decision {
         case .allow, .allowLasting:
             guard let proposal else {
+                // The tool hung up as the owner answered: nothing will run, so no approval is left behind for it.
+                if Task.isCancelled { return refuse(.timeout, .timedOut, items: labels) }
                 if vault.agentVaultLocked { return refuse(.locked, .locked, items: labels) }
                 guard let approved = approveCommand(request, caller: caller, ref: ref, place: place, command: shownCommand) else {
                     return refuse(.appUnavailable, .usage, detail: "PasswordPie could not make an approval for the command.", items: labels)
@@ -539,6 +541,9 @@ struct SaveTicket {
 /// The tickets the broker gave out. One use each; ended ones are dropped whenever one is given or taken.
 struct SaveTickets {
     private var all: [String: SaveTicket] = [:]
+
+    /// No approval waits for its output.
+    var isEmpty: Bool { all.isEmpty }
 
     mutating func issue(_ ticket: SaveTicket, now: Date) {
         dropEnded(now: now)
