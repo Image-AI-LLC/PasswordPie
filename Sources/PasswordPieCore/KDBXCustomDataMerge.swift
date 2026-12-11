@@ -312,6 +312,159 @@ enum AgentProposalsRecord {
     }
 }
 
+// MARK: Items moved to another database
+
+/// The stored form of the items moved out of this database (docs/ONE_COPY.md, "A moved item does not come back"): key
+/// `PasswordPie.MovedAway`, `{"version":1,"items":[{"item":"<UUID>","at":<seconds since 1970>,"away":true}]}`. An item
+/// moved back in is listed with `away: false` and the time it came back, so an older copy cannot mark it away again.
+struct MovedAwayRecord: Equatable, Sendable {
+    static let customDataKey = "PasswordPie.MovedAway"
+
+    struct State: Equatable, Sendable {
+        var away: Bool
+        /// Whole seconds since 1970.
+        var at: Int64
+    }
+
+    var version = 1
+    var states: [UUID: State] = [:]
+
+    private struct Stored: Codable {
+        var version: Int
+        var items: [Item]
+    }
+
+    private struct Item: Codable {
+        var item: String
+        var at: Int64
+        var away: Bool
+
+        init(item: String, at: Int64, away: Bool) {
+            self.item = item
+            self.at = at
+            self.away = away
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            item = try container.decode(String.self, forKey: .item)
+            away = try container.decode(Bool.self, forKey: .away)
+            // A time with a fraction counts from its whole second.
+            if let whole = try? container.decode(Int64.self, forKey: .at) {
+                at = whole
+            } else {
+                let seconds = try container.decode(Double.self, forKey: .at)
+                guard seconds.isFinite, abs(seconds) < 1e15 else {
+                    throw DecodingError.dataCorruptedError(forKey: .at, in: container, debugDescription: "Not a time.")
+                }
+                at = Int64(seconds.rounded(.down))
+            }
+        }
+    }
+
+    init(states: [UUID: State] = [:], version: Int = 1) {
+        self.states = states
+        self.version = version
+    }
+
+    init?(text: String?) {
+        guard let text, let stored = try? JSONDecoder().decode(Stored.self, from: Data(text.utf8)),
+              stored.version == 1 else { return nil }
+        version = stored.version
+        for item in stored.items {
+            guard let id = UUID(uuidString: item.item) else { continue }
+            let state = State(away: item.away, at: item.at)
+            states[id] = states[id].map { Self.later($0, state) } ?? state
+        }
+    }
+
+    /// Sorted keys, items in UUID order: the same states always give the same text.
+    var text: String? {
+        let items = states.sorted { $0.key.uuidString < $1.key.uuidString }
+            .map { Item(item: $0.key.uuidString, at: $0.value.at, away: $0.value.away) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode(Stored(version: version, items: items))).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// The later of two things said about one item. At the same second, away: a second live copy is what must not be.
+    static func later(_ lhs: State, _ rhs: State) -> State {
+        if lhs.at != rhs.at { return lhs.at > rhs.at ? lhs : rhs }
+        return lhs.away ? lhs : rhs
+    }
+
+    /// Item by item, the later of what the two copies say. Theirs unreadable: ours. Ours missing: theirs. Ours present
+    /// and unreadable: left alone.
+    static func merged(_ ours: String?, _ theirs: String?) -> String? {
+        guard let other = MovedAwayRecord(text: theirs) else { return ours }
+        guard let mine = MovedAwayRecord(text: ours) else { return ours ?? theirs }
+        let merged = mine.states.merging(other.states) { later($0, $1) }
+        if merged == mine.states { return ours }
+        if merged == other.states { return theirs }
+        return MovedAwayRecord(states: merged, version: max(mine.version, other.version)).text
+    }
+}
+
+/// What a database says about items moved out of it, for the app to read and write (docs/ONE_COPY.md, section 8).
+public struct MovedAway: Equatable, Sendable {
+    public static let customDataKey = MovedAwayRecord.customDataKey
+
+    private var record: MovedAwayRecord
+    /// False when the database holds a record this version cannot read. `write(into:)` leaves such a record alone.
+    public let isReadable: Bool
+
+    public init(customData: [String: String]) {
+        let text = customData[MovedAwayRecord.customDataKey]
+        if let parsed = MovedAwayRecord(text: text) {
+            record = parsed
+            isReadable = true
+        } else {
+            record = MovedAwayRecord()
+            isReadable = text == nil
+        }
+    }
+
+    /// The items the record names, moved away or moved back.
+    public var items: Set<UUID> {
+        Set(record.states.keys)
+    }
+
+    /// True when the item was moved out of this database and not moved back since.
+    public func isAway(_ id: UUID) -> Bool {
+        record.states[id]?.away == true
+    }
+
+    /// When the item was moved out, while it is away.
+    public func movedAt(_ id: UUID) -> Date? {
+        guard let state = record.states[id], state.away else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(state.at))
+    }
+
+    /// Records a move out (`away`) or back in, at `at` in whole seconds, or one second after the time already recorded
+    /// for the item when `at` is not later: what is written now must win over what was there.
+    public mutating func set(_ id: UUID, away: Bool, at: Date) {
+        var seconds = Int64(at.timeIntervalSince1970.rounded(.down))
+        if let stored = record.states[id], seconds <= stored.at { seconds = stored.at + 1 }
+        record.states[id] = MovedAwayRecord.State(away: away, at: seconds)
+    }
+
+    /// Writes the record into the database's custom data. A record this version could not read is left as it is.
+    public func write(into customData: inout [String: String]) {
+        guard isReadable else { return }
+        customData[MovedAwayRecord.customDataKey] = record.states.isEmpty ? nil : record.text
+    }
+
+    /// The text `write(into:)` would store, nil when there is nothing to store or the stored record is unreadable.
+    var text: String? {
+        guard isReadable, !record.states.isEmpty else { return nil }
+        return record.text
+    }
+
+    var states: [UUID: MovedAwayRecord.State] {
+        record.states
+    }
+}
+
 // MARK: Items changed on both Macs
 
 /// The items a merge found changed in both copies, kept in the database (key `PasswordPie.ChangedOnBoth`) so that every

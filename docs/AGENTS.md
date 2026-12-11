@@ -62,6 +62,17 @@ no other. The pane's folder checkboxes and its list of items shared on their own
 write, the standing permissions of that file that name an item no longer shared. Nothing is ever written into a second
 database to make an item reachable.
 
+**Moving an item.** The only way an item gets into another database is the owner's **Move to Another Database…**
+(`VaultSession.moveEntry`, `VaultSession+Move.swift`, the sharing half in `VaultSession+MoveSharing.swift`; UX.md,
+"Move an item to another database"), and it is a move, never a copy. The destination is written first (`VaultMove.place`), and in the same write its sharing is settled: an
+item shared in the source while the source's switch is on is shared on its own in the destination unless the folder it
+lands in is shared there; one that was not shared gets no record (a stale shared record for its UUID is marked
+unshared); a destination whose switch is off gets the item unshared. Only once that file holds the item is the source
+written (`VaultMove.remove`): the item is deleted for good, listed in `DeletedObjects`, recorded in
+`PasswordPie.MovedAway`, its own sharing record marked unshared, and every grant of that file naming it removed and
+recorded as revoked, as unsharing does (a grant that also names other items of the file goes too). No grant is written
+into the destination: the next use there asks.
+
 **On more than one Mac.** When two copies of the database are merged (`KDBXMerge.swift`), sharing is merged item by
 item and folder by folder, not one copy's list over the other's. Each share and each unshare is kept with its time
 (`itemTimes`, `unsharedItems`, `folderTimes`, `unsharedFolders` beside `items` and `folders`), and the later one counts;
@@ -273,7 +284,10 @@ writes the file that holds it. Revoke (one) in Preferences > Agents removes that
 every Mac, from every open database, each file in its own write, and then says how many databases that may serve
 agents are closed (`agentLockedDatabases`) and were not changed. A closed database's grants stay in its file and are
 in force when it opens: Revoke All counts for the databases that were open when it was chosen. Unsharing an item or
-folder removes every grant of that file naming an item no longer shared, in the same write. Turning agent access off
+folder removes every grant of that file naming an item no longer shared, in the same write. Moving an item to another
+database removes every grant of the source file that names it, a grant that also names other items included, in the
+source's write, recorded as revoked; nothing is written into the destination's grants, so the next use there asks.
+Turning agent access off
 removes this Mac's session grants from every open database (another Mac's, in the same file, are ended by that Mac's
 switch and its own agents quitting); a database that is closed then has them removed when it next opens, PasswordPie's
 own unlock included. The others stay and do nothing while it is off. Locked, nothing is read. Ended grants are dropped
@@ -977,7 +991,8 @@ What the owner sees is "Two databases at once, and a Mac nobody sits at" in [UX.
 
 [ONE_COPY.md](ONE_COPY.md) (every database with its switch on serves agents, so a secret is kept once) is built in
 stages. Built: stage 1, the switch ("The switch" below), stage 2, every open database whose switch is on serving
-agents, and stage 3, standing permissions by database. Not built yet: Move. This section says what the code does today.
+agents, stage 3, standing permissions by database, and stage 4, Move ("Moving an item" under "Sharing"). This section
+says what the code does today.
 
 **Two databases open.** The session holds every open database (`openedFiles`), the current one first; the list and
 search are all of them. Unlocking opens the others in the list from their saved Touch ID unlocks, as it always did;
@@ -1164,6 +1179,8 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | Unlock coercion | Only the owner unlocks, in the lock screen; no message unlocks | |
 | A database kept unlocked on a Mac nobody sits at | Only a database agents may use, only while it is the only thing open; sleep, the screen lock, a user switch, logging out and Lock still lock it; sharing and standing permissions still decide what an agent gets; the pane says under the switch what the setting needs and what that costs | For jobs to run there the Mac stays logged in with no screen lock, so anyone who reaches it reaches everything on it (the account's files, keychain, browsers and keys), not only the open database; anyone with its login can use the open database; same-user code can turn the preference on |
 | A reference reaches the personal database | A reference reaches only what is shared in a database whose switch "Agents may use this database" is on; the switch is in the file, under its master key, off for a new database; a database whose switch is off serves nothing, whatever its sharing says; a standing permission is kept in the database that holds its items, names only those, and counts only while that database is open to agents; nothing about an item of one database is written into another's file | An owner who turns the personal database's switch on and shares from it opens what is shared there to agents, every use still asking. The owner who wants the hard boundary leaves the personal database's switch off, which is the default |
+| A second copy of a secret (one in the personal database, one in the agents database) | Sharing never copies; Move to Another Database… writes the destination first and then deletes the item from the source for good (not to its Recycle Bin), and its bytes leave the source file; an interrupted move leaves both copies, and agents get `duplicate`, never a value, until a second Move finishes | Backups and snapshot files of the source (`.snapshot`, `.before-merge-…`) hold the item until they are replaced; a copy of the source that never meets the others again keeps it |
+| A moved item comes back through a sync | The source records the move (`PasswordPie.MovedAway`, merged item by item in every build); a merge puts a version changed elsewhere after the move into the Recycle Bin and lists it as changed on both Macs; an unchanged copy loses it as a deletion; moving it back is recorded too, so an older copy cannot send it away again | The owner restores it from the Recycle Bin by hand: two live copies, and agents get `duplicate` for it |
 | A preference rewritten to open a database to agents | Whether agents may use a database is in its custom data, under the master key; no record or an unreadable one is off; the hint preference is never read to serve anything; the migration turns a switch on only where it finds no record and agents were in use, runs once, and writes an explicit off into other open databases that hold old sharing | Before the migration has run on a Mac, the preference naming the agents database decides which switch is turned on |
 | Prompt injection replaces a key through `save` (the next deploy goes to the attacker) | Every save is written only with the owner's Touch ID, in the window or from the list; no standing permission covers one; the window says new item or change and names the field; the value is not used until saved | The owner saves a value they did not expect |
 | An agent learns a value through `save` | A save's answer never says whether the value was the same; only shared items are found, and an unshared one answers as one that does not exist | none known |
@@ -1406,6 +1423,18 @@ only after the migration, while one with nothing of agents in it is not written;
 grants (read back from the file) and withdrawing an open window; the hint written on open and on a turn, removed
 with the database and dropped for a path not in the list; keep-unlocked not in force; and a save refused with nothing written. `KDBXMergeTests` covers the
 record's merge, also through `VaultMerge.merge` in both orders, and `AgentDatabaseAccessTests` the record itself.
+`MoveToDatabaseTests` in PasswordPieAppTests covers Move to Another Database… with real files and real sessions: the
+destination file holds the item (UUID, fields, attachment bytes) and the source file does not, not even in its Recycle
+Bin, and lists it in `DeletedObjects` and as moved away; the destination's file already holds the item when the
+source's write starts; a failed first write changes neither file, a failed second write leaves both, `use` answers
+`duplicate`, and a second Move finishes; with and without earlier versions; sharing by item, through a shared
+destination folder, and unshared into a database whose switch is off, still not served once it is turned on; the
+source's grants naming the item gone from its file and recorded as revoked, another item's grant kept with every
+field, a grant that also names another item ended whole and that item asked again, none in the destination; a `use` after the move served from the destination and asked; each refusal writing nothing; two sessions
+on two copies of the source for a change made elsewhere after the move (in the Recycle Bin on both, counted, listed as
+moved) and an unchanged copy (the item gone); a move back surviving a merge with a copy that says moved; and the
+window's sentences, its first choice and the names it gives two files of one name. `VaultMoveTests` in
+PasswordPieCoreTests covers the two halves and the merge rule on the documents.
 `KeepUnlockedTests` in PasswordPieCoreTests covers the policy (idle, the switches not weakening it, off
 unchanged); `ApprovalWithoutTouchIDTests` that the window's confirmation falls back to the login password.
 

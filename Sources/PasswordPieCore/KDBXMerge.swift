@@ -25,6 +25,8 @@ import Foundation
 // - Moving an item to the Recycle Bin is how PasswordPie deletes. An item changed on the other Mac after that move stays
 //   out of the bin, as an item changed after a `DeletedObjects` time stays in the database.
 // - The database's custom data is merged key by key and never last-writer-wins as a whole (`KDBXCustomDataMerge.swift`).
+// - An item the merged `PasswordPie.MovedAway` record marks moved to another database, and that is still here outside the
+//   Recycle Bin, goes into the Recycle Bin and is listed as changed on both Macs (docs/ONE_COPY.md, section 8).
 //
 // Everything is done on the decrypted XML documents. An element no rule names is never rewritten: it stays as the copy
 // merged into has it, or comes with the item version it belongs to. Attachments move with their item, into the binary
@@ -105,7 +107,7 @@ public enum VaultMerge {
 
     /// The vault's document with the model's edits applied, as a save would write it. A copy: the vault's own document
     /// is not touched.
-    private static func settledDocument(of vault: Vault) throws -> KDBXPreserve {
+    static func settledDocument(of vault: Vault) throws -> KDBXPreserve {
         guard let preserve = vault.preserve else {
             throw VaultMergeError("Only a KeePass .kdbx database that has been saved can be merged.")
         }
@@ -129,8 +131,8 @@ final class KDBXMerger {
 
     private var targetEntries: [UUID: XMLElement] = [:]
     private var targetGroups: [UUID: XMLElement] = [:]
-    private let targetPool: BinaryPool
-    private let sourcePool: BinaryPool
+    let targetPool: BinaryPool
+    let sourcePool: BinaryPool
     private var targetBin: XMLElement?
     private var sourceBin: XMLElement?
     private var targetTop: XMLElement?
@@ -153,7 +155,7 @@ final class KDBXMerger {
         var current = false
     }
 
-    private struct VersionKey: Hashable, Comparable {
+    struct VersionKey: Hashable, Comparable {
         var seconds: Int64
         var digest: String
 
@@ -191,7 +193,71 @@ final class KDBXMerger {
             }
         }
         applyDeletions(in: targetRoot, top: top)
-        mergeCustomData()
+        // The record first, then the rule with what both copies say, then the list of items changed on both.
+        let movedAway = MovedAwayRecord.merged(
+            customItems(of: target)[MovedAwayRecord.customDataKey]?.value,
+            customItems(of: source)[MovedAwayRecord.customDataKey]?.value
+        )
+        try keepMovedItemsAway(MovedAwayRecord(text: movedAway))
+        mergeCustomData(movedAway: movedAway)
+    }
+
+    // MARK: Items moved to another database
+
+    /// Every item the record marks moved away that is here outside the Recycle Bin goes into it: a change made on
+    /// another Mac after the move brought it back. It is listed as changed on both Macs, with the time of that version
+    /// and the time of the move. The place change is stamped with the later of the two, never the clock, so two Macs
+    /// doing the same merge write the same file. An item unchanged since the move was removed by `applyDeletions`.
+    private func keepMovedItemsAway(_ record: MovedAwayRecord?) throws {
+        guard let record else { return }
+        var found: [(id: UUID, entry: XMLElement, at: Int64)] = []
+        for (id, state) in record.states where state.away {
+            guard let entry = targetEntries[id], entry.parent != nil, !isTrashed(entry, bin: targetBin) else { continue }
+            found.append((id, entry, state.at))
+        }
+        guard !found.isEmpty else { return }
+        found.sort { $0.id.uuidString < $1.id.uuidString }
+        let bin: XMLElement
+        if let targetBin {
+            bin = targetBin
+        } else {
+            let latest = found.map { max(modified($0.entry), $0.at) }.max() ?? 0
+            let id = derivedRecycleBinID()
+            bin = try target.ensureRecycleBin(fallbackName: "", id: id, at: Date(timeIntervalSince1970: TimeInterval(latest)))
+            targetBin = bin
+            if let made = uuid(of: bin) { targetGroups[made] = bin }
+            touched = true
+        }
+        for (id, entry, at) in found {
+            let changed = modified(entry)
+            entry.detach()
+            place(entry: entry, in: bin)
+            let stamp = Date(timeIntervalSince1970: TimeInterval(max(changed, at)))
+            setTime("LocationChanged", of: entry, to: formatTime(stamp, like: timeText(entry, "LocationChanged") ?? target.timeSample))
+            touched = true
+            let item = VaultMergeReport.Item(
+                id: id,
+                title: title(of: entry),
+                kept: Date(timeIntervalSince1970: TimeInterval(changed)),
+                older: Date(timeIntervalSince1970: TimeInterval(at))
+            )
+            if let index = report.changedOnBoth.firstIndex(where: { $0.id == id }) {
+                report.changedOnBoth[index] = item
+            } else {
+                report.changedOnBoth.append(item)
+            }
+            conflicts.append(MergeConflictLog.Record(item: id, kept: changed, older: at))
+        }
+    }
+
+    /// A Recycle Bin this merge has to make gets the same UUID on every Mac: one derived from the root group's.
+    private func derivedRecycleBinID() -> UUID {
+        let root = targetTop.flatMap { uuid(of: $0) }?.uuidString ?? ""
+        var bytes = Array(SHA256.hash(data: Data("PasswordPie.RecycleBin \(root)".utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 
     private func index(_ group: XMLElement) {
@@ -452,7 +518,7 @@ final class KDBXMerger {
     }
 
     /// After the group's other items and before its subgroups, where KeePass apps write items.
-    private func place(entry: XMLElement, in group: XMLElement) {
+    func place(entry: XMLElement, in group: XMLElement) {
         let children = group.children ?? []
         if let last = children.lastIndex(where: { ($0 as? XMLElement)?.name == "Entry" }) {
             group.insertChild(entry, at: last + 1)
@@ -465,7 +531,7 @@ final class KDBXMerger {
 
     /// A copy of an element of the other document for ours: every attachment it names points into our binary pool,
     /// which gets the bytes if it does not have them. Nil for an attachment that names bytes the other file lacks.
-    private func cloned(_ element: XMLElement) throws -> XMLElement? {
+    func cloned(_ element: XMLElement) throws -> XMLElement? {
         guard let copy = element.copy() as? XMLElement else {
             throw KDBXError.xml("Could not copy an item.")
         }
@@ -628,11 +694,13 @@ final class KDBXMerger {
     /// record (`KDBXCustomDataMerge.swift`); then a standing permission whose request was rejected is revoked. Any other key is kept if only one copy has
     /// it; when both do, the later KDBX 4.1 `LastModificationTime` wins, and without one the choice is by value, so it
     /// is the same whichever copy is merged into which.
-    private func mergeCustomData() {
+    private func mergeCustomData(movedAway: String?) {
         let ours = customItems(of: target), theirs = customItems(of: source)
         for key in Set(ours.keys).union(theirs.keys).union(conflicts.isEmpty ? [] : [MergeConflictLog.customDataKey]).sorted() {
             let (mine, other) = (ours[key], theirs[key])
             switch key {
+            case MovedAwayRecord.customDataKey:
+                setCustomData(key, to: movedAway, ours: mine)
             case AgentSharingRecord.customDataKey:
                 setCustomData(key, to: AgentSharingRecord.merged(mine?.value, other?.value), ours: mine)
             case AgentAccessRecord.customDataKey:
@@ -724,7 +792,7 @@ final class KDBXMerger {
         preserve.document.rootElement().flatMap { direct($0, "Meta").first }
     }
 
-    private func uuid(of element: XMLElement) -> UUID? {
+    func uuid(of element: XMLElement) -> UUID? {
         direct(element, "UUID").first.flatMap { uuidFromBase64($0.stringValue ?? "") }
     }
 
@@ -733,7 +801,7 @@ final class KDBXMerger {
         direct(group, "UUID").first?.stringValue ?? ""
     }
 
-    private func title(of entry: XMLElement) -> String {
+    func title(of entry: XMLElement) -> String {
         let field = direct(entry, "String").first { direct($0, "Key").first?.stringValue == "Title" }
         return field.flatMap { direct($0, "Value").first }?.stringValue ?? ""
     }
@@ -784,7 +852,7 @@ final class KDBXMerger {
     }
 
     /// As the app reads it: in the group `Meta/RecycleBinUUID` names, or in one called "Recycle Bin".
-    private func recycleBin(of preserve: KDBXPreserve) -> XMLElement? {
+    func recycleBin(of preserve: KDBXPreserve) -> XMLElement? {
         guard let root = rootContainer(preserve) else { return nil }
         var groups: [XMLElement] = []
         var pending = direct(root, "Group")
@@ -801,7 +869,7 @@ final class KDBXMerger {
         (direct(group, "Name").first?.stringValue ?? "").caseInsensitiveCompare("Recycle Bin") == .orderedSame
     }
 
-    private func isTrashed(_ entry: XMLElement, bin: XMLElement?) -> Bool {
+    func isTrashed(_ entry: XMLElement, bin: XMLElement?) -> Bool {
         var current = entry.parent
         while let group = current as? XMLElement, group.name == "Group" {
             if group === bin || isNamedRecycleBin(group) { return true }
@@ -812,7 +880,7 @@ final class KDBXMerger {
 
     // MARK: Comparing versions
 
-    private enum DigestKind {
+    enum DigestKind {
         /// Everything of an item but its history, where it is, and its use counters.
         case content
         /// `content` and the modification time: one version of an item.
@@ -823,11 +891,11 @@ final class KDBXMerger {
         case group
     }
 
-    private func versionKey(_ entry: XMLElement, pool: BinaryPool) -> VersionKey {
+    func versionKey(_ entry: XMLElement, pool: BinaryPool) -> VersionKey {
         VersionKey(seconds: modified(entry), digest: digest(of: entry, pool: pool, kind: .version))
     }
 
-    private func digest(of element: XMLElement, pool: BinaryPool, kind: DigestKind) -> String {
+    func digest(of element: XMLElement, pool: BinaryPool, kind: DigestKind) -> String {
         var canon = Canon()
         for child in element.children ?? [] {
             guard let part = child as? XMLElement else { continue }
@@ -879,7 +947,7 @@ private func wholeSeconds(_ date: Date) -> Int64 {
 // MARK: Attachments
 
 /// The binaries of one file's inner header, in order, found by their content.
-private final class BinaryPool {
+final class BinaryPool {
     private var items: [(flags: UInt8, data: Data)] = []
     private var keys: [String] = []
     private var byKey: [String: Int] = [:]

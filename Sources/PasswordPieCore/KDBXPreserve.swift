@@ -121,6 +121,40 @@ final class KDBXPreserve: @unchecked Sendable {
         return values
     }
 
+    /// Sets one key of `Meta/CustomData`, or removes it when `value` is nil. Every other item is left as it is.
+    func setMetaCustomData(_ value: String?, forKey key: String) {
+        guard let file = document.rootElement() else { return }
+        let existing = direct(file, "Meta").first.flatMap { direct($0, "CustomData").first }
+        let item = existing.flatMap { custom in direct(custom, "Item").first { direct($0, "Key").first?.stringValue == key } }
+        guard let value else {
+            item?.detach()
+            return
+        }
+        if let item {
+            let node = direct(item, "Value").first ?? {
+                let created = leaf("Value", "")
+                item.addChild(created)
+                return created
+            }()
+            if node.stringValue != value { node.stringValue = value }
+            return
+        }
+        let meta = direct(file, "Meta").first ?? {
+            let created = XMLElement(name: "Meta")
+            file.insertChild(created, at: 0)
+            return created
+        }()
+        let custom = existing ?? {
+            let created = XMLElement(name: "CustomData")
+            meta.addChild(created)
+            return created
+        }()
+        let created = XMLElement(name: "Item")
+        created.addChild(leaf("Key", key))
+        created.addChild(leaf("Value", value))
+        custom.addChild(created)
+    }
+
     /// Makes `Meta/CustomData` hold exactly `values`. Items keep their place; new ones go last.
     private func applyMetaCustomData(_ values: [String: String]) {
         guard let file = document.rootElement() else { return }
@@ -784,7 +818,8 @@ final class KDBXPreserve: @unchecked Sendable {
         return try group(at: model.groupPath, fallbackName: fallbackName)
     }
 
-    private func group(at path: [String], fallbackName: String) throws -> XMLElement {
+    /// The group at `path` below the root group, made where missing. Never one inside the Recycle Bin.
+    func group(at path: [String], fallbackName: String) throws -> XMLElement {
         var current = try firstRootGroup(fallbackName: fallbackName)
         for component in path {
             if let child = direct(current, "Group").first(where: { groupName($0) == component && !isRecycleGroup($0) }) {
@@ -810,6 +845,12 @@ final class KDBXPreserve: @unchecked Sendable {
     }
 
     private func ensureRecycleBin(fallbackName: String) throws -> XMLElement {
+        try ensureRecycleBin(fallbackName: fallbackName, id: nil, at: nil)
+    }
+
+    /// The Recycle Bin, made when the database has none. `id` and `at`, when given, are the new group's UUID and times
+    /// and the time the database says its bin changed, so two Macs that make it the same way write the same file.
+    func ensureRecycleBin(fallbackName: String, id newID: UUID?, at time: Date?) throws -> XMLElement {
         if let id = recycleBinID(), let found = findGroup(uuid: id) {
             return found
         }
@@ -821,23 +862,27 @@ final class KDBXPreserve: @unchecked Sendable {
             return named
         }
         let parent = try firstRootGroup(fallbackName: fallbackName)
-        let bin = makeGroup(named: "Recycle Bin")
+        let bin = makeGroup(named: "Recycle Bin", id: newID, at: time)
         parent.addChild(bin)
         let id = direct(bin, "UUID").first?.stringValue ?? base64UUID(UUID())
         try setMeta("RecycleBinUUID", id, replacing: true)
         try setMeta("RecycleBinEnabled", "True", replacing: false)
-        let sample = firstTimeText(named: "LastModificationTime")
-        try setMeta("RecycleBinChanged", formatTime(Date(), like: sample), replacing: true)
+        try setMeta("RecycleBinChanged", formatTime(time ?? Date(), like: firstTimeText(named: "LastModificationTime")), replacing: true)
         return bin
     }
 
-    private func makeGroup(named name: String) -> XMLElement {
+    private func makeGroup(named name: String, id: UUID? = nil, at time: Date? = nil) -> XMLElement {
         let group = XMLElement(name: "Group")
-        group.addChild(leaf("UUID", base64UUID(UUID())))
+        group.addChild(leaf("UUID", base64UUID(id ?? UUID())))
         group.addChild(leaf("Name", name))
         group.addChild(leaf("IconID", "48"))
-        group.addChild(timesElement(sample: firstTimeText(named: "LastModificationTime")))
+        group.addChild(timesElement(sample: firstTimeText(named: "LastModificationTime"), at: time ?? Date()))
         return group
+    }
+
+    /// A time as this database writes them: base64 seconds in KDBX 4, ISO 8601 in a file that already writes those.
+    var timeSample: String? {
+        firstTimeText(named: "LastModificationTime") ?? (version < 0x00040000 ? "1970-01-01T00:00:00Z" : nil)
     }
 
     private func findGroup(uuid: UUID) -> XMLElement? {
@@ -927,8 +972,8 @@ final class KDBXPreserve: @unchecked Sendable {
         }
     }
 
-    private func timesElement(sample: String?) -> XMLElement {
-        let now = formatTime(Date(), like: sample)
+    private func timesElement(sample: String?, at time: Date = Date()) -> XMLElement {
+        let now = formatTime(time, like: sample)
         let times = XMLElement(name: "Times")
         for name in ["CreationTime", "LastModificationTime", "LastAccessTime", "ExpiryTime"] {
             times.addChild(leaf(name, now))
@@ -939,7 +984,7 @@ final class KDBXPreserve: @unchecked Sendable {
         return times
     }
 
-    private func firstTimeText(named name: String) -> String? {
+    func firstTimeText(named name: String) -> String? {
         guard let root = document.rootElement() else { return nil }
         var found: String?
         walkElements(root) { element in

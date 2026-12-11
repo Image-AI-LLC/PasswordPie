@@ -86,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var aboutWindow: NSWindow?
     private var chromeReviewWindow: NSWindow?
     private var changedOnBothWindow: NSWindow?
+    private var moveWindow: NSWindow?
     /// Looks at the open databases' files, so a file a sync tool replaced is read again (docs/UX.md, "The same database
     /// on two Macs").
     private var fileWatcher: DatabaseFileWatcher?
@@ -242,6 +243,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 #endif
                 self?.largeTypeWindow?.close()
                 self?.largeTypeWindow = nil
+                // The Move window names the item and both databases.
+                self?.moveWindow?.close()
                 // The bubble names an account.
                 self?.linkBubble.dismiss(animated: false)
                 let pinned = Array(self?.pinnedAccounts.values.map(\.panel) ?? [])
@@ -285,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isIdleForUpdate: Bool {
         guard session.locked, !session.unlocking, !panelController.isVisible, !otpScan.isWaiting, pinnedAccounts.isEmpty,
               NSApp.modalWindow == nil, !session.touchIDBusy, !NSApp.isHidden else { return false }
-        let windows = [editorWindow, preferencesWindow, aboutWindow, chromeReviewWindow, changedOnBothWindow, paywallWindow, scanWindow, passwordChangeWindow, largeTypeWindow]
+        let windows = [editorWindow, preferencesWindow, aboutWindow, chromeReviewWindow, changedOnBothWindow, moveWindow, paywallWindow, scanWindow, passwordChangeWindow, largeTypeWindow]
         return !windows.contains { $0?.isVisible == true }
     }
     #endif
@@ -766,6 +769,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         syncSwitcherPresence()
     }
 
+    /// Move to Another Database… for one item (docs/UX.md, "Move an item to another database"). One at a time: asking
+    /// for another item's replaces the window.
+    func showMoveToDatabase(_ listID: UUID) {
+        moveWindow?.close()
+        let model = MoveSheetModel(session: session, listID: listID)
+        let host = NSHostingController(rootView: MoveSheet(model: model) { [weak self] in
+            self?.moveWindow?.close()
+        })
+        host.sizingOptions = [.preferredContentSize]
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable]
+        window.title = MoveWording.windowTitle
+        window.applyWarmTitlebar()
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.center()
+        moveWindow = window
+        panelController.hide(refocusPrevious: false)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        syncSwitcherPresence()
+    }
+
     func showAbout() {
         if aboutWindow == nil {
             let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -813,6 +839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if window === paywallWindow { paywallWindow = nil }
         if window === chromeReviewWindow { chromeReviewWindow = nil }
         if window === changedOnBothWindow { changedOnBothWindow = nil }
+        if window === moveWindow { moveWindow = nil }
         #if PP_DIRECT
         if window === passwordChangeWindow {
             passwordChangeWindow = nil
@@ -845,7 +872,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// In the ⌘Tab switcher and the Dock while Preferences is open (`SwitcherPresence`).
     private func syncSwitcherPresence() {
-        let others = [editorWindow, aboutWindow, chromeReviewWindow, changedOnBothWindow, paywallWindow]
+        let others = [editorWindow, aboutWindow, chromeReviewWindow, changedOnBothWindow, moveWindow, paywallWindow]
         switcherPresence.sync(preferencesOpen: preferencesWindow != nil, otherWindowOpen: others.contains { $0 != nil })
     }
 

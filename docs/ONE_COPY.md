@@ -1,9 +1,10 @@
 # One copy of each secret: technical design
 
-Status: design, 2026-12-11. Stages 1 (section 1, the switch), 2 (every database with its switch on: sections 2, 3,
-4, 6 and 9) and 3 (section 5, standing permissions) are built; stage 4 is not yet. It is built in four
-stages, each a pull request of its own ("Stages"). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) stay the as-built references and change with each stage; when
-the last stage has merged, this file is kept as the record of why the pieces are the way they are.
+Status: built, 2026-12-11, in four stages, each a pull request of its own ("Stages"): 1 (section 1, the switch), 2
+(every database with its switch on: sections 2, 3, 4, 6 and 9), 3 (section 5, standing permissions by database) and 4
+(sections 7 and 8, Move). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) are the as-built references; this file is kept as
+the record of why the pieces are the way they are. Where building found the design short, the sections below say so
+under "As built".
 
 Direct download only, like the rest of agent access, except the two merge rules ("In the core library"), which every
 build carries.
@@ -237,6 +238,32 @@ Refused: a destination that is a copy of the source (the same root group), a des
 different version of the item, an item in the Recycle Bin, a Chrome login, a source or destination that is not a
 KeePass database saved in place.
 
+As built:
+
+- **Attachments it cannot carry are refused.** An attachment is carried as a merge carries one: its bytes are copied
+  into the destination's own list of binaries. A reference to bytes the file does not hold, or a file (source or
+  destination) that also keeps KDBX 3 `Meta/Binaries`, which a reference could mean instead, refuses the move before
+  anything is written (`attachmentsNotSupported`). An attachment held in an earlier version only moves with the
+  current version only.
+- **The bytes leave the source.** Attachment bytes that only the moved item (and its earlier versions) named are taken
+  out of the source file with it, and the other items' references renumbered: one copy of a key file, not a second one
+  nothing points at. Bytes another item names, in the Recycle Bin too, stay.
+- **A record of moved items this version cannot read refuses the move** (`unreadableRecord`): the move could not be
+  recorded, so the item could come back. The same holds for the destination's record (`unreadableRecordThere`): the
+  item could not be noted as back there, and a version that reads the record would put it in the Recycle Bin.
+- **`PreviousParentGroup` is not carried**: it names a group of the source's tree, which means nothing in the
+  destination.
+- The app checks everything a dry run of the first half can find before any file is written, so the owner sees a
+  refusal in the window, not after one file changed. The second half is not tried again by itself: a failed second
+  write is finished by choosing Move again.
+- An item counts as shared in the source only while the source's switch is on: ticks in a database agents may not use
+  do not become a share in the destination. A stale shared record for the item's UUID in the destination is marked
+  unshared when the item was not shared, so the item arrives as the window said.
+- A standing permission of the source that names the item is removed whole, as unsharing removes one, even when it also
+  names other items of the source (section 5: one grant names every secret of a request in its database). Those items
+  ask again. Nothing is written into the destination's grants.
+- No Touch ID for a move, for the reason in decision 9.
+
 ## 8. A moved item does not come back
 
 A deletion loses against a later change in KeePass merging, and in ours: an item changed on the other Mac after it was
@@ -253,7 +280,8 @@ database writes `away: false` with the new time, so an older copy of the file ca
 that is in the merged database outside the Recycle Bin is moved into the Recycle Bin, and listed among the items
 changed on both Macs (`MergeConflictLog`), with the time of the version that came back and the time of the move. The
 place change is stamped with the later of those two times, not the clock, so two Macs that do the same merge write the
-same file.
+same file. A database without a Recycle Bin gets one from the merge, with a UUID derived from its root group's and the
+same times, so two Macs that make it the same way make the same group, not two bins.
 
 The owner sees "1 item was changed on both Macs"; the list says the item was moved to another database and that a
 change made after that is in the Recycle Bin, with its fields' names under History as for any item. Carrying the

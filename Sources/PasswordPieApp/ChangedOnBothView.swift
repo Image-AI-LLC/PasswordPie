@@ -35,6 +35,9 @@ struct ChangedOnBothView: View {
     }
 
     static func summary(of item: ChangedOnBothItem) -> String {
+        if item.movedAway {
+            return "Moved to another database on \(when(item.older)). A change made after that, of \(when(item.kept)), is in the Recycle Bin."
+        }
         let versions = "the change of \(when(item.kept)). In its history: the change of \(when(item.older))."
         return item.trashed ? "In the Recycle Bin, as of " + versions : "Now: " + versions
     }

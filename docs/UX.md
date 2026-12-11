@@ -2645,6 +2645,8 @@ read.
 | An item moved to the Recycle Bin | Nothing | In the Recycle Bin on both |
 | An item moved to the Recycle Bin | The same item changed after that | It stays, with the change. Changed before that: it is in the Recycle Bin, with the change in its history, and listed (below) as being in the Recycle Bin |
 | An item deleted for good in another KeePass app | Nothing, or a change made before the deletion | Gone on both |
+| An item moved to another database ("Move an item to another database") | Nothing | Gone on both |
+| An item moved to another database | The same item changed after that | In the Recycle Bin on both, and listed (below) as moved |
 | An item moved to another folder, a folder renamed or added | Nothing | Moved, renamed, added |
 | An attachment added or replaced | Nothing | The item has it |
 
@@ -2666,7 +2668,9 @@ the search field says how many, on each of your Macs, once. **Review** opens the
   differ from the item as it is now. Values are not shown. **Restore** makes that version the item again; the version
   it replaces goes into the history, so Restore can be taken back the same way. A version whose fields are the item's
   own has nothing to restore, and an item the other Mac moved to the Recycle Bin after your change is listed as being
-  there;
+  there. An item moved to another database that a change on the other Mac brought back says so: "Moved to another
+  database on <the time of the move>. A change made after that, of <the time of that change>, is in the Recycle
+  Bin.";
 - **Show Item** opens the item's details.
 
 **×** on the line dismisses it. The list stays in the gear menu as **Changed on Both Macs…** while the database has any
@@ -2955,6 +2959,109 @@ Two databases, `Personal.kdbx` and `Agents.kdbx`, each with its own master passw
    after inactivity to 1 minute, and wait two minutes: still unlocked. Lock the screen (⌃⌘Q) and log back in: locked.
 7. On that Mac, run step 3's command over SSH and approve over Screen Sharing with the login password. From the first
    Mac, the SSH line above shows the request.
+
+## Move an item to another database
+
+**In one line:** an item in the wrong database moves to the other one, as one item: never a copy in each.
+
+**What you see:** **Move to Another Database…** on the **database** line of an item's details, while two KeePass
+databases are open.
+
+### The problem
+
+With two databases open (above), a token you also want agents to use is often in the personal one. Making it again in
+the agents database by hand leaves two copies: a change to one is not a change to the other, and the old one is still
+there for anyone who finds it. The technical design is [ONE_COPY.md](ONE_COPY.md).
+
+### What happens now
+
+**The action.** The **database** line of an item's details (shown while more than one database is open) has **Move to
+Another Database…** when the item is stored in a KeePass database and another KeePass database is open. Not for a
+Chrome login (save it first), not for an item in the Recycle Bin, and not while the item is open in the editor.
+
+**The window**, titled **Move to Another Database**:
+
+- **To**: the other open database, or a menu of them when there are more, each named as Preferences names it (two
+  files of one name with their folder). Under it: "It keeps its folder, Work /
+  Servers, made there if it is missing." (or "It stays at the top level.").
+- **With its earlier versions** or **The current version only**. Under them: "The current version only leaves its
+  earlier versions and previous passwords behind: they are deleted with the item from Personal.kdbx." The current version
+  only is chosen at first when the database it goes to is the one new items agents save go to and agents may use it:
+  earlier versions hold old passwords, and that database may be on a Mac nobody sits at. Otherwise, with its earlier
+  versions.
+- **For agents** (the downloaded app), one sentence, then "Standing permissions for it end; an agent asks once more.":
+
+  | The item | In the other database | The sentence |
+  |---|---|---|
+  | Shared (on its own, or by its folder) | Agents may use it | "Agents can still ask for it: it will be shared in Agents.kdbx." |
+  | Shared or not | Agents may use it, and its folder there is shared | "Agents can ask for it in Agents.kdbx: the folder Agents is shared there." |
+  | Shared or not | Agents may not use it | "Agents may not use Agents.kdbx, so it will not be shared there." When its folder there is shared: "Once they may, the folder Agents shares it." |
+  | Not shared | Agents may use it, its folder is not shared there | "It is not shared with agents, here or there." |
+
+  An item counts as shared when agents may use its database now; ticks in a database whose switch is off do not move.
+- When agents may use the other database, one line of advice: "For an account you also use yourself, make a separate
+  token for agents instead of moving the account's own password to a Mac nobody sits at."
+- **Cancel** and **Move**. No Touch ID: moving hands nothing out by itself, as sharing does not.
+
+Something that stops the move is said in the window before anything is written, with **Move** grey:
+
+| When | The window says |
+|---|---|
+| The other database is a copy of this one (the same file twice in the list) | "Agents.kdbx is a copy of this database, not another one." |
+| The other database already has another version of the item | "Agents.kdbx already has another version of this item. Keep one of the two first." |
+| An attachment that cannot be carried (a reference to bytes the file does not hold, or an older KeePass file's attachment list) | "An attachment of this item cannot be carried into another database." |
+| The database holds a record of moved items from a newer PasswordPie | "This database has a record of moved items from a newer PasswordPie. Update PasswordPie to move items out of it." |
+| The destination holds a record of moved items from a newer PasswordPie | "Agents.kdbx has a record of moved items from a newer PasswordPie. Update PasswordPie to move items into it." |
+| A database that is not a KeePass .kdbx saved in place (an import not yet saved) | "Only an item of a KeePass database can be moved, and only into another one." |
+
+**Move.** The item goes to the other database with the same identity, its fields, attachments, tags and icon, and its
+earlier versions if chosen. That database is written first. Only once its file holds the item is this one written: the
+item is deleted here for good (not put in the Recycle Bin, which would be a second copy), and PasswordPie notes in the
+file that it was moved. The window then says "Moved to Agents.kdbx." with **Show Item** and **Done**. The menu lists the
+item under its new database, and its details say so.
+
+**Agents.** As the table said. A standing permission naming the item ends, in this database's file, recorded as revoked
+so another Mac's copy does not bring it back. One that also covered other items of this database ends too, so those ask
+once more as well, as when an item is unshared. None is made in the other database, so the next use asks. A save an
+agent proposed for the item and that waits says the item is no longer there, and offers Reject, as for any item that
+went away.
+
+**When a write fails.** If the other database cannot be written: "Nothing was moved: Agents.kdbx could not be saved."
+If it was written and this one cannot be: "“Token” is in Agents.kdbx now, but Personal.kdbx could not be saved, so it
+is still there too. Choose Move to Another Database… again to finish. Until then agents are given neither copy." Moving
+again finds the item already there and only removes it here.
+
+**Moving it back** works the same way, and PasswordPie notes that it came back, so an older copy of the file cannot
+send it away again.
+
+**On another Mac.** The database the item left travels to your other Macs (The same database on two Macs). A copy there
+that still has the item unchanged loses it at the next merge. A change made there after the move does not bring the
+item back as a second live copy: the merge puts that version in the Recycle Bin, the line under the search field counts
+it ("1 item was changed on both Macs"), and Review says "Moved to another database on …. A change made after that, of
+…, is in the Recycle Bin." Carrying that change over to the moved item is yours to do. The item in the other database is
+not touched.
+
+### When it does not apply
+
+- **The App Store app** has no agents, so the window has no agents sentence and no advice; the move is the same.
+- **Files from before.** `Personal.kdbx.snapshot` and the files kept before a merge still hold the item until they are
+  replaced, and a copy of the database that never meets the others again keeps it.
+- **The list of items changed on both Macs** is for the current database. A moved item that came back in another open
+  database is on that database's list.
+
+### Demo script
+
+`Personal.kdbx` (current) with **Work / Token**, shared with agents, and `Agents.kdbx` open beside it with agents
+allowed to use both; new items agents save go to `Agents.kdbx`.
+
+1. Open the details of Token: the **database** line says Personal.kdbx and has **Move to Another Database…**.
+2. Click it. **To** says Agents.kdbx, "It keeps its folder, Work, made there if it is missing.", **The current version
+   only** is chosen, and "Agents can still ask for it: it will be shared in Agents.kdbx." Click **Move**.
+3. "Moved to Agents.kdbx." **Show Item**: its details say **database** Agents.kdbx. Search shows it once.
+4. `passwordpie run --env T=pp://Work/Token -- sh -c 'echo "$T"'` asks once more, then prints the concealed
+   value.
+5. On a second Mac with an older copy of `Personal.kdbx`, change Token there and let the file travel: on both
+   Macs it is in Personal.kdbx's Recycle Bin, and Review says it was moved.
 
 ## Agents save a new secret
 
