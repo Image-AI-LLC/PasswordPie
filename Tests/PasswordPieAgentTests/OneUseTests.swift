@@ -253,9 +253,11 @@ final class OneUseTests: XCTestCase {
     // MARK: 7 and 30 days
 
     func testALastingPermissionCoversRunsAndSaysWhereItWasApproved() async throws {
-        let (m2, _, _) = worker()
+        let (m2, store, _) = worker()
         let record = try await recorded(m2)
         let approved = try await approve(record, .days7, on: pro())
+        // After a merge the app reads the grants before it looks at the answers.
+        XCTAssertEqual(store.inForceByDatabase.flatMap(\.grants).count, 1)
         let grant = try XCTUnwrap(grants.all.first)
         XCTAssertEqual(grant.mac, "m2", "for the Mac that asked")
         XCTAssertEqual(grant.approvedOn, "pro")
@@ -274,11 +276,13 @@ final class OneUseTests: XCTestCase {
     }
 
     func testALastingApprovalSeenTooLateByAGrantCheckIsLoggedAsTooLate() async throws {
-        let (m2, _, _) = worker()
+        let (m2, store, _) = worker()
         let record = try await recorded(m2)
         _ = try await approve(record, .days7, on: pro())
-        // First seen here, by a run, 50 hours after it was asked: it counts for nothing, and says so once.
+        // First seen here, by reading the grants after a merge, 50 hours after it was asked: it counts for nothing, and
+        // says so once.
         now = now.addingTimeInterval(50 * 3600)
+        XCTAssertTrue(store.inForceByDatabase.isEmpty)
         let run = await m2.handle(job(), from: caller)
         XCTAssertNotNil(run.errorCode)
         await m2.expireWaitingRequests()
