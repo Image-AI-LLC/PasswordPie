@@ -434,6 +434,24 @@ final class AgentsDatabaseTests: XCTestCase {
         XCTAssertEqual(byPath.secrets?.first?.value, agentsValue)
     }
 
+    /// A save kept in two copies of one file is listed once, in the Agents pane's waiting saves too.
+    func testASaveKeptInTwoCopiesIsListedOnce() async throws {
+        let session = try await twoCopies()
+        let (access, _) = try access(session) { $0.later() }
+        let kept = AgentProposal(
+            id: "a0000001", created: Date(), mac: "this-mac", agent: "claude", agentName: "claude", signature: "s", project: "/p", reason: nil, via: nil,
+            item: nil, folder: ["Agents"], title: "Twice", field: .password, change: .newItem, value: Data("v".utf8)
+        )
+        let first = await access.saves.propose(kept, in: agents.path)
+        let second = await access.saves.propose(kept, in: copy.path)
+        XCTAssertEqual(first, .kept)
+        XCTAssertEqual(second, .kept)
+        await session.savesSettled()
+        access.refreshSaves()
+        XCTAssertEqual(access.saves.proposals?.map(\.id), [kept.id])
+        XCTAssertEqual(access.waitingSaves.map(\.id), [kept.id])
+    }
+
     /// A byte-for-byte copy of Agents.kdbx, current and the only one open; Agents.kdbx in the list, closed.
     private func copyAlone() async throws -> VaultSession {
         let session = twoDatabases()

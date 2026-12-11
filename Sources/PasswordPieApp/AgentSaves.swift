@@ -20,9 +20,13 @@ final class AgentSaves: AgentSaveStore {
     var proposals: [AgentProposal]? {
         guard let session, !session.agentOpenDatabases.isEmpty else { return nil }
         let now = clock()
-        return session.agentOpenDatabases.flatMap { path in
+        let all = session.agentOpenDatabases.flatMap { path in
             session.agentCustomData(in: path).map { AgentProposals(customData: $0).current(now: now) } ?? []
-        }.sorted { $0.created < $1.created }
+        }
+        // Two copies of one file keep the same proposals: each is listed once, waiting if it waits in either copy.
+        var seen = Set<String>()
+        let once = (all.filter { $0.state == .pending } + all.filter { $0.state != .pending }).filter { seen.insert($0.id).inserted }
+        return once.sorted { $0.created < $1.created }
     }
 
     func proposals(in database: String?) -> [AgentProposal]? {
