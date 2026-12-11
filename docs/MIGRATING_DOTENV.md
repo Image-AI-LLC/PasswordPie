@@ -183,8 +183,12 @@ On the second Mac (one that runs agents and scheduled jobs with nobody at it):
    the like), so one given to the same command typed in a terminal with another `PATH` does not cover the scheduled
    run, which then asks once.
 7. A job that no standing permission covers opens the approval window on this Mac and waits two minutes, then fails
-   with `timeout`. Approving from your own Mac without going to this Mac's screen is not built yet: run such a job
-   again while you are connected, and give it a standing permission.
+   with `timeout`. To approve it from your own Mac instead, turn on **Ask on my other Macs when nobody answers here**
+   in Preferences > Agents on this Mac (off by default). Then that job stops with exit code 81 (`asked-owner`), the
+   request travels to your Mac in the file, and you allow it there in Preferences > Agents > **Requests from other
+   Macs**; once the file is back here, the job's next run passes. This is for a job that runs again from the same
+   project folder: a job that has exited is not started again, a job in a fresh git worktree asks again, and nothing
+   arrives until the file has travelled both ways. Only a `passwordpie run` with masking on is passed on this way.
 8. A key an agent makes here (`some-command | passwordpie save pp://Agents/…`) waits under **Saves waiting for you**,
    in the file: you can save it from Preferences > Agents on either Mac, with Touch ID on yours. Until then no agent can
    use it.
@@ -207,6 +211,25 @@ copies of one database (`SecretsAcrossMacsAcceptanceTests`); these are the parts
 | 5 | Let a job with a standing permission given on the worker run at night | It ran (Activity: "allowed by 7 days, this project"); nobody was asked |
 | 6 | Ask an agent on the worker to make a key with `openssl rand -hex 32` and save it with `passwordpie save` | Its transcript says `pending` and an id, never the value; Saves waiting for you on your Mac; after **Save** it is on both Macs |
 | 7 | Run each project with `passwordpie run --env-file .env.pp` | It works; the folder of `.env` files is no longer read |
+
+### Approving a request from your Mac
+
+With **Ask on my other Macs when nobody answers here** on, on the worker (step 7). The worker is called the M2 here and
+your Mac the MacBook Pro; both have 0.4.0 and the agents database open, and the sync tool is on. Use a project on the
+M2 with a script, `Scripts/nightly.sh`, holding `echo "$T" | wc -c`, and an item shared with agents that no standing
+permission covers: Agents/Token here.
+
+| | On | Do | Expect |
+|---|---|---|---|
+| 1 | M2 | Over SSH: `cd` into the project, then `passwordpie run --env T=pp://Agents/Token -- Scripts/nightly.sh`. Do not answer the window | After 2 minutes: "PasswordPie: Nobody answered on this Mac in 2 minutes, so the request was passed to the owner's other Macs (request …)". `echo $?` prints 81. `passwordpie status` lists the request as `waiting`. No permission is listed in Preferences > Agents |
+| 2 | MacBook Pro | Wait for the file to arrive | The menu-bar icon has its dot; the panel says "1 request from another Mac is waiting". No window opens |
+| 3 | MacBook Pro | **Review** | Preferences > Agents > Requests from other Macs: one row, the M2, the time, `Scripts/nightly.sh`, the project and 1 secret. The dot is gone |
+| 4 | MacBook Pro | **Review…** | The dialog names the M2, says nobody answered there, lists Token, and shows the text of `Scripts/nightly.sh` under **What will run**. **Allow Once** is there; 7 and 30 days, when grey, say why |
+| 5 | MacBook Pro | **Allow Once**, Touch ID | The row leaves the list; the approval is listed under the M2 with **Revoke** |
+| 6 | M2 | Wait for the file to arrive, then run step 1's command again | No window; the script prints the token's length. Activity: "allowed by once, approved on MacBook Pro". `passwordpie status` lists the request as `used` |
+| 7 | M2 | Run it once more, and do not answer | The window opens again; after 2 minutes the same line with a new request number, exit 81 |
+| 8 | MacBook Pro | When that file arrives, **Reject** the new row | It leaves the list. Back on the M2, the same command answers `timeout` for 7 days, with a line saying the owner rejected it |
+| 9 | both | The search of check 4 in the table of seven checks above, with the made-up value in Agents/Token | Nothing found but the files of step 9 not yet deleted |
 
 ## 9. Delete the plain files
 
@@ -236,3 +259,5 @@ Only when step 3 printed only `same`, every project runs from its `.env.pp`, and
 | "Agents.kdbx cannot be read" under the search field | The master password changed on the other Mac: lock, and unlock with the new one |
 | "Possible copy: Agents 2.kdbx" | A file you or Finder may have made: **Merge…** if it is the other Mac's, else leave it |
 | A job on the worker fails with `timeout` at night | No standing permission given on that Mac covers it (step 7) |
+| A job on the worker exits 81 (`asked-owner`) | Nobody answered there, and the request was passed to your Mac: allow it in Preferences > Agents > Requests from other Macs, and its next run passes once the file is back (step 7) |
+| You allowed a request, and the job still asks | The file has not come back yet; the worker is locked or asleep; the script changed since it asked; or the job ran from another folder. The approval also stops counting when the worker first sees it more than 49 hours after the job last asked |

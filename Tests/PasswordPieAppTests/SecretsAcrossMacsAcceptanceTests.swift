@@ -151,7 +151,8 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
     }
 
     /// Agent access on one Mac, wired as the app wires it, with a window that `choose` answers. `shown` counts windows.
-    private func access(_ session: VaultSession, mac: String, choose: @escaping (AgentApprovalModel) -> Void) throws -> (AgentAccess, () -> Int) {
+    private func access(_ session: VaultSession, mac: String, macName: String? = nil,
+                        choose: @escaping (AgentApprovalModel) -> Void) throws -> (AgentAccess, () -> Int) {
         let suite = "across-macs-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
@@ -167,6 +168,7 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
             session: session, defaults: defaults, socketPath: socketFolder.appendingPathComponent("\(mac).sock").path,
             logURL: session.databaseURL.deletingLastPathComponent().appendingPathComponent("agent-activity.jsonl"),
             approver: approver, confirmation: Confirms(), hasPremium: { true }, mac: mac,
+            macName: { macName ?? Host.current().localizedName ?? "this Mac" },
             linkFolder: directory.appendingPathComponent("\(mac)-bin")
         )
         access.setEnabled(true)
@@ -349,6 +351,104 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
         XCTAssertEqual(resend.by, "7 days, this project")
         XCTAssertEqual(m2Shown(), 2)
         XCTAssertTrue(m2.keepsAgentDatabaseUnlocked, "reading the MacBook Pro's file did not lock it")
+        try assertPlantedValueOnlyEncrypted()
+    }
+
+    // MARK: 5b. A request nobody answered on the M2
+
+    /// The M2's setting **Ask on my other Macs when nobody answers here** is on. A night job asks for a secret no
+    /// permission covers; nobody answers the window on the M2, so the request is written into the database and the job
+    /// hears `asked-owner`. The file travels to the MacBook Pro, which lists the request with the script's text; the owner
+    /// allows it once there (Touch ID). The file travels back; the job's next run passes with no window, and the run after
+    /// it asks again (docs/WAITING_REQUESTS.md, "Tests", the row "The owner's acceptance").
+    func testFiveBARequestNobodyAnsweredOnTheM2IsApprovedOnceOnTheMacBookPro() async throws {
+        let (macbook, m2) = try await twoMacs()
+        m2.agentAccessOn = true
+        m2.setKeepAgentDatabaseUnlocked(true)
+        m2.saveEditing(entry("Deploy", password: planted))
+        await m2.savesSettled()
+
+        // The program rule binds a script's content only inside the project as written: the real path, not /var's link.
+        let linked = try project("nightly-ask")
+        let resolved = try XCTUnwrap(realpath(linked.path, nil))
+        let nightly = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+        free(resolved)
+        let marker = "NIGHTLY-SCRIPT-\(UUID().uuidString.prefix(8))"
+        try "#!/bin/sh\n# \(marker)\necho deploy\n".write(to: nightly.appendingPathComponent("Scripts/nightly.sh"), atomically: true, encoding: .utf8)
+        let deploy = [AgentSecretRequest(name: "DEPLOY_TOKEN", ref: "pp://Agents/Deploy", delivery: .env)]
+        func job() -> AgentRequest {
+            var request = use(deploy, in: nightly)
+            request.version = AgentConstants.protocolVersion
+            return request
+        }
+
+        // Nobody is at the M2: its window is never answered, and stands for 2 minutes in a fraction of a second.
+        let (m2Access, m2Shown) = try access(m2, mac: "m2", macName: "M2") { _ in }
+        m2Access.broker.approvalSeconds = 0.2
+        m2Access.setAskOtherMacs(true)
+
+        let night = await m2Access.broker.handle(job(), from: caller(in: nightly))
+        XCTAssertEqual(night.errorCode, .askedOwner, night.detail ?? "")
+        XCTAssertEqual(AgentErrorCode.askedOwner.exitCode, 81)
+        XCTAssertNil(night.secrets)
+        XCTAssertEqual(m2Shown(), 1, "the window opened on the M2 and nobody answered")
+        XCTAssertTrue(AgentGrants(customData: try onDisk(m2File).customData).all.isEmpty, "no permission exists")
+        let shortID = try XCTUnwrap(night.request)
+
+        // The sync tool carries the M2's file to the MacBook Pro.
+        await m2.savesSettled()
+        let recorded = AgentWaitingRequests(customData: try onDisk(m2File).customData).all
+        XCTAssertEqual(recorded.map(\.state), [.waiting])
+        XCTAssertEqual(recorded.first?.shortID, shortID)
+        try await carry(from: m2File, to: macbookFile, then: macbook)
+
+        // The MacBook Pro lists it, says so once, and shows the script's text.
+        let (macbookAccess, macbookShown) = try access(macbook, mac: "macbook", macName: "MacBook Pro") { _ in
+            XCTFail("no window opens on the MacBook Pro")
+        }
+        macbookAccess.refreshRequests(force: true)
+        let row = try XCTUnwrap(macbookAccess.otherMacRequests.first, "the M2's request is listed on the MacBook Pro")
+        XCTAssertEqual(macbookAccess.otherMacRequests.count, 1)
+        XCTAssertEqual(row.record.shortID, shortID)
+        XCTAssertEqual(row.record.ask.macName, "M2")
+        XCTAssertEqual(row.record.ask.command, "Scripts/nightly.sh")
+        XCTAssertEqual(macbookAccess.unannouncedRequests, 1, "the dot")
+        XCTAssertEqual(PanelController.noticeLine(chromeBatch: nil, mergeNotice: nil, requests: macbookAccess.unannouncedRequests)?.summary,
+                       "1 request from another Mac is waiting")
+        let review = macbookAccess.review(row)
+        XCTAssertEqual(review.rows?.map(\.title), ["Deploy"], "read from the MacBook Pro's copy of the item")
+        let script = try XCTUnwrap(review.whatWillRun.first { $0.path.hasSuffix("/Scripts/nightly.sh") })
+        XCTAssertEqual(script.text?.contains(marker), true, "the script's text, as it was on the M2")
+        XCTAssertTrue(review.lengths.contains(.once))
+
+        // Allow Once, with Touch ID.
+        let whyNot = await macbookAccess.approveRequest(row, length: .once)
+        XCTAssertNil(whyNot, "approved")
+        await macbook.savesSettled()
+        XCTAssertEqual(macbookShown(), 0)
+        let answered = AgentWaitingRequests(customData: try onDisk(macbookFile).customData).all
+        XCTAssertEqual(answered.map(\.state), [.approved])
+        XCTAssertEqual(answered.first?.answer?.length, .once)
+        XCTAssertTrue(AgentGrants(customData: try onDisk(macbookFile).customData).all.isEmpty, "a one-use approval is not a grant")
+
+        // The file travels back. The job's next run passes with no window.
+        try await carry(from: macbookFile, to: m2File, then: m2)
+        let next = await m2Access.broker.handle(job(), from: caller(in: nightly))
+        XCTAssertNil(next.errorCode, next.detail ?? "")
+        XCTAssertEqual(next.secrets?.first?.value, planted)
+        XCTAssertEqual(next.by, "once, approved on MacBook Pro")
+        XCTAssertEqual(m2Shown(), 1, "no window")
+        await m2.savesSettled()
+        XCTAssertEqual(AgentWaitingRequests(customData: try onDisk(m2File).customData).all.first { $0.shortID == shortID }?.state, .used)
+
+        // Once only: the run after it opens the window again, and, unanswered, is passed on as a new request.
+        let after = await m2Access.broker.handle(job(), from: caller(in: nightly))
+        XCTAssertEqual(after.errorCode, .askedOwner, after.detail ?? "")
+        XCTAssertNil(after.secrets)
+        XCTAssertNotEqual(after.request, shortID, "a new request")
+        XCTAssertEqual(m2Shown(), 2, "the run after it asks again")
+
+        await m2.savesSettled()
         try assertPlantedValueOnlyEncrypted()
     }
 

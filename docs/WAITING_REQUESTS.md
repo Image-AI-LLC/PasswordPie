@@ -1,8 +1,9 @@
 # Approving a request from another Mac: technical design
 
-Status: design, 2026-12-11. Stages 1 to 3 (the record and its merge, recording, and the list, the approval and one-use permissions) are built; stage 4 (documents and acceptance) is not yet. It is built in four stages, each a pull request of its
-own ("Stages"). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) stay the as-built references and change with each stage; when
-the last stage has merged, this file is kept as the record of why the pieces are the way they are.
+Status: built, 2026-12-11. All four stages are built: the record and its merge, recording, the list, the approval and
+one-use permissions, and the documents and acceptance. It was built in four stages, each a pull request of its
+own ("Stages"). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) are the as-built references; this file is kept as the record
+of why the pieces are the way they are.
 
 Direct download only, like the rest of agent access, except the merge rules ("In the core library"), which every build
 carries.

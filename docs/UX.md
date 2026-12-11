@@ -3003,6 +3003,35 @@ Two databases, `Personal.kdbx` and `Agents.kdbx`, each with its own master passw
 7. On that Mac, run step 3's command over SSH and approve over Screen Sharing with the login password. From the first
    Mac, the SSH line above shows the request.
 
+#### Demo: approving from the Mac you are at
+
+Two Macs with the same `Agents.kdbx`, kept in step by a sync tool (Dropbox, iCloud Drive, Syncthing): the M2, where
+agents work alone with **Keep “Agents.kdbx” unlocked while this Mac is awake** on (step 6), and the MacBook Pro you are
+at. Both on 0.4.0. On the M2, a project folder `~/site` with `Scripts/nightly.sh` holding `echo "$T" | wc -c`;
+**Agents/Token** shared with agents.
+
+1. On the M2, Preferences > Agents: turn on **Ask on my other Macs when nobody answers here**. The caption says it is
+   for a job that runs again from the same project folder.
+2. Over SSH to the M2, so nobody is at its screen: `cd ~/site && passwordpie run --env T=pp://Agents/Token --
+   Scripts/nightly.sh`. The approval window opens on the M2 and nobody answers it. After 2 minutes the terminal prints
+   "PasswordPie: Nobody answered on this Mac in 2 minutes, so the request was passed to the owner's other Macs
+   (request 6f1c2a9e). Do not run it again now: …", and `echo $?` prints 81. `passwordpie status` lists
+   "6f1c2a9e  waiting".
+3. Wait for the sync tool to bring the file to the MacBook Pro. Its menu-bar icon shows the dot, and the panel has one
+   row: "1 request from another Mac is waiting", with **Review** and ×. No window opens by itself.
+4. **Review**: Preferences > Agents > **Requests from other Macs** has one row, "M2 · today 02:14, 2 minutes ago",
+   `Scripts/nightly.sh`, `~/site`, 1 secret. The dot is gone.
+5. **Review…**: the dialog's title ends "on M2 wants to use 1 secret". It shows the command and the program's path, the
+   project as a path on the M2, the row Token (Agents) · password, "Asked on M2 … Nobody answered there in 2 minutes",
+   and under **What will run** the text of `Scripts/nightly.sh`. **Allow Once** is free; 7 and 30 days are offered only
+   when the caller may hold a longer permission and both Macs have Premium, else they are grey with the reason.
+6. **Allow Once**, Touch ID. The row leaves the list; the approval is listed under the M2 with **Revoke**.
+7. Wait for the sync tool to bring the file back to the M2. Over SSH, run step 2's command again: no window, and the
+   script prints the token's length. Activity on the M2 says "allowed by once, approved on MacBook Pro", and
+   `passwordpie status` lists "6f1c2a9e  used".
+8. Run it once more: the window opens on the M2 again. Nobody answers; after 2 minutes the terminal prints the same
+   line with a new request number and exits 81. One approval was one run.
+
 ## Move an item to another database
 
 **In one line:** an item in the wrong database moves to the other one, as one item: never a copy in each.

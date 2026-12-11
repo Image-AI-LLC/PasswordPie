@@ -1204,6 +1204,20 @@ Agents (the one-use approvals not used yet and the grants made this way are list
 unsharing an item and turning a database's switch off end them: a one-use approval is rejected, as the owner's
 rejection. A used one stays used.
 
+**What it does not do.** It serves a job that is run again from the same project folder, and only that:
+
+- The job that asked is not kept waiting, and a worker that has exited is not woken. The approval covers the next run.
+- A permission is bound to the project folder, so a job whose next run starts in a new folder (a fresh git worktree)
+  asks again, and is recorded again when nobody answers.
+- The approval arrives only after the database file has travelled to the owner's Mac and back. PasswordPie moves no
+  file; the owner's sync tool does.
+- A locked worker learns of an answer only when it is unlocked. For an approval to arrive with nobody there, the worker
+  needs **Keep unlocked while this Mac is awake** in force and must not sleep.
+- A job with no agent in its processes (one `launchd` starts directly) is offered Allow Once only, so it is approved
+  after each run that failed.
+
+The security table ("Security model") lists what it leaves open.
+
 The merge, in every build (`AgentRequestsRecord`): two copies merge record by record, by
 `id`. A state only moves on: `waiting`, then `approved` or `expired`, then `rejected`, then `used`, so an older copy
 never makes an answered record wait again or brings back a used one. Two copies past `waiting` that do not agree
@@ -1265,6 +1279,12 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | An agent uses `save` to delete, move or rename | It writes one field or attached file; the title, the two-step fields and PasswordPie's own fields cannot be named; no message deletes or moves | Overwriting a field's value, which the history keeps |
 | A save's value leaks | It travels only from the tool to the app; it is in no answer, log, activity line or window; until the owner answers it is only in the app's memory, and while waiting it is inside the encrypted database; saving or rejecting drops it from the proposal | The command that printed it (its own logs, a shell history if typed) |
 | An agent makes `passwordpie_save` run any command | Nothing runs until the owner approved it with Touch ID (Run and Save) in a window that shows the whole command (at most 400 characters), the program's path, the folder it runs in and where the output will be saved; rejected or unanswered, it does not run; no standing permission covers it and the window offers none; every step writes an Activity line | The approved command runs as the user, outside whatever sandbox the agent host applies to the agent, so the owner's reading of the command is the control; the window shows the command, not what a script or program it names does, and a script's content is not bound between the approval and the run; its standard error, with the value concealed, goes back to the agent |
+| Requests from another Mac fill the owner's list | Recorded only on a Mac whose setting is on (off by default), only after the window was up its full 2 minutes with nobody answering, and only for a `run` that could hold a standing permission; one record per request; 5 waiting and 10 new a day per Mac, counted in the file and in local state; the same request not again for 7 days after the owner rejected it; Reject All in one write, no Touch ID | Any program on the worker can cause a request to be recorded within those limits: up to 5 rows per Mac the owner did not expect, and while those wait, or after 10 in a day, a real job's request is not recorded and answers `timeout`. Every approval is still the owner's own, with Touch ID, for the text shown. Same-user code on the worker can turn the setting on |
+| The owner approves on one Mac what runs on another | The dialog shows no less than the worker's window, plus the Mac, when it was asked and **What will run**: each bound file's text, checked against the binding's SHA-256 before it is shown, or in plain words why there is none; the permission holds the record's binding unchanged, so a script or bound value that changed before the next run asks again; 7 and 30 days only for a caller that may hold a permission longer than its session, judged again at each run on the worker | The owner can approve text they did not read, or a file whose text was not carried. The files a bound script itself runs are not bound, as for every standing permission. The Mac's name and the agent's name in the record are the worker's word |
+| A record carries a secret to another Mac | A record holds no value, and of each bound environment value and `.env.pp` line only its SHA-256; text is carried only for the project's files that say what runs, never a package manager's settings file or a file outside the project; the text is dropped when the record is answered or expires, and is never written to Activity; the record is inside the encrypted database | A credential written into a carried script's own text travels with it, inside the database, until the record is answered or expires |
+| A one-use approval is used twice | It is used up before the values leave: first in local state (if that cannot be written, nothing is used), then in memory, then `used` in the file, which counts over every other state in a merge; one of a request asked before local state was made counts as used | Same-user code on the worker that rewrites local state and puts an older copy of the database back can bring a used one-use approval back, for the same script and the same environment: of the kind of an older copy of the file put back (above). A rejection does not undo a use: one used before another Mac's rejection arrived stays used |
+| An approval counts long after it was given | Each Mac counts the 48 hours by its own clock; only the recording Mac writes `expired`, an hour late; the worker uses an approval only when it first sees it within 49 hours of the request, and a lasting one ends no later than its length after that first sight; an approval that meets an expiry is a conflict | An approval the worker first sees later than that does not count (a slow sync tool, a worker asleep or locked meanwhile): the job asks again |
+| An answer is undone by another copy of the file | Records merge by state, which only moves on; answers that do not agree are a rejection; a grant whose record is rejected goes onto the revoked list, which every build merges; Revoke works on any Mac | The list shows what this Mac's copy holds: a request rejected on one Mac is listed on another until the file has travelled. A direct build before 0.4.0 that changes a grant writes the list back without `request`: that grant is then no longer tied to its record, a later rejection does not end it, and it runs to its own end unless revoked. Open until every Mac that opens the database is on 0.4.0 |
 | Saves fill the owner's screen or the list | Nothing is kept until the owner answers, except Decide Later, a window nobody answers in 2 minutes, or a Mac that keeps the database unlocked; at most 5 waiting per agent, 5 kept waiting per agent per hour and 20 in all, refused before any window; one window per agent session; Reject All in one write | An agent can still make the owner see windows up to these limits. A save rejected, or whose tool hung up, or a command's output that arrives while the database stays locked, is gone with its value: the agent must make the key again |
 
 What cannot be prevented: a command that receives a secret can do anything with it; code running as the same user can,
@@ -1304,7 +1324,9 @@ docs/CHANNELS.md, "Your own build"). Ten minutes, in the order of the acceptance
 
 The owner's acceptance for secrets on more than one Mac (a database for agents, the import of a folder of `.env` files,
 a sync tool, a Mac where agents work alone) is step 8 of [MIGRATING_DOTENV.md](MIGRATING_DOTENV.md), which also says
-what to set up first. What an agent can run without the owner is `SecretsAcrossMacsAcceptanceTests` ("Testing").
+what to set up first; its "Approving a request from your Mac" is the acceptance for approving, on the owner's Mac, a
+request nobody answered on the worker. What an agent can run without the owner is `SecretsAcrossMacsAcceptanceTests`
+("Testing").
 
 ### On a Mac nobody sits at
 
@@ -1523,7 +1545,17 @@ nothing asked; the same item changed on both (through a Syncthing conflict copy)
 earlier in its history, and listed on both; an item moved to the Recycle Bin on one is gone on the other, also for
 agents; a night job on the worker runs under a standing permission given there, which a merge with the other Mac's
 file keeps, while a grant given on the other Mac asks; a key saved on the worker waits, is saved from the list on the
-other Mac, and comes back as an item the worker's agents can use; a generated folder of `.env` files is imported,
-checked, and a project's `.env.pp` resolves on both Macs. Every test then looks for its planted value in every file
+other Mac, and comes back as an item the worker's agents can use; a request nobody answered on the worker, with the
+setting on there, is recorded and the job hears `asked-owner`, the other Mac lists it with the script's text and allows
+it once, and back on the worker the job's next run passes with no window and the run after it asks again. A generated
+folder of `.env` files is imported, checked, and a project's `.env.pp` resolves on both Macs. Every test then looks for its planted value in every file
 the two Macs wrote: only the encrypted databases hold it. `PASSWORDPIE_ACCEPTANCE_VALUE` sets that value and
 `PASSWORDPIE_ACCEPTANCE_KEEP` a folder to leave the files in, so a search of the whole home folder can follow.
+
+Approving from another Mac: `AgentRequestsMergeTests` in PasswordPieCoreTests covers the merge of records (every pair
+of states both ways round, answers that differ, three copies in every order, a copy merged twice) and the revoking of a
+rejected record's grants. `WaitingRequestTests` and `OneUseTests` in PasswordPieAgentTests cover recording, its
+limits, what the caller hears, the approval and what counts back on the worker, with a scripted window, database and
+clock; `AgentRequestsPaneTests` in PasswordPieAppTests covers saying it once, what the setting and the dialog say it is
+for, Allow Once from the list, Premium in the dialog and what ends a one-use approval. Each property and the test that
+pins it is listed in [WAITING_REQUESTS.md](WAITING_REQUESTS.md), "Tests".
