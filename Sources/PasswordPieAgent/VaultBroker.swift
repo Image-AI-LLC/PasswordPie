@@ -464,6 +464,13 @@ public final class VaultBroker {
         if !raw, let grant = grants.grant(covering: query) {
             return deliver(request, caller: caller, resolved: resolved, selected: Set(resolved.indices), outcome: .allowedByGrant, grant: grant)
         }
+        // A one-use approval given on another Mac, used up before the values leave.
+        if !raw, let waitingRequests, case .bound(let binding) = query.programVerdict, let once = await waitingRequests.useOneUse(query, binding: binding) {
+            return deliver(
+                request, caller: caller, resolved: resolved, selected: Set(resolved.indices), outcome: .allowedByGrant,
+                grant: "once, approved on \(once.answer?.macName ?? "another Mac")"
+            )
+        }
 
         // One prompt at a time per agent session, and a few at once in all; a request past that waits its turn.
         await acquire(caller.sessionKey)

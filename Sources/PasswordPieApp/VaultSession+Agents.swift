@@ -198,9 +198,11 @@ extension VaultSession: AgentVault {
             access.set(on, at: now)
             access.write(into: &vault.customData)
             // Off ends every grant; turning on from off also drops any that arrived while it was off (a copy merged in).
+            // One-use approvals of requests from other Macs not used yet end with them.
             if !on || !wasOn {
                 grants.removeAll { _ in true }
                 grants.write(into: &vault.customData)
+                Self.endOneUseApprovals(in: &vault.customData, now: now) { _ in true }
             }
             return true
         }, then: { [weak self] written in
@@ -478,8 +480,19 @@ extension VaultSession: AgentVault {
             var grants = AgentGrants(customData: vault.customData)
             grants.removeAll { grant in grant.secrets.contains { !shared.contains($0.item) } }
             grants.write(into: &vault.customData)
+            Self.endOneUseApprovals(in: &vault.customData, now: Date()) { record in record.ask.secrets.contains { !shared.contains($0.item) } }
             return true
         }, then: done)
+    }
+
+    /// Rejects the one-use approvals of requests from other Macs, not used yet, that `matches`, as the owner's
+    /// rejection, inside a write that is made anyway.
+    static func endOneUseApprovals(in customData: inout [String: String], now: Date, where matches: (AgentWaitingRequest) -> Bool) {
+        var records = AgentWaitingRequests(customData: customData)
+        let ended = WaitingRequests.revokingOneUse(
+            &records, where: matches, mac: AgentMacIdentity.current, name: Host.current().localizedName ?? "this Mac", now: now
+        )
+        if !ended.isEmpty { records.write(into: &customData) }
     }
 
     // MARK: Saves agents proposed

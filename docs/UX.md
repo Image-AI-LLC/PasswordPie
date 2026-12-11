@@ -2895,6 +2895,52 @@ only you can get to.
 window asks for Touch ID or the login password ("Use Password…"), and a Mac whose Touch ID cannot be used (a closed
 lid, no sensor, a remote screen) asks for the password. If that Mac is locked, unlock with the master password first.
 
+**Approving from the Mac you are at.** Beside **Keep unlocked while this Mac is awake**, on the Mac where agents
+work, turn on **Ask on my other Macs when nobody answers here** (off by default, a setting of this Mac). Then a run
+nobody answered in 2 minutes is passed to your other Macs instead of only timing out. The caption under the switch says
+what it is for: it serves a job that runs again from the same project folder. That night's run fails; the next run
+passes once your approval has come back with the file. A job that has exited is not woken, a job whose next run starts
+in a new folder (a fresh git worktree) asks again, and nothing arrives until the database file has travelled both ways.
+
+Only a `run` that could hold a standing permission is passed on. A read, `--no-masking`, inline code (`sh -c`,
+`go run`), a website login and a folder check answer `timeout` and say "This kind of request cannot be approved from
+another Mac."; a run whose secrets are in two databases says it cannot be approved from another Mac either. A save
+nobody answered already waits in the list of saves on every Mac. The job hears:
+
+    PasswordPie: Nobody answered on this Mac in 2 minutes, so the request was passed to the owner's other Macs
+    (request 6f1c2a9e). Do not run it again now: the answer would be the same and nobody new would be asked. It will pass
+    without a prompt once the owner has approved it there and the database file has come back, which can take hours;
+    `passwordpie status` shows whether it has. …
+
+It exits with code 81, and `passwordpie status` lists the request and whether it is still waiting.
+
+On your other Mac (any Mac where the database is open, the one that asked included), PasswordPie says so once: a dot
+on the menu-bar icon, and one row in the panel, "1 request from another Mac is waiting", with **Review** and ×. The
+gear menu has **Requests from Other Macs…** while any waits. No window opens by itself and nothing is posted to
+Notification Center. Preferences > Agents > **Requests from other Macs** lists each request for 48 hours: the agent,
+the Mac and when ("M2 · today 02:14, 7 hours ago"), the command, the project and how many secrets. **Reject** and
+**Reject All** need no Touch ID. **Review…** opens the request:
+
+- Everything the window on that Mac showed: the agent, its signature, where it started and its pid; the command and the
+  program's path; the project, as a path on that Mac; the secrets, read from this Mac's copy; what the agent says; what
+  a standing permission is bound to.
+- When it was asked, on which Mac, and that nobody answered there.
+- **What will run**: every file the command is bound to, with its text when PasswordPie could carry it (scripts in the
+  project, up to 16 KiB in all). Every other file says in plain words why it is not shown: too large, not text, a
+  program rather than a script, or a settings file such as `.npmrc`, which can hold credentials and is never carried.
+- What it is for, in the three points above.
+
+The choices are **Allow Once** (free), **Allow for 7 days** and **Allow for 30 days** (Premium on this Mac; greyed,
+with the reason, when the Mac that asked had no Premium or the caller is not a known agent), and **Reject**. The
+secrets cannot be unticked. Allowing asks for Touch ID or the login password. Allow Once lets the job's next run
+through once, within 7 days; the run after it asks again. 7 or 30 days is a standing permission for that Mac, counted
+from when that Mac first sees it. Either one is only for the command as it was shown: if the script or a bound value
+changed before the next run, the job asks again.
+
+Permissions given this way are listed in Preferences > Agents on every Mac, with **Revoke**. Revoke All, unsharing an
+item and turning a database's switch off end them too. An approval that reaches the Mac that asked more than 49 hours
+after the job last asked does not count.
+
 **What happened there.** Activity is a file on that Mac. From your own Mac:
 
     ssh worker-mac 'tail -n 20 "Library/Application Support/PasswordPie/agent-activity.jsonl"'
@@ -2911,15 +2957,9 @@ lid, no sensor, a remote screen) asks for the password. If that Mac is locked, u
   Turn the switch on in Preferences > Agents.
 - **A switch set by a newer version of PasswordPie** that this version cannot read counts as off, and is left as it
   is. The pane says so and does not turn it.
-- **Approving from your own Mac** without going to the other one's screen is being built for 0.4.0: a request nobody
-  answered there will wait in the database for you to approve on the Mac you are at. It serves a job that runs again
-  from the same project folder: that night's run fails, and the next run passes once your approval has come back with
-  the file. A job that has exited is not woken, a job whose next run starts in a new folder (a fresh git worktree) asks
-  again, and nothing arrives until the file has travelled both ways. What the job hears that night is built: "Nobody
-  answered on this Mac in 2 minutes, so the request was passed to the owner's other Macs (request 6f1c2a9e). Do not run
-  it again now…", exit code 81, and `passwordpie status` lists the request. The setting that turns it on, and the list
-  you answer from, come with the next part. Until then, approve there over Screen Sharing, or give standing permissions
-  for the jobs that run at night. A key an agent saves there is different: it
+- **A job that is not run again from the same folder.** An approval from your other Mac is for the job's next run
+  ("Approving from the Mac you are at"): a job that has exited is not woken, and one whose next run starts in a fresh
+  git worktree asks again. For those, approve there over Screen Sharing, or give a standing permission. A key an agent saves there is different: it
   waits in the list of saves, which comes with the file ("Agents save a new secret"). With **Keep “Agents.kdbx”
   unlocked while this Mac is awake** on, `passwordpie save` opens no window there and the key waits in the list at
   once; `passwordpie_save`, which runs a command, still waits for your approval at that Mac.

@@ -249,15 +249,19 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
             guard let self else { return }
             self.hide(refocusPrevious: false)
             // Chrome's question first: while it waits, the line is about it.
-            if self.session.chromeBatch != nil {
-                AppDelegate.shared?.showChromeBatchReview()
-            } else {
-                self.session.performMergeNotice()
+            switch self.shownNotice {
+            case .chrome?: AppDelegate.shared?.showChromeBatchReview()
+            case .requests?: self.reviewRequests()
+            case .merge?, nil: self.session.performMergeNotice()
             }
         }
         batchRow.onDismiss = { [weak self] in
             guard let self else { return }
-            if self.session.chromeBatch != nil { self.session.dismissChromeBatch() } else { self.session.dismissMergeNotice() }
+            switch self.shownNotice {
+            case .chrome?: self.session.dismissChromeBatch()
+            case .requests?: self.announceRequests()
+            case .merge?, nil: self.session.dismissMergeNotice()
+            }
         }
         session.$chromeBatch
             .receive(on: DispatchQueue.main)
@@ -732,16 +736,80 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
 
     /// A row in the panel, not a window: the rest of the panel keeps working while the question waits. One line: what
     /// Chrome changed, or else what there is to say about the database on more than one Mac (`MergeNotice`).
-    private func noticeRowChanged() {
-        let line = Self.noticeLine(chromeBatch: session.chromeBatch, mergeNotice: session.mergeNotice)
+    /// Also called when the requests from other Macs not yet announced change.
+    func noticeRowChanged() {
+        let requests = unannouncedRequests
+        shownNotice = Self.notice(chromeBatch: session.chromeBatch, mergeNotice: session.mergeNotice, requests: requests)
+        let line = Self.noticeLine(chromeBatch: session.chromeBatch, mergeNotice: session.mergeNotice, requests: requests)
         batchRow.show(line?.summary, action: line?.action ?? ChromeBatchRowView.reviewTitle)
         effect.batchRowHeight = line == nil ? 0 : ChromeBatchRowView.height
         if panel.isVisible, !session.locked, !animatingLock, let screen = currentScreen { setFrame(animated: true, screen: screen) }
     }
 
-    static func noticeLine(chromeBatch: ChromeBatch?, mergeNotice: MergeNotice?) -> (summary: String, action: String)? {
-        if let chromeBatch { return (chromeBatch.summary, ChromeBatchRowView.reviewTitle) }
-        return mergeNotice.map { ($0.summary, $0.actionTitle) }
+    /// What the one notice row is about.
+    enum Notice: Equatable {
+        case chrome, merge, requests
+    }
+
+    private var shownNotice: Notice?
+
+    /// Chrome's question first; then a database file that cannot be read; then requests from other Macs not yet
+    /// announced (docs/WAITING_REQUESTS.md, "Saying so once"); then the rest of what there is to say about the database
+    /// on more than one Mac.
+    static func notice(chromeBatch: ChromeBatch?, mergeNotice: MergeNotice?, requests: Int = 0) -> Notice? {
+        if chromeBatch != nil { return .chrome }
+        if case .unreadable? = mergeNotice { return .merge }
+        if requests > 0 { return .requests }
+        return mergeNotice == nil ? nil : .merge
+    }
+
+    static func noticeLine(chromeBatch: ChromeBatch?, mergeNotice: MergeNotice?, requests: Int = 0) -> (summary: String, action: String)? {
+        switch notice(chromeBatch: chromeBatch, mergeNotice: mergeNotice, requests: requests) {
+        case .chrome?: return chromeBatch.map { ($0.summary, ChromeBatchRowView.reviewTitle) }
+        case .merge?: return mergeNotice.map { ($0.summary, $0.actionTitle) }
+        case .requests?: return (requestsNotice(requests), ChromeBatchRowView.reviewTitle)
+        case nil: return nil
+        }
+    }
+
+    /// "1 request from another Mac is waiting". Direct download only: other builds never have one.
+    private static func requestsNotice(_ count: Int) -> String {
+        #if PP_DIRECT
+        return AgentAccess.requestsNotice(count)
+        #else
+        return ""
+        #endif
+    }
+
+    /// Requests from other Macs this Mac has not announced: the notice row. Never any outside the direct download.
+    private var unannouncedRequests: Int {
+        #if PP_DIRECT
+        return AppDelegate.shared?.agentAccess?.unannouncedRequests ?? 0
+        #else
+        return 0
+        #endif
+    }
+
+    /// Review on the row, or the gear menu's Requests from Other Macs…: Preferences > Agents, and what is listed is
+    /// announced.
+    private func reviewRequests() {
+        announceRequests()
+        showPreferences(at: requestsSection)
+    }
+
+    /// × on the row: announced, and the row and the dot go.
+    private func announceRequests() {
+        #if PP_DIRECT
+        AppDelegate.shared?.agentAccess?.announceRequests()
+        #endif
+    }
+
+    private var requestsSection: PreferencesSection? {
+        #if PP_DIRECT
+        return .agents
+        #else
+        return nil
+        #endif
     }
 
     private func installBannerExtension() {
@@ -1123,6 +1191,12 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         // docs/UX.md, "The same database on two Macs".
         add(to: gear, mergeFromFileMenuTitle, #selector(mergeFromFile))
         if session.hasItemsChangedOnBoth { add(to: gear, changedOnBothMenuTitle, #selector(showChangedOnBoth)) }
+        #if PP_DIRECT
+        // While any request from another Mac waits (docs/WAITING_REQUESTS.md, "Saying so once").
+        if let agents = AppDelegate.shared?.agentAccess, !agents.otherMacRequests.isEmpty {
+            add(to: gear, otherMacRequestsMenuTitle, #selector(showOtherMacRequests))
+        }
+        #endif
         gear.addItem(.separator())
         add(to: gear, "Quit \(AppNamespace.appName)", #selector(quit))
         return gear
@@ -1159,6 +1233,7 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
     @objc private func openImport() { showPreferences(at: .importPasswords) }
     @objc private func openDatabase() { session.chooseDatabase() }
     @objc private func mergeFromFile() { session.mergeFromFile() }
+    @objc private func showOtherMacRequests() { hide(refocusPrevious: false); reviewRequests() }
     @objc private func showChangedOnBoth() { hide(refocusPrevious: false); AppDelegate.shared?.showChangedOnBoth() }
     @objc private func newDatabase() { session.newDatabase() }
     @objc private func quit() { NSApp.terminate(nil) }

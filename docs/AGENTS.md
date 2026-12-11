@@ -43,7 +43,7 @@ Premium, checked by the app's own `appHasPremium()`; nothing in a request carrie
 | Databases agents use | `VaultSession+Agents.swift` (`agentOpenDatabases`, `agentLockedDatabases`, `agentDatabasePath` for new items agents save, `keepsAgentDatabaseUnlocked`); `VaultSession.unlockAlongside` and `DatabaseAlongsideViews.swift` (a second database beside the first); `AutoLockPolicy.keepUnlocked` in `PasswordPieCore/AutoLock.swift` | Which databases serve agents, which closed one a request waits for, where a new item an agent saves goes, and "Keep unlocked while this Mac is awake" ("Databases agents use, and a Mac nobody sits at") |
 | Agents may use this database | `PasswordPieCore/AgentDatabaseAccess.swift` (direct download), in the database's custom data (key `PasswordPie.AgentAccess`); `AgentAccessRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); the session's `agentsMayUse`, `setAgentsMayUse` and the migration in `VaultSession+Agents.swift` | The database's own switch: a database serves agents only while it is on ("The switch") |
 | Sharing | `PasswordPieCore/AgentSharing.swift`, in the database's custom data (`Meta/CustomData`, key `PasswordPie.AgentSharing`) | Items by UUID, folders by path |
-| Waiting requests | `PasswordPieAgent/AgentRequests.swift` (the record, its subject and its limits); `AgentRequestsRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); in the custom data of the database that holds the items, key `PasswordPie.AgentRequests` | A request nobody answered on a Mac nobody sits at, passed to the owner's other Macs, for a job that runs again from the same project folder ("Approving from another Mac"). Being built: so far the record, its merge and recording on the worker (`VaultBroker+WaitingRequests.swift`, `WaitingRequests.swift`, local state in `agent-requests.json`) |
+| Waiting requests | `PasswordPieAgent/AgentRequests.swift` (the record, its subject and its limits); `WaitingRequests.swift`, `WaitingRequests+Answers.swift`, `AgentRequestReview.swift`, `VaultBroker+WaitingRequests.swift`; `AgentRequestsRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); in the custom data of the database that holds the items, key `PasswordPie.AgentRequests` | A request nobody answered on a Mac nobody sits at, passed to the owner's other Macs, for a job that runs again from the same project folder ("Approving from another Mac"). Local state in `agent-requests.json` |
 | Standing permissions | `PasswordPieAgent/StandingPermissions.swift` (the store), `AgentGrants.swift` (what a grant is, matching), `AgentProgramRule.swift` (the program rule); in the database's custom data, key `PasswordPie.AgentGrants` | Grants made in the approval window (longer than the agent session: with Premium), revoked in the Agents pane or the gear menu |
 
 ## Sharing
@@ -976,8 +976,10 @@ mode 0600, whether it was allowed or not: time, kind, outcome (allowed once, all
 permission and which, shown to the agent, denied, timed out, locked, not available, ambiguous, too many requests, not
 understood, from the argument watch, value seen on a command line, for a login its outcome, for a save saved,
 waiting for the owner, rejected, saved from the list, command approved, or "command failed, nothing saved", and for a
-request passed to the owner's other Macs "recorded for the owner" and "expired", with the record's short id in
-`request`; a Deny that also rejected such a record carries its id too),
+request passed to the owner's other Macs "recorded for the owner", "expired", "approval arrived", "rejection arrived"
+and "approval arrived too late" on the Mac that asked, and "approved for another Mac" and "rejected for another Mac" on
+the Mac that answered, each with the record's short id in `request`; a Deny that also rejected such a record carries
+its id too; never script text),
 `via` (`MCP` through the
 MCP server), agent and signature,
 the agent's pid, project, command, items and fields (or the reference as typed when it found nothing; a login's `--url` only as its origin, never its path or query), deliveries, the
@@ -1121,16 +1123,15 @@ login password. Checked on the M2 (a MacBook Air with Touch ID) on 2026-11-20: t
 by an agent: that macOS shows the password sheet in a Screen Sharing session and takes the password typed there. The
 owner tries it once (the demo script in UX.md, step 7).
 
-**Approving from another Mac.** Being built for 0.4.0, in four stages ([WAITING_REQUESTS.md](WAITING_REQUESTS.md)):
-when this Mac's setting for it is on, a run that could hold a standing permission and that nobody answers within the 2
+**Approving from another Mac** ([WAITING_REQUESTS.md](WAITING_REQUESTS.md)): when this Mac's setting for it is on, a run that could hold a standing permission and that nobody answers within the 2
 minutes is recorded in the database and approved on the Mac the owner is at. It serves a job that runs again from the
 same project folder: the job fails that night and its next run passes. A worker that has exited is not woken, a job
 whose next run starts in a new folder (a fresh git worktree) asks again, and the approval arrives only when the file has
 travelled to the owner's Mac and back.
 
-Built so far (stages 1 and 2): the record and its merge, and recording on the worker. The setting is the preference
-`agentAskOtherMacs` of this Mac, off by default, and not shown in Preferences yet: nothing can answer a record until
-stage 3. Answering, the list, one-use permissions and the dialog are not built.
+The setting is **Ask on my other Macs when nobody answers here** in Preferences > Agents, beside "Keep unlocked while
+this Mac is awake": the preference `agentAskOtherMacs` of this Mac, off by default. Any Mac where the database is open
+lists and answers its records, the recording Mac included.
 
 **Recording** (`VaultBroker+WaitingRequests.swift`, `WaitingRequests.swift`). Only after the window was up its full 2
 minutes with nobody answering: not when the tool hung up, nor when the window was withdrawn by a lock or by agent access
@@ -1166,8 +1167,42 @@ agent's records made on this Mac in this project: short id, state and when last 
 
 **Local state** (`AgentRequestsLocalFile`): `~/Library/Application Support/PasswordPie/agent-requests.json`, mode
 0600, never synced, made at start with `since` when there is none (or it cannot be read). It keeps the owner's
-rejections this Mac learned of and when, and when new records were made, so an older copy of the database put back
-does not reset either.
+rejections this Mac learned of and when, when new records were made, when this Mac first saw each answer, and the
+one-use approvals used here, so an older copy of the database put back resets none of them.
+
+**Answering** (`WaitingRequests+Answers.swift`, `AgentRequestReview.swift`; the app's `AgentAccess`). The menu-bar
+icon's dot and one panel row ("1 request from another Mac is waiting", with Review and ×) say so once per request: the
+ids announced are kept per database in this Mac's preferences (`agentAnnouncedRequests`). The gear menu has "Requests
+from Other Macs…" while any waits. Preferences > Agents > Requests from other Macs lists every record waiting less than
+48 hours by this Mac's clock, with Review…, Reject and Reject All (one write of each database, no Touch ID). The dialog
+(`AgentRequestReview`) shows every part of the worker's window, read from this Mac's copy of the items, plus the Mac,
+when it was asked, **What will run** (each bound file with its carried text, checked against the binding's SHA-256 and
+drawn with control and direction-changing characters as their codes, or why there is none) and what it is for. The
+lengths are Allow Once, 7 days and 30 days; a caller that may not hold a permission longer than its session gets Allow
+Once only. 7 and 30 days need Premium on the approving Mac (without it, choosing one opens the Premium window and
+approves nothing) and are greyed when the record says the worker had none. An approval needs Touch ID (or the login
+password) and is one write of the database: the record says `approved` with its length, an `id` and `ends`, its texts
+dropped; for 7 or 30 days a grant is added beside it, for the recording Mac (`mac`), copied from the record, with
+`request` (the record's id) and `approvedOn` (this Mac). An approval is refused when the record no longer waits in
+this Mac's copy, is 48 hours old here, or names an item this copy does not hold or no longer shares.
+
+**Back on the worker.** At each request and after each merge the worker notes when it first sees an answer to each of
+its records (local state), with one Activity line. A permission made from a request counts only when its record, in
+the same database, names this Mac, says `approved` and was first seen here within 49 hours of `asked`:
+
+- **Once** (the approved record itself, not a grant): a run of this agent, in this project, with the record's program
+  binding key, asking for exactly the record's secrets, with masking on, within 7 days of the approval and of its first
+  sight here, and not used. It is used up before the values leave: first in local state (if that cannot be written,
+  nothing is used and the window opens), then in memory, then the record says `used` in the file. A one-use approval of
+  a record asked before local state's `since` counts as used. No Premium is needed.
+- **7 or 30 days** (the grant): as any grant, and also only while its record says `approved` and names it, and the grant
+  holds the record's agent, project, binding and secrets unchanged. It ends at its own end or its length after it was
+  first seen here, whichever is sooner. It needs Premium on the worker and a caller that may hold it, judged at each run.
+
+Activity's `by` reads "once, approved on MacBook Pro" or "7 days, approved on MacBook Pro". Revoke in Preferences >
+Agents (the one-use approvals not used yet and the grants made this way are listed on every Mac), Revoke All,
+unsharing an item and turning a database's switch off end them: a one-use approval is rejected, as the owner's
+rejection. A used one stays used.
 
 The merge, in every build (`AgentRequestsRecord`): two copies merge record by record, by
 `id`. A state only moves on: `waiting`, then `approved` or `expired`, then `rejected`, then `used`, so an older copy

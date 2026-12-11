@@ -48,6 +48,13 @@ public enum AgentOutcome: String, Codable, Sendable {
     case recordedForOwner = "recorded for the owner"
     /// A request recorded for the owner's other Macs ended unanswered after 48 hours (`request` names it).
     case expired = "expired"
+    /// On the Mac where the owner answered a request from another Mac.
+    case approvedForOtherMac = "approved for another Mac"
+    case rejectedForOtherMac = "rejected for another Mac"
+    /// On the Mac that recorded it, once per record, when the answer is first seen there.
+    case approvalArrived = "approval arrived"
+    case rejectionArrived = "rejection arrived"
+    case approvalTooLate = "approval arrived too late"
 }
 
 /// One line of the activity log. It holds no value, ever: names of items and fields, the command, the agent and its

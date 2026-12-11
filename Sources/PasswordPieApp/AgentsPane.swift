@@ -18,13 +18,19 @@ struct AgentsPane: View {
             group("Agent access") { accessSection }
             group("Databases") { databaseSection }
             group("Saves waiting for you") { savesSection }
+            group("Requests from other Macs") { requestsSection }
             group("Command-line tool") { toolSection }
             group("MCP server") { mcpSection }
             group("Shared with agents") { sharingSection }
             group("Standing permissions") { standingSection }
             group("Activity") { activitySection }
         }
-        .onAppear { access.refreshStanding() }
+        .onAppear {
+            access.refreshStanding()
+            // Opening the list announces what it shows: the dot and the panel's row go.
+            access.refreshRequests(force: true)
+            access.announceRequests()
+        }
     }
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -82,6 +88,14 @@ struct AgentsPane: View {
                 Text("Not in force now: it applies only while agent access is on and one database is the only one open, agents may use it, and no Chrome passwords are shown.")
                     .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            Toggle("Ask on my other Macs when nobody answers here", isOn: Binding(
+                get: { access.askOtherMacs },
+                set: { access.setAskOtherMacs($0) }
+            ))
+            .padding(.top, 4)
+            .accessibilityIdentifier("agents.askOtherMacs")
+            Text(Self.askOtherMacsNote)
+                .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -142,6 +156,10 @@ struct AgentsPane: View {
     private func title(_ path: String) -> String {
         session.databasePaths.firstIndex(of: path).map { session.databaseMenuTitles[$0] } ?? URL(fileURLWithPath: path).lastPathComponent
     }
+
+    /// What "Ask on my other Macs when nobody answers here" is for, and what it does not do (docs/WAITING_REQUESTS.md,
+    /// "What it is for").
+    static let askOtherMacsNote = "For a job that runs again from the same project folder on a Mac nobody sits at. When nobody answers an agent's window here in 2 minutes, the request is written into the database, and you can allow it in Preferences > Agents on another Mac: the job's next run passes. A job that has exited is not started again, and one that starts in a new folder (a fresh git worktree) asks again. The approval arrives only after the database file has travelled to that Mac and back through your sync tool. A setting of this Mac."
 
     static let mayUseNote = "Agents reach only what is shared in a database whose switch is on. Off, agents reach nothing in it, whatever is shared there, and turning it off also ends the standing permissions kept in it. The setting is kept in the database, so it is the same on every Mac that uses the file. A switch can be turned only while its database is open."
 
@@ -213,6 +231,17 @@ struct AgentsPane: View {
     }
 
     static let savesExplained = "An agent that makes a key can hand it to PasswordPie with passwordpie save, and you answer in its window. A save waits here when you chose Decide Later, when nobody answered its window, or when it was made while this Mac keeps its database unlocked. Each shows where it would go; you never see the value. Save asks for Touch ID."
+
+    // MARK: Requests from other Macs
+
+    @ViewBuilder
+    private var requestsSection: some View {
+        if noneOpen {
+            noneOpenText
+        } else {
+            OtherMacRequestsSection(access: access, session: session)
+        }
+    }
 
     // MARK: Command-line tool
 
@@ -360,6 +389,7 @@ struct AgentsPane: View {
                         PaneRule()
                     }
                 }
+                MadeFromRequestsList(access: access, session: session)
                 if access.anyGrants {
                     Button("Revoke All") { confirmingRevokeAll = true }
                         .accessibilityIdentifier("agents.revokeAll")

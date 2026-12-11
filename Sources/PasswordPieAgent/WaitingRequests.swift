@@ -14,6 +14,9 @@ public struct AgentRequestsLocalState: Codable, Equatable, Sendable {
     public var used: [String: Double] = [:]
     /// Approvals first seen here: record id (lower case), and when.
     public var seen: [String: Double] = [:]
+    /// Answers whose arrival this Mac has logged: record id (lower case), and when. Apart from `seen`, which checking a
+    /// grant made from a request also fills. Optional, so a file written before it was added is still read.
+    public var logged: [String: Double]?
     /// Requests the owner rejected: subject, and when this Mac learned of it.
     public var rejected: [String: Double] = [:]
     /// New records this Mac made, in the last day: record id (lower case), and when.
@@ -30,6 +33,7 @@ public struct AgentRequestsLocalState: Codable, Equatable, Sendable {
         used = used.filter { time < $0.value + day }
         // An approval first seen counts at most 49 hours after `asked`, and a lasting one at most 30 days after first sight.
         seen = seen.filter { time < $0.value + AgentGrantLength.days30.seconds + day }
+        logged = logged?.filter { time < $0.value + AgentGrantLength.days30.seconds + day }
         rejected = rejected.filter { time < $0.value + AgentRequestLimits.rejectedFor + day }
         recorded = recorded.filter { time < $0.value + day + day }
     }
@@ -119,9 +123,11 @@ public final class WaitingRequests {
     /// Records changed (made, answered, expired): the Agents pane reads them again.
     public var onChange: (() -> Void)?
     public let local: AgentRequestsLocalFile
+    /// One-use approvals used in this run of the app: never used again, whatever the files say.
+    var usedInThisRun: Set<String> = []
 
     /// The custom data of the database at a path, or nil while it is not open to agents.
-    private let read: (String) -> [String: String]?
+    let read: (String) -> [String: String]?
     /// Changes the custom data of the database at a path and writes that file, while agents may use it; the edit returns
     /// false to write nothing. `done` gets whether the file holds the change.
     private let write: (String, @escaping (inout [String: String]) -> Bool, @escaping (Bool) -> Void) -> Void
@@ -304,7 +310,7 @@ public final class WaitingRequests {
 
     static let rejectedNote = "The owner rejected this request on another Mac; it is not passed on again for 7 days."
 
-    private func change(in database: String, _ edit: @escaping (inout [String: String]) -> Bool) async -> Bool {
+    func change(in database: String, _ edit: @escaping (inout [String: String]) -> Bool) async -> Bool {
         let written = await withCheckedContinuation { continuation in
             write(database, edit) { continuation.resume(returning: $0) }
         }
