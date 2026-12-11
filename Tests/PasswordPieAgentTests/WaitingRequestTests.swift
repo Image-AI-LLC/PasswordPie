@@ -159,6 +159,40 @@ final class WaitingRequestTests: XCTestCase {
         XCTAssertEqual(records(), [])
     }
 
+    /// A website login and a folder check are never recorded either: they answer `timeout` with the sentence. (A save
+    /// nobody answered already waits for the owner on every Mac: it answers `pending`, as before.)
+    func testALoginOrACheckIsNotRecorded() async throws {
+        let item = try XCTUnwrap(vault.items.first)
+        let logins = FakeLogins()
+        logins.websites[item.id] = ["https://example.com"]
+        logins.target = AgentLoginTarget(browser: .chrome, profile: "p", link: 3, page: .url("https://example.com/"))
+        let broker = broker()
+        broker.logins = logins
+        let login = await broker.handle(.login("pp://Agents/Token", url: "https://example.com"), from: caller)
+        XCTAssertEqual(login.errorCode, .timeout)
+        XCTAssertEqual(login.detail, VaultBroker.cannotPassNote)
+
+        let folders = ScriptedFolders()
+        vault.add("work", folder: ["stripe"], password: "", fields: ["STRIPE_SECRET_KEY": "checked-value-1"])
+        folders.subjects = [AgentCheckSubject(
+            file: "stripe/work.env", name: "STRIPE_SECRET_KEY", folder: ["stripe"], title: "work", field: .custom("STRIPE_SECRET_KEY"),
+            expected: Data("checked-value-1".utf8)
+        )]
+        broker.folders = folders
+        var check = AgentRequest(type: .check, id: 9)
+        check.folder = "/Users/me/keys"
+        check.wait = 0
+        let checked = await broker.handle(check, from: caller)
+        XCTAssertEqual(checked.errorCode, .timeout)
+        XCTAssertEqual(checked.detail, VaultBroker.cannotPassNote)
+
+        settingOn = false
+        let off = await broker.handle(check, from: caller)
+        XCTAssertEqual(off.errorCode, .timeout)
+        XCTAssertNil(off.detail, "nothing is said about other Macs while the setting is off")
+        XCTAssertEqual(records(), [])
+    }
+
     func testAnOlderToolIsNotRecorded() async {
         let answer = await broker().handle(job(version: 1), from: caller)
         XCTAssertEqual(answer.errorCode, .timeout)
@@ -170,6 +204,18 @@ final class WaitingRequestTests: XCTestCase {
         approver.onPresent = { [unowned self] _ in try? self.script("#!/bin/sh\necho changed\n") }
         let answer = await broker().handle(job(), from: caller)
         XCTAssertEqual(answer.errorCode, .timeout)
+        XCTAssertEqual(records(), [])
+        // The command typed now runs another file, while the file bound when the window opened is unchanged.
+        try script("#!/bin/sh\necho a\n", name: "a.sh")
+        try script("#!/bin/sh\necho b\n", name: "b.sh")
+        let link = project.appendingPathComponent("Scripts/run.sh")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "a.sh")
+        approver.onPresent = { _ in
+            try? FileManager.default.removeItem(at: link)
+            try? FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "b.sh")
+        }
+        let relinked = await broker().handle(job(["Scripts/run.sh"]), from: caller)
+        XCTAssertEqual(relinked.errorCode, .timeout)
         XCTAssertEqual(records(), [])
     }
 
@@ -286,11 +332,18 @@ final class WaitingRequestTests: XCTestCase {
         }
         let eleventh = await broker.handle(try distinct(10), from: caller)
         XCTAssertEqual(eleventh.errorCode, .timeout)
+        let filled = databases.read(FakeVault.path) ?? [:]
         // An older copy of the file, without those records, is put back: local state still counts them.
         databases.put(FakeVault.path, [:])
         let again = await broker.handle(try distinct(11), from: caller)
         XCTAssertEqual(again.errorCode, .timeout)
         XCTAssertEqual(records(), [])
+        // Local state lost, the file still holding the ten: the file counts them.
+        databases.put(FakeVault.path, filled)
+        try FileManager.default.removeItem(at: localURL)
+        let lost = self.broker()
+        let afterLoss = await lost.handle(try distinct(13), from: caller)
+        XCTAssertEqual(afterLoss.errorCode, .timeout)
         now = now.addingTimeInterval(86_400)
         let nextDay = await broker.handle(try distinct(12), from: caller)
         XCTAssertEqual(nextDay.errorCode, .askedOwner)
@@ -382,6 +435,18 @@ final class WaitingRequestTests: XCTestCase {
         approver.script = [.deny]
         _ = await broker.handle(job(["Scripts/other.sh"]), from: caller)
         XCTAssertEqual(records().first?.state, .expired)
+    }
+
+    func testAnExpiryThatCouldNotBeWrittenIsNotLogged() async throws {
+        let broker = broker()
+        _ = await broker.handle(job(), from: caller)
+        now = now.addingTimeInterval(49 * 3600)
+        databases.failing = true
+        await broker.expireWaitingRequests()
+        XCTAssertFalse(activity.records.contains { $0.outcome == .expired })
+        databases.failing = false
+        await broker.expireWaitingRequests()
+        XCTAssertEqual(activity.records.filter { $0.outcome == .expired }.count, 1)
     }
 
     func testExpiredIsNeverWrittenOverAnAnsweredRecord() async throws {

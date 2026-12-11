@@ -4,7 +4,7 @@ import XCTest
 @testable import PasswordPieCLI
 
 /// A folder as a reader found it, scripted.
-private final class ScriptedFolders: AgentFolderReader, @unchecked Sendable {
+final class ScriptedFolders: AgentFolderReader, @unchecked Sendable {
     var subjects: [AgentCheckSubject] = []
     var problem: AgentFolderProblem?
     private(set) var asked: [(folder: String, inside: [String])] = []
