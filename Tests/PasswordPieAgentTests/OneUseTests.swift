@@ -150,6 +150,18 @@ final class OneUseTests: XCTestCase {
         XCTAssertEqual(approver.prompts.count, windows + 1)
     }
 
+    func testARequestAskedInTheSecondLocalStateWasMadeCounts() async throws {
+        // `asked` is kept in whole seconds; local state is made at 0.3 of the same second.
+        now = now.addingTimeInterval(0.3)
+        let (m2, _, _) = worker()
+        let record = try await recorded(m2)
+        XCTAssertLessThan(record.asked, now.timeIntervalSince1970)
+        _ = try await approve(record, .once, on: pro())
+        let next = await m2.handle(job(), from: caller)
+        XCTAssertNil(next.errorCode)
+        XCTAssertEqual(next.secrets?.first?.value, planted)
+    }
+
     func testItIsMarkedBeforeTheValuesLeave() async throws {
         let (m2, _, waiting) = worker()
         let record = try await recorded(m2)

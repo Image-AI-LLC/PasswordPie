@@ -264,7 +264,7 @@ public extension WaitingRequests {
                   Set(record.ask.secrets) == Set(asked), record.ask.secrets.count == asked.count else { return false }
             // Used here already, in this run or before; or asked before this Mac's local state was made, which then may
             // have lost that it was used.
-            return !usedInThisRun.contains(record.id) && local.state.used[record.id] == nil && record.asked >= local.state.since
+            return !usedInThisRun.contains(record.id) && local.state.used[record.id] == nil && record.asked >= local.state.since.rounded()
         }
         for record in candidates.sorted(by: { $0.asked < $1.asked }) {
             guard let seen = firstSeen(record), AgentRequestLimits.arrivedInTime(record, seen: seen),
