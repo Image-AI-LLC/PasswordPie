@@ -71,10 +71,10 @@ final class AgentRequestsPaneTests: XCTestCase {
     }
 
     /// A request the M2 recorded: nobody answered there.
-    private func record(_ item: UUID, command: String = "Scripts/deploy.sh") -> AgentWaitingRequest {
+    private func record(_ item: UUID, command: String = "Scripts/deploy.sh", mac: String = "other-mac", macName: String = "M2") -> AgentWaitingRequest {
         let project = "/Users/someone/project"
         let ask = AgentRequestAsk(
-            mac: "other-mac", macName: "M2", agent: "claude-code", agentName: "Claude Code", signature: "signed by Anthropic PBC",
+            mac: mac, macName: macName, agent: "claude-code", agentName: "Claude Code", signature: "signed by Anthropic PBC",
             longGrants: true, premium: true, project: project, command: command,
             program: AgentProgramBinding(program: project + "/" + command, display: command),
             secrets: [AgentGrantSecret(item: item, field: ["password"], delivery: .env, name: "TOKEN")]
@@ -231,6 +231,25 @@ final class AgentRequestsPaneTests: XCTestCase {
         XCTAssertTrue(onlyReject.itemMissing)
         XCTAssertFalse(onlyReject.canChoose(.once))
         XCTAssertFalse(onlyReject.canChoose(.days7))
+    }
+
+    func testAGrantFromARequestIsListedOnceAndRejectingAnAnsweredOneIsNoProblem() async throws {
+        let (session, item) = try openDatabase()
+        let access = access(session, confirmation: Answers(true))
+        // A request this Mac recorded, approved for 7 days here: a grant for this Mac, made from a request.
+        let own = record(item, mac: "this-mac", macName: "MacBook Pro")
+        try await write(own, into: session)
+        access.refreshRequests(force: true)
+        let row = try XCTUnwrap(access.otherMacRequests.first { $0.record.id == own.id })
+        let why = await access.approveRequest(row, length: .days7)
+        XCTAssertNil(why)
+        await session.savesSettled()
+        access.refreshStanding()
+        XCTAssertEqual(access.grantsFromRequests.flatMap(\.grants).filter { $0.request == own.id }.count, 1)
+        XCTAssertTrue(access.standing.allSatisfy { $0.request == nil }, "not listed twice")
+        // Reject on a row whose request was answered meanwhile: it leaves the list, and nothing failed.
+        await access.rejectRequest(row)
+        XCTAssertNil(access.requestsProblem)
     }
 
     // MARK: Taking it back

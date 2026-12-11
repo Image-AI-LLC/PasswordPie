@@ -81,8 +81,8 @@ public struct AgentRequestReview: Equatable, Sendable {
         via = ask.via
         reason = ask.reason
         command = ask.command
-        program = ask.program.program
-        project = ask.project
+        program = Self.drawnPath(ask.program.program)
+        project = Self.drawnPath(ask.project)
         var rows: [AgentApprovalRow] = []
         for secret in ask.secrets {
             guard let item = items[secret.item] else {
@@ -130,7 +130,7 @@ public struct AgentRequestReview: Equatable, Sendable {
         var files: [File] = []
         for path in order where seen.insert(path).inserted {
             guard let bound = binding.contents[path] else { continue }
-            let name = Self.display(path, project: record.ask.project)
+            let name = Self.drawnPath(Self.display(path, project: record.ask.project))
             guard bound.hasPrefix("sha256:") else {
                 files.append(File(path: path, note: "\(name) is a program, not a script. It is bound by its identity on \(mac)'s disk; PasswordPie cannot show what it does."))
                 continue
@@ -151,7 +151,12 @@ public struct AgentRequestReview: Equatable, Sendable {
             }
             files.append(File(path: path, note: "PasswordPie could not copy \(name) from \(mac) (\(why)). You cannot see here what will run. If you allow it, you allow the file as it was on \(mac) when it asked."))
         }
-        return files
+        // A path is a name on the other Mac that any process there can choose: drawn as text, whatever it holds.
+        return files.map { file in
+            var shown = file
+            shown.path = Self.drawnPath(file.path)
+            return shown
+        }
     }
 
     /// A path inside the project relative to it; else in full.
@@ -166,6 +171,21 @@ public struct AgentRequestReview: Equatable, Sendable {
             let control = scalar.properties.generalCategory == .control && scalar != "\n" && scalar != "\t"
             let format = scalar.properties.generalCategory == .format
             if control || format || scalar == "\u{2028}" || scalar == "\u{2029}" {
+                out += String(format: "<U+%04X>", scalar.value)
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    /// A path drawn as text: every control, format and line-separating character, a newline and a tab too, shown as its code,
+    /// so a folder named with one cannot add a line or turn the text around in the dialog.
+    static func drawnPath(_ text: String) -> String {
+        var out = ""
+        for scalar in text.unicodeScalars {
+            let hidden: Set<Unicode.GeneralCategory> = [.control, .format, .lineSeparator, .paragraphSeparator]
+            if hidden.contains(scalar.properties.generalCategory) {
                 out += String(format: "<U+%04X>", scalar.value)
             } else {
                 out.unicodeScalars.append(scalar)

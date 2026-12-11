@@ -290,7 +290,10 @@ final class AgentAccess: ObservableObject {
 
     /// Reads the standing permissions in force again, for the pane.
     func refreshStanding() {
-        let groups = grants.inForceByDatabase.map { StandingGroup(database: $0.database, grants: $0.grants.sorted { $0.created > $1.created }) }
+        // A grant made from a request is listed under "Allowed from requests", with the request it came from.
+        let groups = grants.inForceByDatabase.map { part in
+            StandingGroup(database: part.database, grants: part.grants.filter { $0.request == nil }.sorted { $0.created > $1.created })
+        }.filter { !$0.grants.isEmpty }
         standing = groups.flatMap(\.grants).sorted { $0.created > $1.created }
         if groups != standingByDatabase { standingByDatabase = groups }
         anyGrants = session.agentGrantDatabases.contains { session.agentHoldsGrants(in: $0) }
@@ -397,8 +400,10 @@ final class AgentAccess: ObservableObject {
     /// Reject on a row, or in the dialog. No Touch ID, as Deny needs none.
     func rejectRequest(_ row: RequestRow) async {
         let rejected = await broker.rejectRequests([(row.database, row.record.id)])
-        requestsProblem = rejected.isEmpty ? "PasswordPie could not write the database." : nil
         refreshRequests(force: true)
+        // Answered or expired meanwhile, here or in a file that came back: it has left the list, and nothing failed.
+        let stillWaiting = otherMacRequests.contains { $0.database == row.database && $0.record.id == row.record.id }
+        requestsProblem = rejected.isEmpty && stillWaiting ? "PasswordPie could not write the database." : nil
     }
 
     /// Reject All: every request listed, in one write of each database.

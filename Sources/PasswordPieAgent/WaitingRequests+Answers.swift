@@ -158,8 +158,8 @@ public extension WaitingRequests {
     }
 
     /// Takes back one-use approvals not used yet: each is rejected, as the owner's rejection, in one write of each
-    /// database. A used one stays used. With `edit`, other changes ride in the same write (Revoke All, unsharing, the
-    /// switch).
+    /// database. A used one stays used. Revoke All, unsharing and the switch use `revokingOneUse` instead, inside the
+    /// write they already make.
     @discardableResult
     func revokeOneUse(where matches: @escaping (AgentWaitingRequest) -> Bool, in databases: [String]) async -> [AgentWaitingRequest] {
         let now = clock()
@@ -202,12 +202,19 @@ public extension WaitingRequests {
     func noticeAnswers() -> [AgentRequestArrival] {
         let now = clock()
         let fresh = all.map(\.record).filter { record in
-            record.ask.mac == mac && local.state.seen[record.id] == nil
+            record.ask.mac == mac && local.state.logged?[record.id] == nil
                 && (record.state == .approved || record.isOwnersRejection || record.state == .used)
         }
         guard !fresh.isEmpty else { return [] }
+        // Checking a grant made from a request may have seen the answer first: its time is kept, and judged.
+        var firstSeen: [String: Double] = [:]
         guard local.change({ state in
-            for record in fresh { state.seen[record.id] = now.timeIntervalSince1970 }
+            for record in fresh {
+                let seen = state.seen[record.id] ?? now.timeIntervalSince1970
+                state.seen[record.id] = seen
+                firstSeen[record.id] = seen
+                state.logged = (state.logged ?? [:]).merging([record.id: now.timeIntervalSince1970]) { first, _ in first }
+            }
         }) else { return [] }
         return fresh.compactMap { record in
             // An answer made here (Deny in this Mac's window, or the owner answering on the Mac that asked) did not
@@ -215,7 +222,8 @@ public extension WaitingRequests {
             guard record.answer?.mac != mac else { return nil }
             switch record.state {
             case .approved:
-                let inTime = AgentRequestLimits.arrivedInTime(record, seen: now)
+                let seen = firstSeen[record.id].map { Date(timeIntervalSince1970: $0) } ?? now
+                let inTime = AgentRequestLimits.arrivedInTime(record, seen: seen)
                 return AgentRequestArrival(kind: inTime ? .approved : .tooLate, record: record)
             case .rejected: return AgentRequestArrival(kind: .rejected, record: record)
             default: return nil

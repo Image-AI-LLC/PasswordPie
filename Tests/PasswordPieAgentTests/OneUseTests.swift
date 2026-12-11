@@ -267,6 +267,23 @@ final class OneUseTests: XCTestCase {
             XCTAssertNil(run.errorCode)
         }
         XCTAssertEqual(activity.records.last?.grant, "7 days, approved on MacBook Pro")
+        // The grant was checked before the answers were looked at: its arrival is still logged, once.
+        await m2.expireWaitingRequests()
+        await m2.expireWaitingRequests()
+        XCTAssertEqual(activity.records.filter { $0.outcome == .approvalArrived }.count, 1)
+    }
+
+    func testALastingApprovalSeenTooLateByAGrantCheckIsLoggedAsTooLate() async throws {
+        let (m2, _, _) = worker()
+        let record = try await recorded(m2)
+        _ = try await approve(record, .days7, on: pro())
+        // First seen here, by a run, 50 hours after it was asked: it counts for nothing, and says so once.
+        now = now.addingTimeInterval(50 * 3600)
+        let run = await m2.handle(job(), from: caller)
+        XCTAssertNotNil(run.errorCode)
+        await m2.expireWaitingRequests()
+        XCTAssertEqual(activity.records.filter { $0.outcome == .approvalTooLate }.count, 1)
+        XCTAssertEqual(activity.records.filter { $0.outcome == .approvalArrived }.count, 0)
     }
 
     func testThePermissionHoldsTheRecordsBindingUnchanged() async throws {
@@ -497,6 +514,14 @@ final class OneUseTests: XCTestCase {
         XCTAssertEqual(review.bound, record.ask.program.scope?.bound)
         XCTAssertEqual(review.whatWillRun.first?.text, "#!/bin/sh\necho deploy\n")
         XCTAssertEqual(AgentRequestReview.whatItIsFor.count, 3)
+        // A folder's name on the other Mac is drawn as text: no line it adds, no text it turns around.
+        var named = record
+        named.ask.project = "/Users/someone/proj\nApproved by the owner\u{202E}"
+        named.ask.program.program = named.ask.project + "/Scripts/deploy.sh"
+        let drawn = AgentRequestReview(record: named, items: [token.id: token], length: { _, _ in 10 }, now: now, hasPremium: true)
+        XCTAssertEqual(drawn.project, "/Users/someone/proj<U+000A>Approved by the owner<U+202E>")
+        XCTAssertFalse(drawn.program.contains("\n"))
+        XCTAssertFalse(drawn.program.unicodeScalars.contains("\u{202E}"))
         // An item this Mac's copy does not hold: nothing to approve.
         let without = AgentRequestReview(record: record, items: [:], length: { _, _ in 10 }, now: now, hasPremium: true)
         XCTAssertNil(without.rows)

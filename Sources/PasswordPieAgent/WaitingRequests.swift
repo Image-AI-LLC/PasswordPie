@@ -14,6 +14,9 @@ public struct AgentRequestsLocalState: Codable, Equatable, Sendable {
     public var used: [String: Double] = [:]
     /// Approvals first seen here: record id (lower case), and when.
     public var seen: [String: Double] = [:]
+    /// Answers whose arrival this Mac has logged: record id (lower case), and when. Apart from `seen`, which checking a
+    /// grant made from a request also fills. Optional, so a file written before it was added is still read.
+    public var logged: [String: Double]?
     /// Requests the owner rejected: subject, and when this Mac learned of it.
     public var rejected: [String: Double] = [:]
     /// New records this Mac made, in the last day: record id (lower case), and when.
@@ -30,6 +33,7 @@ public struct AgentRequestsLocalState: Codable, Equatable, Sendable {
         used = used.filter { time < $0.value + day }
         // An approval first seen counts at most 49 hours after `asked`, and a lasting one at most 30 days after first sight.
         seen = seen.filter { time < $0.value + AgentGrantLength.days30.seconds + day }
+        logged = logged?.filter { time < $0.value + AgentGrantLength.days30.seconds + day }
         rejected = rejected.filter { time < $0.value + AgentRequestLimits.rejectedFor + day }
         recorded = recorded.filter { time < $0.value + day + day }
     }
