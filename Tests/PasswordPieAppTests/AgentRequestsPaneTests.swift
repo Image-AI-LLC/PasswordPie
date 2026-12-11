@@ -231,6 +231,73 @@ final class AgentRequestsPaneTests: XCTestCase {
         XCTAssertTrue(onlyReject.itemMissing)
         XCTAssertFalse(onlyReject.canChoose(.once))
         XCTAssertFalse(onlyReject.canChoose(.days7))
+
+        // Premium bought from the Premium window this dialog opened: 7 and 30 days can be chosen at once.
+        var bought = false
+        var withoutPremium = access.review(row)
+        withoutPremium.lastingNote = AgentRequestReview.premiumHereNote
+        let buying = AgentRequestDialogModel(
+            row: row, review: withoutPremium, approve: { approved.append($0); return nil }, reject: { nil },
+            hasPremium: { bought }, showPremium: { bought = true }
+        )
+        XCTAssertNotNil(buying.review.lastingNote)
+        buying.allow(.days7)
+        XCTAssertTrue(bought)
+        XCTAssertNil(buying.review.lastingNote)
+        XCTAssertFalse(buying.opensPremiumWindow(.days7))
+        XCTAssertTrue(buying.canChoose(.days7))
+        buying.allow(.days7)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(approved.last, .days7)
+    }
+
+    func testRejectAllAndRevokeSayWhatCouldNotBeWritten() async throws {
+        let (session, item) = try openDatabase()
+        let access = access(session, confirmation: Answers(true))
+        let first = record(item, command: "Scripts/a.sh")
+        let second = record(item, command: "Scripts/b.sh")
+        try await write(first, into: session)
+        try await write(second, into: session)
+        access.refreshRequests(force: true)
+        XCTAssertEqual(access.otherMacRequests.count, 2)
+        // The second was answered on another Mac meanwhile; the list has not been read again.
+        let answered = await withCheckedContinuation { continuation in
+            session.changeAgentCustomData(in: database.path, { customData in
+                var records = AgentWaitingRequests(customData: customData)
+                guard let index = records.all.firstIndex(where: { $0.id == second.id }) else { return false }
+                records.all[index].state = .rejected
+                records.all[index].answer = AgentRequestAnswer(at: Date().timeIntervalSince1970.rounded(), mac: "air", macName: "MacBook Air")
+                records.write(into: &customData)
+                return true
+            }, then: { continuation.resume(returning: $0) })
+        }
+        XCTAssertTrue(answered)
+        await session.savesSettled()
+        await access.rejectAllRequests()
+        XCTAssertNil(access.requestsProblem, "the one answered meanwhile is not a failed write")
+        XCTAssertTrue(access.otherMacRequests.isEmpty)
+
+        // A one-use approval whose Revoke cannot be written: the pane says so, and it is still listed.
+        let third = record(item, command: "Scripts/c.sh")
+        try await write(third, into: session)
+        access.refreshRequests(force: true)
+        let row = try XCTUnwrap(access.otherMacRequests.first { $0.record.id == third.id })
+        let why = await access.approveRequest(row, length: .once)
+        XCTAssertNil(why)
+        await session.savesSettled()
+        access.refreshRequests(force: true)
+        let approval = try XCTUnwrap(access.oneUseApprovals.first { $0.record.id == third.id })
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: database.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: database.path) }
+        await access.revokeOneUse(approval)
+        await session.savesSettled()
+        if access.oneUseApprovals.contains(where: { $0.record.id == third.id }) {
+            XCTAssertEqual(access.requestsProblem, AgentAccess.revokeOneUseFailed)
+        } else {
+            XCTFail("the write was expected to fail with the folder read-only")
+        }
     }
 
     func testAGrantFromARequestIsListedOnceAndRejectingAnAnsweredOneIsNoProblem() async throws {

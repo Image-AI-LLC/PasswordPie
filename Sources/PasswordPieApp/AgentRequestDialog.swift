@@ -9,7 +9,14 @@ import SwiftUI
 @MainActor
 final class AgentRequestDialogModel: ObservableObject {
     let row: AgentAccess.RequestRow
-    let review: AgentRequestReview
+    /// The review as the dialog opened.
+    private let opened: AgentRequestReview
+    /// The review now: Premium bought from this dialog's Premium window frees 7 and 30 days at once.
+    var review: AgentRequestReview {
+        var now = opened
+        if now.lastingNote == AgentRequestReview.premiumHereNote, hasPremium() { now.lastingNote = nil }
+        return now
+    }
     /// Why the last answer did not work, in plain words. Nil while there is nothing to say.
     @Published private(set) var problem: String?
     /// An answer is being written (or Touch ID is up): no second one.
@@ -27,7 +34,7 @@ final class AgentRequestDialogModel: ObservableObject {
         reject: @escaping () async -> String?, hasPremium: @escaping () -> Bool, showPremium: @escaping () -> Void
     ) {
         self.row = row
-        self.review = review
+        opened = review
         self.approve = approve
         rejectAction = reject
         self.hasPremium = hasPremium

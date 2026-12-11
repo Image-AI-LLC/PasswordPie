@@ -111,9 +111,12 @@ public struct AgentRequestReview: Equatable, Sendable {
         } else if ask.premium != true {
             lastingNote = "7 and 30 days would not count: \(ask.macName) did not have PasswordPie Premium when it asked."
         } else if !hasPremium {
-            lastingNote = "7 and 30 days need PasswordPie Premium on this Mac."
+            lastingNote = Self.premiumHereNote
         }
     }
+
+    /// Said when the only thing missing for 7 and 30 days is Premium on this Mac.
+    public static let premiumHereNote = "7 and 30 days need PasswordPie Premium on this Mac."
 
     /// The lengths that may be chosen now; the others are drawn grey with `lastingNote`.
     public var choosable: [AgentRequestLength] {
@@ -165,10 +168,11 @@ public struct AgentRequestReview: Equatable, Sendable {
     }
 
     /// Text drawn as text: control and direction-changing characters, except tab and newline, shown as their codes.
-    static func drawn(_ text: String) -> String {
+    static func drawn(_ text: String, keepingLines: Bool = true) -> String {
         var out = ""
         for scalar in text.unicodeScalars {
-            let control = scalar.properties.generalCategory == .control && scalar != "\n" && scalar != "\t"
+            let kept = keepingLines && (scalar == "\n" || scalar == "\t")
+            let control = scalar.properties.generalCategory == .control && !kept
             let format = scalar.properties.generalCategory == .format
             if control || format || scalar == "\u{2028}" || scalar == "\u{2029}" {
                 out += String(format: "<U+%04X>", scalar.value)
@@ -179,19 +183,10 @@ public struct AgentRequestReview: Equatable, Sendable {
         return out
     }
 
-    /// A path drawn as text: every control, format and line-separating character, a newline and a tab too, shown as its code,
-    /// so a folder named with one cannot add a line or turn the text around in the dialog.
+    /// A path drawn as text: as `drawn`, and a newline or a tab too shown as its code, so a folder named with one cannot
+    /// add a line or turn the text around in the dialog.
     static func drawnPath(_ text: String) -> String {
-        var out = ""
-        for scalar in text.unicodeScalars {
-            let hidden: Set<Unicode.GeneralCategory> = [.control, .format, .lineSeparator, .paragraphSeparator]
-            if hidden.contains(scalar.properties.generalCategory) {
-                out += String(format: "<U+%04X>", scalar.value)
-            } else {
-                out.unicodeScalars.append(scalar)
-            }
-        }
-        return out
+        drawn(text, keepingLines: false)
     }
 
     /// "today 02:14, 7 hours ago", "on 9 Dec 23:40, 2 days ago".

@@ -409,9 +409,11 @@ final class AgentAccess: ObservableObject {
     /// Reject All: every request listed, in one write of each database.
     func rejectAllRequests() async {
         let rows = otherMacRequests
-        let rejected = await broker.rejectRequests(rows.map { ($0.database, $0.record.id) })
-        requestsProblem = rejected.count < rows.count ? "PasswordPie could not write every database." : nil
+        _ = await broker.rejectRequests(rows.map { ($0.database, $0.record.id) })
         refreshRequests(force: true)
+        // What was answered or expired meanwhile has left the list; what is still listed could not be written.
+        let left = rows.filter { row in otherMacRequests.contains { $0.database == row.database && $0.record.id == row.record.id } }
+        requestsProblem = left.isEmpty ? nil : "PasswordPie could not write every database."
     }
 
     static func rejectAllRequestsQuestion(_ count: Int) -> String { "Reject all \(count) requests from other Macs?" }
@@ -420,7 +422,13 @@ final class AgentAccess: ObservableObject {
     func revokeOneUse(_ row: RequestRow) async {
         await waitingRequests.revokeOneUse(where: { $0.id == row.record.id }, in: [row.database])
         refreshRequests(force: true)
+        // Still listed: the write did not land, and the approval still counts on the Mac it is for.
+        let left = oneUseApprovals.contains { $0.database == row.database && $0.record.id == row.record.id }
+        requestsProblem = left ? Self.revokeOneUseFailed : nil
     }
+
+    /// Said when a one-use approval could not be taken back: it still counts.
+    static let revokeOneUseFailed = "PasswordPie could not write the database. The approval still counts until it is revoked."
 
     /// "for M2, until 26 Nov, 16:02", for the pane.
     static func oneUseText(_ record: AgentWaitingRequest) -> String {
@@ -507,7 +515,10 @@ final class AgentAccess: ObservableObject {
         let open = session.agentOpenDatabases
         Task { [weak self] in
             await self?.waitingRequests.revokeOneUse(where: { _ in true }, in: open)
-            self?.refreshRequests(force: true)
+            guard let self else { return }
+            self.refreshRequests(force: true)
+            let left = self.oneUseApprovals.filter { open.contains($0.database) }
+            self.requestsProblem = left.isEmpty ? nil : Self.revokeOneUseFailed
         }
         grants.revokeAll { [weak self] written in
             guard let self else { return }
