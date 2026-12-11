@@ -18,6 +18,8 @@ final class CommandLineToolTests: XCTestCase {
     private var server: AgentServer!
     /// Every request the tool sent to the app.
     private var sent: [AgentRequest] = []
+    /// Request lines added to every status answer, as the app's waiting requests would.
+    private var statusRequests: [AgentRequestLine] = []
     private let planted = "planted-secret-4b7d2a"
     private let plantedID = "KEYID-PLANTED-551"
 
@@ -51,7 +53,9 @@ final class CommandLineToolTests: XCTestCase {
         self.broker = broker
         server = AgentServer(handler: { [unowned self] request, caller in
             sent.append(request)
-            return await broker.handle(request, from: caller)
+            var answer = await broker.handle(request, from: caller)
+            if request.type == .status, !statusRequests.isEmpty { answer.status?.requests = statusRequests }
+            return answer
         }, peerCheck: { _ in true })
         try server.start(path: socketPath)
     }
@@ -182,6 +186,13 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(json.code, 79)
         XCTAssertTrue(json.out.contains("\"outcome\":\"pending\""), json.out)
         XCTAssertFalse((ran.out + ran.err + status.out + json.out).contains("PLANTED"))
+    }
+
+    func testStatusListsTheRequestsPassedToTheOwner() async throws {
+        statusRequests = [AgentRequestLine(id: "a1b2c3d4", state: .approved, asked: Date(timeIntervalSince1970: 1_780_272_000))]
+        let status = try await run(["status"])
+        XCTAssertTrue(status.out.contains("Your requests passed to the owner's other Macs:"), status.out)
+        XCTAssertTrue(status.out.contains("a1b2c3d4  approved  last asked 2026-06-01T00:00:00Z"), status.out)
     }
 
     func testSaveRejectedIsDenied() async throws {

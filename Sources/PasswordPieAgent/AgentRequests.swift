@@ -347,12 +347,12 @@ public enum AgentRequestLimits {
         _ ask: AgentRequestAsk, records: [AgentWaitingRequest], recent: [Date], rejected: [String: Date], now: Date
     ) -> Decision {
         let time = now.timeIntervalSince1970
+        if let learned = rejected[ask.subject], now.timeIntervalSince(learned) < rejectedFor { return .refused(.rejected) }
         if let same = records.first(where: {
             $0.ask.subject == ask.subject && $0.ask.mac == ask.mac && $0.state == .waiting && time < $0.asked + expiresAfter
         }) {
             return time - same.asked > refreshAfter ? .refresh(same.id) : .same(same.id)
         }
-        if let learned = rejected[ask.subject], now.timeIntervalSince(learned) < rejectedFor { return .refused(.rejected) }
         if waiting(of: ask.mac, in: records, now: now) >= waitingPerMac { return .refused(.waitingLimit) }
         if recent.filter({ now.timeIntervalSince($0) < day && $0 <= now }).count >= newPerDay { return .refused(.dayLimit) }
         if size(of: ask) > recordBytes { return .refused(.tooLarge) }

@@ -362,6 +362,7 @@ final class WaitingRequestTests: XCTestCase {
         _ = await broker.handle(job(), from: caller)
         // The owner rejects it on another Mac; the file comes back.
         let waiting = try XCTUnwrap(records().first)
+        let waitingCopy = try XCTUnwrap(databases.read(FakeVault.path))
         databases.edit(FakeVault.path) { records in
             records.all[0].state = .rejected
             records.all[0].answer = AgentRequestAnswer(at: self.now.timeIntervalSince1970, mac: "pro", macName: "MacBook Pro")
@@ -375,11 +376,29 @@ final class WaitingRequestTests: XCTestCase {
         let afterOlder = await broker.handle(job(), from: caller)
         XCTAssertEqual(afterOlder.errorCode, .timeout)
         XCTAssertEqual(afterOlder.detail, WaitingRequests.rejectedNote)
+        let writes = databases.writes
+        databases.put(FakeVault.path, waitingCopy)
+        let afterWaiting = await broker.handle(job(), from: caller)
+        XCTAssertEqual(afterWaiting.errorCode, .timeout)
+        XCTAssertEqual(afterWaiting.detail, WaitingRequests.rejectedNote)
+        XCTAssertEqual(databases.writes, writes, "the waiting record is not refreshed")
         // 7 days after this Mac learned of it, it is passed on again.
         now = now.addingTimeInterval(7 * 86_400)
         let later = await broker.handle(job(), from: caller)
         XCTAssertEqual(later.errorCode, .askedOwner)
         XCTAssertNotEqual(later.request, waiting.shortID)
+    }
+
+    func testAValueThisVersionCannotReadIsNotWrittenOver() async throws {
+        let unreadable = ["PasswordPie.AgentRequests": "{\"requests\":[],\"version\":2}"]
+        XCTAssertEqual(AgentWaitingRequests.customDataKey, "PasswordPie.AgentRequests")
+        databases.put(FakeVault.path, unreadable)
+        let answer = await broker().handle(job(), from: caller)
+        XCTAssertEqual(answer.errorCode, .timeout)
+        XCTAssertNil(answer.request)
+        XCTAssertEqual(databases.read(FakeVault.path), unreadable)
+        XCTAssertEqual(databases.writes, 0)
+        XCTAssertEqual(activity.records.last?.outcome, .timedOut)
     }
 
     func testAConflictDoesNotStartTheSevenDays() async throws {

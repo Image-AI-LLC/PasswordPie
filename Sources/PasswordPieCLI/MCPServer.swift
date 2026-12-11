@@ -258,6 +258,7 @@ final class MCPServer: @unchecked Sendable {
                 "project": status.project,
                 "grants": status.grants,
                 "proposals": (try? JSONSerialization.jsonObject(with: AgentCoding.encode(status.proposals ?? []))) ?? [],
+                "requests": (try? JSONSerialization.jsonObject(with: AgentCoding.encode(status.requests ?? []))) ?? [],
             ]
         }
     }

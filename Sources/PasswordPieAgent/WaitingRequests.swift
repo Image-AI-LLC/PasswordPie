@@ -185,6 +185,11 @@ public final class WaitingRequests {
         let mac = mac
         let written = await change(in: database) { customData in
             var records = AgentWaitingRequests(customData: customData)
+            // A value this version cannot read is left as it is: nothing is recorded in it.
+            if records.unreadable {
+                outcome = .notRecorded(note: nil)
+                return false
+            }
             let here = Set(records.all.map(\.id))
             let every = records.all + others.filter { !here.contains($0.id) }
             // New records made on this Mac in the last day, from the file and from local state: an older copy of the file
