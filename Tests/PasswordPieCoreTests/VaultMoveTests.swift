@@ -180,6 +180,11 @@ final class VaultMoveTests: XCTestCase {
         var customData = [MovedAway.customDataKey: "{future"]
         unreadable.write(into: &customData)
         XCTAssertEqual(customData, [MovedAway.customDataKey: "{future"])
+        // Another version, with a field this one does not know, is left byte for byte too.
+        let newer = #"{"version":2,"items":[],"later":true}"#
+        XCTAssertNil(MovedAwayRecord(text: newer))
+        XCTAssertEqual(MovedAwayRecord.merged(newer, readable), newer)
+        XCTAssertFalse(MovedAway(customData: [MovedAway.customDataKey: newer]).isReadable)
     }
 
     func testTheMergedRecordIsOneTextWhicheverWayItIsMergedAndAnUnchangedOneIsReturnedAsItWas() throws {

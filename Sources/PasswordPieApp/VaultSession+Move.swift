@@ -155,6 +155,8 @@ extension VaultSession {
         var refused: MoveRefusal?
         // The destination already held this version and its sharing was already settled: nothing to write there.
         var alreadySettled = false
+        // Set by the destination's write; the source's write, queued right behind it, does nothing unless it is true.
+        var destinationHoldsIt = false
         changeDatabase(at: destination, { [weak self] vault in
             guard let self, let from = self.openedFiles.first(where: { $0.url.path == source })?.vault else {
                 refused = .notStored
@@ -181,18 +183,20 @@ extension VaultSession {
                 return false
             }
         }, then: { [weak self] written in
-            guard let self else { return }
             if let refused { return done(.refused(refused)) }
             guard written || alreadySettled else { return done(.destinationNotWritten) }
-            self.removeMoved(id, from: source, to: destination, now: now, then: done)
+            destinationHoldsIt = true
         })
+        // Queued back to back with the destination's write, so no other write to the source runs between the two.
+        removeMoved(id, from: source, to: destination, now: now, destinationHoldsIt: { destinationHoldsIt }, then: done)
     }
 
     /// The second half: the source without the item.
-    private func removeMoved(_ id: UUID, from source: String, to destination: String, now: Date, then done: @escaping (MoveOutcome) -> Void) {
+    private func removeMoved(_ id: UUID, from source: String, to destination: String, now: Date, destinationHoldsIt: @escaping () -> Bool, then done: @escaping (MoveOutcome) -> Void) {
         // Gone from the source by the time this write's turn came (a merge removed it): the move is done all the same.
         var alreadyGone = false
         changeDatabase(at: source, { vault in
+            guard destinationHoldsIt() else { return false }
             Self.moveSourceWriteStarts?(source)
             do {
                 var removed = try VaultMove.remove(id, from: vault, now: now)
@@ -208,7 +212,7 @@ extension VaultSession {
                 return false
             }
         }, then: { [weak self] written in
-            guard let self else { return }
+            guard let self, destinationHoldsIt() else { return }
             guard written || alreadyGone else { return done(.sourceNotWritten) }
             let row = self.listOrigins.first { $0.value == id && self.listPaths[$0.key] == destination }?.key
             done(.moved(listID: row ?? id))

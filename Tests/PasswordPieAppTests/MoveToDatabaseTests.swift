@@ -83,8 +83,8 @@ final class MoveToDatabaseTests: XCTestCase {
     /// `Agents.kdbx` (Agents/Token, the folder Agents shared, its switch on), then `Personal.kdbx`, current: Personal/Bank
     /// with a custom field and an attachment, its password changed once (so it has an earlier version and a previous
     /// password), shared on its own, and Personal/Mail, shared on its own; its switch on. Both open.
-    private func bothOpen(shareBank: Bool = true, agentsOn: Bool = true) async throws -> VaultSession {
-        let session = VaultSession(writes: .inline)
+    private func bothOpen(shareBank: Bool = true, agentsOn: Bool = true, writes: WriteRunner = .inline) async throws -> VaultSession {
+        let session = VaultSession(writes: writes)
         session.mergePrompts = ScriptedMergePrompts()
         session.restore()
         session.passwordDraft = "agents-pw"
@@ -92,7 +92,9 @@ final class MoveToDatabaseTests: XCTestCase {
         session.unlock()
         session.setAgentsMayUse(agents.path, true)
         session.saveEditing(entry("Token", in: ["Agents"], password: tokenValue))
+        await session.savesSettled()
         session.setFolderSharedWithAgents(["Agents"], true, in: agents.path)
+        await session.savesSettled()
         session.lock()
         session.databaseURL = personal
         session.lock()
@@ -103,11 +105,14 @@ final class MoveToDatabaseTests: XCTestCase {
         bank.setValue("acct-4471", for: "Account number", protected: true)
         bank.attachments = [VaultAttachment(name: "bank.key", data: keyBytes)]
         session.saveEditing(bank)
+        await session.savesSettled()
         session.saveEditing(entry("Mail", in: ["Personal"], password: "mail-value-2231"))
+        await session.savesSettled()
         var changed = try XCTUnwrap(session.storedEntry(try listID(session, "Bank")))
         try await Task.sleep(nanoseconds: 1_100_000_000)
         changed.password = bankValue
         session.saveEditing(changed)
+        await session.savesSettled()
         await turn(session, personal.path, true)
         if shareBank { await share(session, "Bank") }
         await share(session, "Mail")
@@ -329,6 +334,22 @@ final class MoveToDatabaseTests: XCTestCase {
         XCTAssertEqual(seen.map(\.path), [personal.path])
         XCTAssertEqual(seen.first?.there, true, "the destination's file holds it before the source is written")
         XCTAssertEqual(seen.first?.stillHere, true)
+    }
+
+    /// A change to the item queued right after Move runs on the moved item: the source's write is queued behind the
+    /// destination's, so nothing lands between the two and is deleted with the source's copy.
+    func testAnEditQueuedRightAfterMoveLandsOnTheMovedItem() async throws {
+        let session = try await bothOpen(writes: .background)
+        let row = try listID(session, "Bank")
+        let id = session.listOrigins[row] ?? row
+        let edited = "edited-after-move-6620"
+        var outcome: MoveOutcome?
+        session.moveEntry(row, to: agents.path, keepingHistory: true) { outcome = $0 }
+        session.changeEntry(id) { $0.password = edited; return true }
+        await session.savesSettled()
+        guard case .moved = outcome else { return XCTFail("\(String(describing: outcome))") }
+        XCTAssertEqual(try agentsFile().entries.first { $0.id == id && !$0.trashed }?.password, edited)
+        XCTAssertEqual(all(id, in: try personalFile()), [])
     }
 
     // MARK: c. A write that fails

@@ -243,6 +243,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 #endif
                 self?.largeTypeWindow?.close()
                 self?.largeTypeWindow = nil
+                // The Move window names the item and both databases.
+                self?.moveWindow?.close()
                 // The bubble names an account.
                 self?.linkBubble.dismiss(animated: false)
                 let pinned = Array(self?.pinnedAccounts.values.map(\.panel) ?? [])

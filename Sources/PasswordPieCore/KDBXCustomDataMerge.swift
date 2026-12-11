@@ -368,7 +368,8 @@ struct MovedAwayRecord: Equatable, Sendable {
     }
 
     init?(text: String?) {
-        guard let text, let stored = try? JSONDecoder().decode(Stored.self, from: Data(text.utf8)) else { return nil }
+        guard let text, let stored = try? JSONDecoder().decode(Stored.self, from: Data(text.utf8)),
+              stored.version == 1 else { return nil }
         version = stored.version
         for item in stored.items {
             guard let id = UUID(uuidString: item.item) else { continue }
