@@ -2981,7 +2981,8 @@ Chrome login (save it first), not for an item in the Recycle Bin, and not while 
 
 **The window**, titled **Move to Another Database**:
 
-- **To**: the other open database, or a menu of them when there are more. Under it: "It keeps its folder, Work /
+- **To**: the other open database, or a menu of them when there are more, each named as Preferences names it (two
+  files of one name with their folder). Under it: "It keeps its folder, Work /
   Servers, made there if it is missing." (or "It stays at the top level.").
 - **With its earlier versions** or **The current version only**. Under them: "The current version only leaves its
   earlier versions and previous passwords behind: they are deleted with the item from Personal.kdbx." The current version

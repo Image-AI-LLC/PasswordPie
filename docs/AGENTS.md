@@ -1429,12 +1429,12 @@ Bin, and lists it in `DeletedObjects` and as moved away; the destination's file 
 source's write starts; a failed first write changes neither file, a failed second write leaves both, `use` answers
 `duplicate`, and a second Move finishes; with and without earlier versions; sharing by item, through a shared
 destination folder, and unshared into a database whose switch is off, still not served once it is turned on; the
-source's grants naming the item gone from its file and recorded as revoked, another item's grant kept, none in the
-destination; a `use` after the move served from the destination and asked; each refusal writing nothing; two sessions
+source's grants naming the item gone from its file and recorded as revoked, another item's grant kept with every
+field, a grant that also names another item ended whole and that item asked again, none in the destination; a `use` after the move served from the destination and asked; each refusal writing nothing; two sessions
 on two copies of the source for a change made elsewhere after the move (in the Recycle Bin on both, counted, listed as
 moved) and an unchanged copy (the item gone); a move back surviving a merge with a copy that says moved; and the
-window's sentences and its first choice. `VaultMoveTests` in PasswordPieCoreTests covers the two halves and the merge
-rule on the documents.
+window's sentences, its first choice and the names it gives two files of one name. `VaultMoveTests` in
+PasswordPieCoreTests covers the two halves and the merge rule on the documents.
 `KeepUnlockedTests` in PasswordPieCoreTests covers the policy (idle, the switches not weakening it, off
 unchanged); `ApprovalWithoutTouchIDTests` that the window's confirmation falls back to the login password.
 
