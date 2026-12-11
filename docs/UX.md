@@ -3011,6 +3011,7 @@ Something that stops the move is said in the window before anything is written, 
 | The other database already has another version of the item | "Agents.kdbx already has another version of this item. Keep one of the two first." |
 | An attachment that cannot be carried (a reference to bytes the file does not hold, or an older KeePass file's attachment list) | "An attachment of this item cannot be carried into another database." |
 | The database holds a record of moved items from a newer PasswordPie | "This database has a record of moved items from a newer PasswordPie. Update PasswordPie to move items out of it." |
+| The destination holds a record of moved items from a newer PasswordPie | "Agents.kdbx has a record of moved items from a newer PasswordPie. Update PasswordPie to move items into it." |
 | A database that is not a KeePass .kdbx saved in place (an import not yet saved) | "Only an item of a KeePass database can be moved, and only into another one." |
 
 **Move.** The item goes to the other database with the same identity, its fields, attachments, tags and icon, and its

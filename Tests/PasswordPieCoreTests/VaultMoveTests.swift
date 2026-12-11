@@ -427,6 +427,17 @@ final class VaultMoveTests: XCTestCase {
         XCTAssertEqual(vault.customData["Other"], "kept")
     }
 
+    /// A destination whose record of moved items this version cannot read is refused: the item could not be noted as
+    /// back, and a PasswordPie that reads the record would put it in the Recycle Bin at its next merge.
+    func testADestinationWhoseRecordThisVersionCannotReadIsRefused() throws {
+        var destination = destinationCopy()
+        let newer = #"{"version":2,"items":[{"item":"\#(mergeID(0xA1).uuidString)","away":true}],"later":true}"#
+        destination.customData = [(MovedAway.customDataKey, newer, nil)]
+        XCTAssertThrowsError(try VaultMove.place(mergeID(0xA1), from: try sourceCopy().vault(), into: try destination.vault(), keepingHistory: true, now: mergeDate(moveTime))) {
+            XCTAssertEqual($0 as? VaultMove.Problem, .unreadableRecordThere)
+        }
+    }
+
     // MARK: Remove
 
     func testRemoveDeletesTheItemForGoodListsTheDeletionAndRecordsTheMove() throws {

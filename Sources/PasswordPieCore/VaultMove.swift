@@ -23,6 +23,9 @@ public enum VaultMove {
         case differentVersionThere
         /// The source holds a record of moved items that this version cannot read, so the move could not be recorded.
         case unreadableRecord
+        /// The destination holds a record of moved items that this version cannot read, so the item could not be noted
+        /// as back there, and a version that reads the record would put it in the Recycle Bin at its next merge.
+        case unreadableRecordThere
         /// The item, or an earlier version that would go with it, has an attachment that is not in the file's own list
         /// of binaries: a reference to bytes the file does not hold, or a file that also keeps KDBX 3 `Meta/Binaries`.
         /// Moving it could lose the bytes, so nothing is moved.
@@ -77,6 +80,7 @@ public enum VaultMove {
             guard same else { throw Problem.differentVersionThere }
             return Placed(vault: destination, alreadyThere: true)
         }
+        guard MovedAway(customData: into.metaCustomData()).isReadable else { throw Problem.unreadableRecordThere }
 
         guard let arriving = try carrier.cloned(copy) else { throw KDBXError.xml("Could not copy an item.") }
         let sample = into.timeSample

@@ -67,6 +67,7 @@ enum MoveWording {
             case .inRecycleBin: return "An item in the Recycle Bin cannot be moved."
             case .differentVersionThere: return "\(destination) already has another version of this item. Keep one of the two first."
             case .unreadableRecord: return "This database has a record of moved items from a newer PasswordPie. Update PasswordPie to move items out of it."
+            case .unreadableRecordThere: return "\(destination) has a record of moved items from a newer PasswordPie. Update PasswordPie to move items into it."
             case .attachmentsNotSupported: return "An attachment of this item cannot be carried into another database."
             }
         }

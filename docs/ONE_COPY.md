@@ -249,7 +249,8 @@ As built:
   out of the source file with it, and the other items' references renumbered: one copy of a key file, not a second one
   nothing points at. Bytes another item names, in the Recycle Bin too, stay.
 - **A record of moved items this version cannot read refuses the move** (`unreadableRecord`): the move could not be
-  recorded, so the item could come back.
+  recorded, so the item could come back. The same holds for the destination's record (`unreadableRecordThere`): the
+  item could not be noted as back there, and a version that reads the record would put it in the Recycle Bin.
 - **`PreviousParentGroup` is not carried**: it names a group of the source's tree, which means nothing in the
   destination.
 - The app checks everything a dry run of the first half can find before any file is written, so the owner sees a
