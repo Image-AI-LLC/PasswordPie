@@ -268,8 +268,9 @@ final class AgentAccess: ObservableObject {
         proposal.mac == broker.mac ? "on this Mac" : "on another Mac"
     }
 
-    /// Premium is here, so the standing permissions count.
-    var premiumForStanding: Bool { grants.hasPremium() }
+    /// Some listed permission outlives its agent session and Premium is not here: it does nothing until Premium is
+    /// back. One for an agent session is free and goes on.
+    var standingWaitsForPremium: Bool { !grants.hasPremium() && standing.contains(where: \.needsPremium) }
 
     func revoke(_ grant: AgentGrant) {
         grants.revoke(grant.id)
@@ -401,9 +402,10 @@ private final class DebugConfirmation: OwnerConfirmation {
 ///
 /// - `allow`: Allow Once (or Show to Agent).
 /// - `deny`: Deny. Any word it does not know is a Deny too.
-/// - `lasting`: the lasting button as it stands ("Allow for 7 days"); `lasting:8h` a length from its menu (`session`,
-///   `8h`, `7d`, `30d`). Without Premium this opens the Premium window and the approval window stays, so
-///   `lasting,allow` is the free user's path.
+/// - `lasting`: the lasting button as it stands ("Allow for 7 days"; without Premium "Allow for This Agent Session",
+///   which is free); `lasting:8h` a length from its menu (`session`, `8h`, `7d`, `30d`). Without Premium a length
+///   longer than the session opens the Premium window and the approval window stays, so `lasting:7d,allow` is the free
+///   user's path past it.
 /// - `hold`: nothing, for a screenshot of the window as it stands.
 /// - `later`: Decide Later, in a save's window: the proposal waits in the list.
 ///

@@ -89,7 +89,7 @@ public enum AgentRefusal {
             if let detail { return detail }
             return "Too many requests from this agent were denied. Wait 10 minutes before asking again, and tell the owner why you need the secret."
         case .premiumRequired:
-            return "This needs PasswordPie Premium. Ask the owner; Allow Once still works without it."
+            return "This needs PasswordPie Premium. Ask the owner; Allow Once and Allow for This Agent Session still work without it."
         case .pending:
             let status = mcp ? "passwordpie_status" : "`passwordpie status`"
             return (detail ?? "The save waits for the owner.") + " PasswordPie keeps the value until the owner saves or rejects it in Preferences > Agents; you do not need a copy, and cannot use it before then. \(status) shows whether it was saved."

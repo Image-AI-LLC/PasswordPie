@@ -3,14 +3,15 @@ import Foundation
 import IOKit
 
 /// The broker's grant store: standing permissions kept in the open database's custom data. The app hands it how to read
-/// and change that custom data, and its own Premium check; nothing in a request says anything about Premium. See
-/// docs/AGENTS.md, "Standing permissions".
+/// and change that custom data, and its own Premium check; nothing in a request says anything about Premium. "This
+/// agent session" is free; a grant that outlives the session is made and used only with Premium. See docs/AGENTS.md,
+/// "Standing permissions".
 @MainActor
 public final class StandingPermissions: AgentGrantStore {
     /// This Mac's identifier. A grant made on another Mac does not count here.
     public let mac: String
     public var clock: () -> Date = Date.init
-    /// The app's own `appHasPremium()`. Without it no grant is made, and none is used.
+    /// The app's own `appHasPremium()`. Without it no grant longer than the agent session is made, and none is used.
     public var hasPremium: () -> Bool
     /// Whether the agent session a "this agent session" grant belongs to still runs.
     public var sessionAlive: (String) -> Bool = { AgentSessionLiveness.isAlive($0) }
@@ -64,6 +65,13 @@ public final class StandingPermissions: AgentGrantStore {
         }
     }
 
+    /// The grants that may be used now: those in force that are free, and with Premium the rest.
+    private var usable: [AgentGrant] {
+        let grants = inForce
+        guard !grants.isEmpty, !hasPremium() else { return grants }
+        return grants.filter { !$0.needsPremium }
+    }
+
     /// What a run's command is bound to, or why it asks every time.
     public func program(for query: AgentGrantQuery) -> AgentProgramVerdict {
         AgentProgramRule.bind(
@@ -75,22 +83,20 @@ public final class StandingPermissions: AgentGrantStore {
     // MARK: AgentGrantStore
 
     public func grant(covering query: AgentGrantQuery) -> String? {
-        guard !query.raw, query.kind == .use || query.kind == .login, hasPremium() else { return nil }
-        let grants = inForce
+        guard !query.raw, query.kind == .use || query.kind == .login else { return nil }
+        let grants = usable
         if query.kind == .login { return AgentGrants.covering(query, program: nil, in: grants)?.description }
         guard !grants.isEmpty, case .bound(let binding) = program(for: query) else { return nil }
         return AgentGrants.covering(query, program: binding, in: grants)?.description
     }
 
     public func grants(for caller: AgentCaller) -> [String] {
-        guard hasPremium() else { return [] }
-        return AgentGrants.applying(to: caller, in: inForce).map { "\($0.description): \($0.program?.display ?? "login") (\($0.labels.joined(separator: ", ")))" }
+        AgentGrants.applying(to: caller, in: usable).map { "\($0.description): \($0.program?.display ?? "login") (\($0.labels.joined(separator: ", ")))" }
     }
 
     public func covers(_ item: AgentItem, for caller: AgentCaller) -> Bool {
-        guard hasPremium() else { return false }
         // `list` says whether running with the item would ask; a login grant does not cover that.
-        return AgentGrants.applying(to: caller, in: inForce).contains { $0.kind == .use && $0.secrets.contains { $0.item == item.id } }
+        AgentGrants.applying(to: caller, in: usable).contains { $0.kind == .use && $0.secrets.contains { $0.item == item.id } }
     }
 
     public func lastingChoice(for query: AgentGrantQuery) -> AgentLastingChoice {
@@ -116,8 +122,8 @@ public final class StandingPermissions: AgentGrantStore {
     public func approved(_ query: AgentGrantQuery, decision: AgentApprovalDecision) -> String? {
         let shown = offered.removeValue(forKey: query.id)
         if query.kind == .login { return approvedLogin(query, decision: decision) }
-        guard case .allowLasting(let selected, let length) = decision, !query.raw, query.kind == .use, hasPremium(),
-              length == .session || query.caller.holdsLongGrants,
+        guard case .allowLasting(let selected, let length) = decision, !query.raw, query.kind == .use,
+              !length.needsPremium || hasPremium(), length == .session || query.caller.holdsLongGrants,
               // What the owner saw when the window opened, and the files are still the same now.
               let shown, case .bound(let binding) = program(for: query), binding.key == shown.key else { return nil }
         let chosen = query.secrets.enumerated().filter { selected.contains($0.offset) }.map(\.element)
@@ -134,8 +140,8 @@ public final class StandingPermissions: AgentGrantStore {
 
     /// A login grant: the item the owner picked, its site, this agent; no program and no project to bind.
     private func approvedLogin(_ query: AgentGrantQuery, decision: AgentApprovalDecision) -> String? {
-        guard case .allowLasting(let selected, let length) = decision, !query.raw, hasPremium(), let site = query.site,
-              length == .session || query.caller.holdsLongGrants else { return nil }
+        guard case .allowLasting(let selected, let length) = decision, !query.raw, let site = query.site,
+              !length.needsPremium || hasPremium(), length == .session || query.caller.holdsLongGrants else { return nil }
         let chosen = query.secrets.enumerated().filter { selected.contains($0.offset) }.map(\.element)
         guard chosen.count == 1 else { return nil }
         let grant = AgentGrant(

@@ -19,7 +19,7 @@ App Store builds do not contain direct-only code.
 | Updates | `PasswordPieUpdater`, inside the app: weekly, from GitHub releases | the App Store; the updater is **not in the bundle** |
 | Extension toolbar button | Opens PasswordPie. No popup, no account, no request to the site. Right-click: Scan QR code on this page, and in Chrome Open passwordpie.com | The same Safari build as the direct channel's: no line that opens the site |
 | Agent access ([AGENTS.md](AGENTS.md)) | Preferences > Agents, `agent.sock`, the `passwordpie` tool in `Contents/Helpers` (`run`, `read`, `list`, `status`, `login`, `write-env`, `check-import`, `save`, `mcp`), the agents database and "Keep unlocked while this Mac is awake". An approval each time, and a save, is free | **not compiled in**: the app links no `PasswordPieAgent`, and the bundle has no `Contents/Helpers` |
-| Agents' standing permissions (Premium) | the app has Premium (`appHasPremium()`); nothing in a request says so | not there |
+| Agents' standing permissions (longer than the agent session: Premium) | the app has Premium (`appHasPremium()`); nothing in a request says so | not there |
 | Browser extension | Safari and Chrome (the Chrome Web Store extension; an unpacked build has the same ID) | Safari only; Chrome's native host is **not compiled in**. See [BROWSER_EXTENSION.md](BROWSER_EXTENSION.md) |
 
 Check the store binary has none of it:
@@ -392,8 +392,9 @@ What used to block a store build, and where each one stands:
 
 ## Premium
 
-Two-step codes need Premium, on both channels, and so do agents' standing permissions in the direct one ("Do not ask
-me every time" in [UX.md](UX.md); an approval each time is free). Everything else is free. The behavior is in "Premium:
+Two-step codes need Premium, on both channels, and so do agents' standing permissions that outlast the agent session
+in the direct one ("Do not ask me every time" in [UX.md](UX.md); an approval each time, and a permission for this agent
+session, are free). Everything else is free. The behavior is in "Premium:
 two-step codes" in [UX.md](UX.md).
 
 **Neither app has an account** (user decision, 2026-11-10, replacing 2026-11-08's "the direct app signs in"), **and

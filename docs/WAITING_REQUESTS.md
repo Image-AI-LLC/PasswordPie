@@ -323,9 +323,9 @@ dialog says why. A job that `launchd` starts directly has no agent in its proces
 
 **Premium.** Decided where the owner approves: without Premium on this Mac the two lasting lengths say "Premium",
 choosing one opens the Premium window and approves nothing, and the store checks again before it writes. The worker
-keeps the rule it has for every standing permission: a lasting one counts there only while the worker has Premium.
-So that the owner is not offered what would not count, the lasting lengths are grey, with the reason, when the record
-says the worker had none. **Allow Once** is free on both Macs.
+keeps the rule it has for every standing permission longer than an agent session: it counts there only while the worker
+has Premium. So that the owner is not offered what would not count, the lasting lengths are grey, with the reason, when
+the record says the worker had none. **Allow Once** is free on both Macs.
 
 **What an approval writes**, after Touch ID (or the login password), in one write of that database:
 

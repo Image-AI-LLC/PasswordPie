@@ -627,8 +627,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in self?.showPaywall() }
     }
 
-    /// `overApproval`: opened from an agent's approval window (a lasting choice without Premium), so it shows above that
-    /// window, which stays open.
+    /// `overApproval`: opened from an agent's approval window (a length longer than the agent session, chosen without
+    /// Premium), so it shows above that window, which stays open.
     func showPaywall(overApproval: Bool = false) {
         if paywallWindow == nil {
             let host = NSHostingController(rootView: PaywallView(store: session.premium))

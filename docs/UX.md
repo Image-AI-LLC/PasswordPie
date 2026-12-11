@@ -67,9 +67,9 @@ Use a database with two accounts on one site, so the video shows that the right 
 ## Premium: two-step codes
 
 **In one line:** PasswordPie is free to install and free to use. Only two-step codes need Premium (and, in the
-downloaded app, agents' standing permissions: see "Do not ask me every time"). You get it where you
-got the app, in the App Store or on passwordpie.com, and nothing ever asks you to sign in: not the app, and not the
-browser extension.
+downloaded app, agents' standing permissions that outlast the agent session: see "Do not ask me every time"). You get it
+where you got the app, in the App Store or on passwordpie.com, and nothing ever asks you to sign in: not the app, and
+not the browser extension.
 
 ### The problem
 
@@ -2311,11 +2311,18 @@ It warns; it cannot stop it, and a process that starts and ends within a quarter
   session gets `too-many-requests` without a window for 10 minutes. The denials count for the agent program as well,
   so starting the same agent again does not bring the windows back; what a standing permission covers still runs.
 
-### Do not ask me every time (Premium)
+### Do not ask me every time
 
 **Allow for 7 days ▾** approves this request and lets the same request through without a window until the time is up.
 That is a **standing permission**. Its arrow offers how long: **This agent session** (until that agent quits, at most 12
 hours), **8 hours**, **7 days**, **30 days**. The button names the length you chose last time.
+
+**This agent session is free. 8 hours, 7 days and 30 days need Premium**: they outlast the session.
+
+Decision (2026-12-11): the session length is free. An agent that runs the same script eight times in one task asked
+eight times, and that is the point where someone goes back to a file of keys. Premium is for a permission that is
+still there after the agent has quit. This replaces the rule of 2026-11-15, "standing permissions are Premium", for
+the session length only.
 
 A standing permission covers a later request only when all of these are the same:
 
@@ -2367,14 +2374,16 @@ The program, in detail:
   script on node or python that is not a known agent's. A permission for 30 days bound to "whatever runs from this
   path" would cover more than you meant.
 
-**Without Premium** the button reads **Allow for 7 days · Premium**, and each length in its menu says Premium. Choosing
-one opens the Premium window; nothing is approved, and the approval window stays open for Allow Once or Deny. Allow Once
-and Show to Agent are free.
+**Without Premium** the button reads **Allow for This Agent Session**, whatever length was chosen last, and each
+longer length in its menu says Premium ("8 hours — Premium"). Choosing a longer one opens the Premium window; nothing
+is approved, and the approval window stays open for Allow Once, Allow for This Agent Session or Deny. Allow Once and
+Show to Agent are free.
 
-**With Premium**, choosing a length asks for Touch ID like Allow Once, then saves the permission. It is kept in the
-database file itself (with the shared items), so it is under the master key, and a program that writes PasswordPie's
+Choosing this agent session, or with Premium any length, asks for Touch ID like Allow Once, then saves the permission.
+It is kept in the database file itself (with the shared items), so it is under the master key, and a program that writes PasswordPie's
 preferences cannot add one. It names this Mac: the same file opened on another Mac does not use it. If Premium ends,
-standing permissions stay listed and do nothing until it is back.
+the permissions for 8 hours and longer stay listed and do nothing until it is back; one for an agent session goes on
+until that agent quits.
 
 A request let through by a standing permission shows no window. The menu-bar pie shows a small dot for 5 seconds, and
 Activity says **allowed by 7 days, this project**.
@@ -2414,7 +2423,8 @@ never holds a value.
   not exist, so an agent cannot probe for titles.
 - Offer to share something from the approval window: sharing happens only in PasswordPie's own settings, on your
   initiative.
-- Remember an approval without Premium, or remember a raw read or inline code at all.
+- Remember an approval for longer than the agent session without Premium, or remember a raw read or inline code at
+  all.
 - Let an agent create or widen a standing permission: only the window's button, with Touch ID, makes one.
 - Hand anything out while locked, or unlock.
 - Put a value on a command line, or in a log.
@@ -2445,14 +2455,15 @@ a terminal.
    Activity.
 9. Without Premium: put `echo "$T" | wc -c` in `demo.sh` and run
    `passwordpie run --env T=pp://Agents/Token -- sh demo.sh`. The window's third button reads **Allow for This Agent
-   Session · Premium**; choose it: the Premium window opens and the approval window stays. Choose Allow Once.
-10. With Premium: run it again and choose **Allow for This Agent Session** (from Terminal there is no agent, so it is
-   the only length), Touch ID. Run it a third time: no window, the menu-bar pie
-   shows its dot, and Activity says "allowed by this agent session, this project". Preferences > Agents > Standing
-   permissions lists it. From an agent (Claude Code), **Allow for 7 days** works the same way.
+   Session** (from Terminal there is no agent, so it is the only length). Choose it, Touch ID. Run it again: no
+   window, the menu-bar pie shows its dot, and Activity says "allowed by this agent session, this project".
+   Preferences > Agents > Standing permissions lists it.
+10. Still without Premium, from an agent (Claude Code): the button reads **Allow for This Agent Session**, and its
+   menu has **8 hours — Premium**, **7 days — Premium** and **30 days — Premium**. Choose one of those: the Premium
+   window opens and the approval window stays. With Premium, **Allow for 7 days** works as the session did.
 11. Add a line to `demo.sh` and run it again: the window comes back. Run `passwordpie run --env T=pp://Agents/Token -- sh -c
    'echo "$T"'`: the third button is grey.
-12. Gear menu > **Revoke Agent Permissions**, run step 10's command: the window comes back.
+12. Gear menu > **Revoke Agent Permissions**, run step 9's command: the window comes back.
 
 ## Agents log in on a website
 
@@ -2505,13 +2516,14 @@ and the agent hears "two-step code not filled: needs PasswordPie Premium".
   last" when Chrome is not the app in front (the agent's terminal often is).
 - The window never shows the password, and nothing in it is the agent's but the quoted line.
 - Every Allow asks for Touch ID, so an agent that can click cannot approve its own login.
-- **Allow for 7 days ▾** (Premium, as for secrets) lets that agent log in with that account on that site again without
-  asking, from any project, until the time runs out. Preferences > Agents > Standing permissions lists it as "Log in on
-  github.com, any project" when it was made with `--submit`, or "Fill on github.com without sending the form, any
-  project" when it was not, with Revoke. A permission for filling does not cover sending the form: a later `--submit`
-  asks again. A login it lets through shows the menu-bar dot, as any silent use does. It does not bind which browser.
-  Without Premium the button says so and opens the Premium window; Allow Once still works. With several accounts
-  offered, the lasting choice is for the one you picked; a login with several accounts to pick from always asks.
+- **Allow for 7 days ▾** (as for secrets: this agent session is free, longer needs Premium) lets that agent log in with
+  that account on that site again without asking, from any project, until the time runs out. Preferences > Agents >
+  Standing permissions lists it as "Log in on github.com, any project" when it was made with `--submit`, or "Fill on
+  github.com without sending the form, any project" when it was not, with Revoke. A permission for filling does not
+  cover sending the form: a later `--submit` asks again. A login it lets through shows the menu-bar dot, as any silent
+  use does. It does not bind which browser. Without Premium the button is **Allow for This Agent Session**, and a longer
+  length opens the Premium window; Allow Once still works. With several accounts offered, the lasting choice is for the
+  one you picked; a login with several accounts to pick from always asks.
 
 ### When a standing permission asks anyway
 
@@ -2801,9 +2813,15 @@ the agents database, and nothing personal is on that Mac. Sharing and standing p
 they come with it ("The same database on two Macs"); a standing permission still counts only on the Mac it was given on.
 
 **Keep unlocked while this Mac is awake.** Under Agents database, off by default, a setting of this Mac (not of the
-file): **Keep “Agents.kdbx” unlocked while this Mac is awake**. Its note says what it costs: "On this Mac the lock no
-longer protects this database: what you share and the standing permissions you give are the whole protection." With it
-on:
+file): **Keep “Agents.kdbx” unlocked while this Mac is awake**. Two notes under the switch, there before it is turned on
+and after, say what it costs. The first: "On this Mac the lock no longer protects this database: what you share and the
+standing permissions you give are the whole protection." The second is about the Mac, not the database:
+
+> For agents to work with nobody there, this Mac has to stay logged in, with no screen lock. Anyone who reaches this
+> Mac then reaches everything on it, not only this database: its files, its keychain, its browsers and its keys. Turn
+> it on only on a Mac that holds nothing but what agents need.
+
+With it on:
 
 | | Locks the agents database |
 |---|---|
@@ -2819,6 +2837,15 @@ no Chrome passwords are shown. With your personal database open too, the usual l
 keeps anything personal unlocked. The switches in Preferences > Security do not change the table above. Could
 auto-lock simply be turned off? Lock after inactivity: Never, and the switches below it off, does stop it, but for every
 database and also on sleep and screen lock: this setting stops only the idle lock, for one database.
+
+**What it needs from the Mac, and what that costs.** Logging out and the screen lock both lock the database (the table
+above), so a Mac that is to serve agents overnight has to stay logged in and its screen must never lock: in System
+Settings > Lock Screen, "Require password after screen saver begins or display is turned off" set to Never, or a
+display that never sleeps. PasswordPie does not change those settings and cannot make them safe. A Mac left like that
+is open to anyone who reaches it, and they reach everything on it, not only this database: the files of that account,
+its keychain, the sites its browsers are signed in to, its SSH keys. The setting protects none of that, and neither
+does anything else in PasswordPie. So turn it on only on a Mac that holds nothing but what agents need, in a place
+only you can get to.
 
 **Approving at that Mac.** A new use, with no standing permission covering it, waits for the approval window there
 (two minutes, as anywhere). The owner connects with Screen Sharing, and approves with that Mac's login password: the

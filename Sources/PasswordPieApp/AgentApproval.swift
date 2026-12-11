@@ -35,8 +35,9 @@ final class SystemOwnerConfirmation: OwnerConfirmation {
     }
 }
 
-/// What the window needs to offer a standing permission: the app's own Premium check, the Premium window, and the length
-/// chosen last time. Nothing in the request says anything about Premium.
+/// What the window needs to offer a standing permission: the app's own Premium check (for the lengths that outlive the
+/// agent session; the session is free), the Premium window, and the length chosen last time. Nothing in the request
+/// says anything about Premium.
 @MainActor
 struct AgentLastingOptions {
     var hasPremium: () -> Bool
@@ -69,8 +70,8 @@ final class AgentApprovalModel: ObservableObject {
     @Published private(set) var opened: Set<Int> = []
     @Published private(set) var confirming = false
     @Published private(set) var notConfirmed = false
-    /// The length "Allow for … ▾" names: the last one chosen.
-    @Published private(set) var length: AgentGrantLength
+    /// The length chosen last, among those Premium has.
+    @Published private(set) var chosen: AgentGrantLength
     private let confirmation: OwnerConfirmation
     private let lasting: AgentLastingOptions
     private var finish: ((AgentApprovalDecision) -> Void)?
@@ -88,7 +89,7 @@ final class AgentApprovalModel: ObservableObject {
         self.finish = finish
         // A login fills one account: with several to choose from, the owner picks one; nothing is picked for them.
         ticked = prompt.kind == .login && prompt.rows.count > 1 ? [] : Set(prompt.rows.indices)
-        length = prompt.lasting == .sessionOnly ? .session : lasting.lastLength()
+        chosen = lasting.lastLength()
         // A few secrets are all in view. Many are a list of items, each closed until the owner opens it.
         if prompt.rows.count <= Self.rowsShownOpen { opened = Set(groups.map(\.id)) }
     }
@@ -234,6 +235,16 @@ final class AgentApprovalModel: ObservableObject {
 
     var isPremium: Bool { lasting.hasPremium() }
 
+    /// The length "Allow for … ▾" names: the one chosen last. "This agent session" when it is the only one offered,
+    /// and without Premium, where it is the one that is free.
+    var length: AgentGrantLength {
+        prompt.lasting == .sessionOnly || !isPremium ? .session : chosen
+    }
+
+    /// Whether choosing `choice` opens the Premium window instead of approving: a length that outlives the session,
+    /// without Premium.
+    func opensPremiumWindow(_ choice: AgentGrantLength) -> Bool { choice.needsPremium && !isPremium }
+
     /// The lengths the menu offers: only "this agent session" when no agent was found, or the one found is neither a
     /// known agent nor a program signed by its developer.
     var lengths: [AgentGrantLength] { prompt.lasting == .sessionOnly ? [.session] : AgentGrantLength.allCases }
@@ -244,15 +255,23 @@ final class AgentApprovalModel: ObservableObject {
         return "Only for this agent session: PasswordPie found no known agent and no program signed by its developer to bind a longer permission to."
     }
 
-    /// "Allow for 7 days", "Allow for This Agent Session"; without Premium, with "· Premium".
+    /// "Allow for 7 days", "Allow for This Agent Session".
     var lastingTitle: String {
-        let title = "Allow for \(length == .session ? "This Agent Session" : length.label)"
-        return isPremium ? title : title + " · Premium"
+        "Allow for \(length == .session ? "This Agent Session" : length.label)"
     }
 
-    /// A length's line in the menu: "8 hours", and without Premium "8 hours — Premium".
+    /// A length's line in the menu: "This agent session", "8 hours", and without Premium "8 hours — Premium".
     func lengthTitle(_ choice: AgentGrantLength) -> String {
-        isPremium ? choice.menuTitle : "\(choice.menuTitle) — Premium"
+        opensPremiumWindow(choice) ? "\(choice.menuTitle) — Premium" : choice.menuTitle
+    }
+
+    /// The lasting button's help: why it is grey, why only the session is offered, or what it does.
+    var lastingHelp: String {
+        if let lastingUnavailable { return lastingUnavailable }
+        if let sessionOnlyReason { return sessionOnlyReason }
+        return isPremium
+            ? "Allow, and do not ask again for the same request until the time is up. Confirm with Touch ID."
+            : "Allow, and do not ask again for the same request until this agent quits. Confirm with Touch ID. Longer than the session needs Premium."
     }
 
     var canAllowLasting: Bool { canAllow && offersLasting && lastingUnavailable == nil }
@@ -329,17 +348,21 @@ final class AgentApprovalModel: ObservableObject {
         confirm(reason) { .allow(rows) }
     }
 
-    /// "Allow for 7 days" or one of its menu's lengths. Without Premium this opens the Premium window and approves
-    /// nothing: the window stays for Allow Once or Deny. With Premium, Touch ID as for Allow Once.
+    /// "Allow for 7 days" or one of its menu's lengths: Touch ID as for Allow Once. "This agent session" is free. A
+    /// longer one without Premium opens the Premium window and approves nothing: the window stays for Allow Once, the
+    /// session or Deny.
     func allow(for choice: AgentGrantLength) {
         guard canAllowLasting, lengths.contains(choice) else { return }
-        guard lasting.hasPremium() else {
+        guard !opensPremiumWindow(choice) else {
             lasting.showPremium()
             return
         }
-        length = choice
-        // Only a choice among several is remembered: "this agent session" alone says nothing about the owner's habit.
-        if lengths.count > 1 { lasting.rememberLength(choice) }
+        // Only a choice among several is remembered: "this agent session" as the only one offered, or the only one
+        // that is free, says nothing about the owner's habit.
+        if lengths.count > 1, isPremium {
+            chosen = choice
+            lasting.rememberLength(choice)
+        }
         let rows = ticked
         let count = rows.count == 1 ? "1 secret" : "\(rows.count) secrets"
         let span = choice == .session ? "until it quits" : "for \(choice.label)"
@@ -639,9 +662,7 @@ struct AgentApprovalView: View {
         }
         .fixedSize()
         .disabled(!model.canAllowLasting)
-        .help(model.lastingUnavailable ?? (model.isPremium
-            ? model.sessionOnlyReason ?? "Allow, and do not ask again for the same request until the time is up. Confirm with Touch ID."
-            : "Standing permissions need Premium. Allow Once is free."))
+        .help(model.lastingHelp)
         .accessibilityIdentifier("agents.allowLasting")
     }
 
