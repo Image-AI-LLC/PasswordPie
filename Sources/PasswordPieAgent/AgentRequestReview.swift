@@ -175,7 +175,7 @@ public struct AgentRequestReview: Equatable, Sendable {
     }
 
     /// "today 02:14, 7 hours ago", "on 9 Dec 23:40, 2 days ago".
-    static func when(_ date: Date, now: Date) -> String {
+    public static func when(_ date: Date, now: Date) -> String {
         let calendar = Calendar.current
         let time = DateFormatter()
         time.dateFormat = "HH:mm"

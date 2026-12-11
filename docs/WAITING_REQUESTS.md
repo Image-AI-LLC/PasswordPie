@@ -1,6 +1,6 @@
 # Approving a request from another Mac: technical design
 
-Status: design, 2026-12-11. Stages 1 and 2 (the record and its merge, and recording on the worker) are built; the rest is not yet. It is built in four stages, each a pull request of its
+Status: design, 2026-12-11. Stages 1 to 3 (the record and its merge, recording, and the list, the approval and one-use permissions) are built; stage 4 (documents and acceptance) is not yet. It is built in four stages, each a pull request of its
 own ("Stages"). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) stay the as-built references and change with each stage; when
 the last stage has merged, this file is kept as the record of why the pieces are the way they are.
 

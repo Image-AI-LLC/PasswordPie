@@ -52,27 +52,9 @@ struct OtherMacRequestsSection: View {
 
     static let explained = "A request nobody answered in 2 minutes on a Mac with Ask on my other Macs turned on waits here for 48 hours. Review it, then allow it or reject it; the job's next run on that Mac passes once the database file has travelled back."
 
-    /// "today 02:14, 7 hours ago", "yesterday 23:40, 9 hours ago", "on 9 Dec 23:40, 2 days ago": when a request was
-    /// asked, by this Mac's clock.
+    /// "today 02:14, 7 hours ago": when a request was asked, by this Mac's clock.
     static func when(_ date: Date, now: Date = Date()) -> String {
-        let calendar = Calendar.current
-        let time = DateFormatter()
-        time.dateFormat = "HH:mm"
-        let day: String
-        if calendar.isDate(date, inSameDayAs: now) {
-            day = "today \(time.string(from: date))"
-        } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
-            day = "yesterday \(time.string(from: date))"
-        } else {
-            let full = DateFormatter()
-            full.dateFormat = "d MMM HH:mm"
-            day = "on \(full.string(from: date))"
-        }
-        let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
-        let ago = minutes < 60
-            ? "\(minutes) minute\(minutes == 1 ? "" : "s") ago"
-            : minutes < 48 * 60 ? "\(minutes / 60) hour\(minutes / 60 == 1 ? "" : "s") ago" : "\(minutes / 1440) days ago"
-        return "\(day), \(ago)"
+        AgentRequestReview.when(date, now: now)
     }
 }
 
