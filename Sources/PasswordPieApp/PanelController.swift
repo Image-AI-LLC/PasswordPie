@@ -1108,7 +1108,7 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         gear.addItem(withTitle: "New Item", action: nil, keyEquivalent: "").submenu = kinds
         add(to: gear, "Lock", #selector(lockNow), key: "l")
         #if PP_DIRECT
-        // Beside Lock while this database has standing permissions in force on this Mac.
+        // Beside Lock while an open database holds standing permissions of any Mac; asks first, as Revoke All does.
         if let agents = AppDelegate.shared?.agentAccess {
             agents.refreshStanding()
             if agents.anyGrants { add(to: gear, "Revoke Agent Permissions", #selector(revokeAgentPermissions)) }
@@ -1143,7 +1143,16 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
     }
     @objc private func lockNow() { session.lock() }
     #if PP_DIRECT
-    @objc private func revokeAgentPermissions() { AppDelegate.shared?.agentAccess?.revokeAll() }
+    /// Asks the same question as Preferences > Agents > Revoke All before ending every standing permission.
+    @objc private func revokeAgentPermissions() {
+        guard let agents = AppDelegate.shared?.agentAccess else { return }
+        let alert = NSAlert()
+        alert.messageText = "Revoke all standing permissions?"
+        alert.informativeText = agents.revokeAllQuestion
+        alert.addButton(withTitle: "Revoke All")
+        alert.addButton(withTitle: "Cancel")
+        if keepOpen({ alert.runModal() }) == .alertFirstButtonReturn { agents.revokeAll() }
+    }
     #endif
     @objc private func openPreferences() { hide(refocusPrevious: false); AppDelegate.shared?.showPreferences() }
     @objc private func openBrowserExtensions() { showPreferences(at: .browserExtensions) }

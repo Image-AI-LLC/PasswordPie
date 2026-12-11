@@ -2408,8 +2408,8 @@ which ends that one in its own database. **Revoke All** ends every one in every 
 first, and says when a database that agents may use is locked: "1 database is locked and will not be changed." After
 it, a line under the button says what it did: "Removed from 2 databases. 1 database is locked and was not changed;
 unlock it and choose Revoke All again." The permissions kept in a locked database still count once it is open. While
-an open database holds any, the panel's gear menu has **Revoke Agent Permissions** next to Lock, which does the same as
-Revoke All.
+an open database holds any, the panel's gear menu has **Revoke Agent Permissions** next to Lock, which asks the same
+question and does the same as Revoke All.
 
 - Locked: the list says to unlock first (they are kept in the databases). Nothing is used while locked.
 - Unsharing an item or a folder ends every standing permission that names an item no longer shared.
@@ -2481,7 +2481,8 @@ a terminal.
    window opens and the approval window stays. With Premium, **Allow for 7 days** works as the session did.
 11. Add a line to `demo.sh` and run it again: the window comes back. Run `passwordpie run --env T=pp://Agents/Token -- sh -c
    'echo "$T"'`: the third button is grey.
-12. Gear menu > **Revoke Agent Permissions**, run step 9's command: the window comes back.
+12. Gear menu > **Revoke Agent Permissions**: it asks "Revoke all standing permissions?"; choose **Revoke All**, run step
+   9's command: the window comes back.
 
 ## Agents log in on a website
 
