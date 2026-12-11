@@ -275,19 +275,27 @@ final class OneUseTests: XCTestCase {
         XCTAssertEqual(activity.records.filter { $0.outcome == .approvalArrived }.count, 1)
     }
 
-    func testALastingApprovalSeenTooLateByAGrantCheckIsLoggedAsTooLate() async throws {
+    func testALastingApprovalIsJudgedByWhenAGrantCheckFirstSawIt() async throws {
         let (m2, store, _) = worker()
         let record = try await recorded(m2)
         _ = try await approve(record, .days7, on: pro())
-        // First seen here, by reading the grants after a merge, 50 hours after it was asked: it counts for nothing, and
-        // says so once.
+        // Seen in time by reading the grants 10 hours after it was asked; the answers are looked at 50 hours later.
+        now = now.addingTimeInterval(10 * 3600)
+        XCTAssertEqual(store.inForceByDatabase.flatMap(\.grants).count, 1)
         now = now.addingTimeInterval(50 * 3600)
-        XCTAssertTrue(store.inForceByDatabase.isEmpty)
-        let run = await m2.handle(job(), from: caller)
-        XCTAssertNotNil(run.errorCode)
+        await m2.expireWaitingRequests()
+        XCTAssertEqual(activity.records.filter { $0.outcome == .approvalArrived }.count, 1)
+        XCTAssertEqual(activity.records.filter { $0.outcome == .approvalTooLate }.count, 0)
+        // Another, first seen by reading the grants 50 hours after it was asked: too late, and said once.
+        try script("#!/bin/sh\necho two\n", name: "two.sh")
+        let second = await m2.handle(job(["Scripts/two.sh"]), from: caller)
+        let late = try XCTUnwrap(records.first { $0.shortID == second.request })
+        _ = try await approve(late, .days7, on: pro())
+        now = now.addingTimeInterval(50 * 3600)
+        XCTAssertEqual(store.inForceByDatabase.flatMap(\.grants).count, 1, "only the first")
+        await m2.expireWaitingRequests()
         await m2.expireWaitingRequests()
         XCTAssertEqual(activity.records.filter { $0.outcome == .approvalTooLate }.count, 1)
-        XCTAssertEqual(activity.records.filter { $0.outcome == .approvalArrived }.count, 0)
     }
 
     func testThePermissionHoldsTheRecordsBindingUnchanged() async throws {
