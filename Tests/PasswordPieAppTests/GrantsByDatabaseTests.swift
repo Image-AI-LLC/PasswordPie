@@ -275,6 +275,42 @@ final class GrantsByDatabaseTests: XCTestCase {
         XCTAssertEqual(windows.shown, 1, "no window: nobody needed to be there")
     }
 
+    // MARK: A request nobody answers, recorded for the owner's other Macs
+
+    /// docs/WAITING_REQUESTS.md, "More than one database": a record lives in the database that holds its items, and
+    /// nothing about an item of one database is written into another. A request over two databases is not recorded.
+    func testARequestNobodyAnswersIsRecordedInTheDatabaseOfItsItemsOnly() async throws {
+        let session = try await bothOpen()
+        let (access, _) = try access(session) { _ in }
+        access.broker.approvalSeconds = 0.05
+        access.waitingRequests.isOn = { true }
+        var personalOnly = try use([personalRef])
+        personalOnly.version = AgentConstants.protocolVersion
+        let answer = await access.broker.handle(personalOnly, from: caller())
+        XCTAssertEqual(answer.errorCode, .askedOwner)
+        await session.savesSettled()
+        let personalFile = try onDisk(personal, "personal-pw")
+        let agentsFile = try onDisk(agents, "agents-pw")
+        let records = AgentWaitingRequests(customData: personalFile.customData).all
+        XCTAssertEqual(records.map(\.shortID), [answer.request])
+        XCTAssertEqual(AgentWaitingRequests(customData: agentsFile.customData).all, [])
+        let bank = try XCTUnwrap(personalFile.entries.first { $0.title == personalTitle })
+        XCTAssertEqual(records.first?.ask.secrets.map(\.item), [bank.id])
+        XCTAssertFalse(agentsFile.customData.values.joined().contains(bank.id.uuidString), "nothing of Personal.kdbx in Agents.kdbx")
+        XCTAssertFalse(personalFile.customData.values.joined().contains(personalValue), "no value in the record")
+
+        var over = try both
+        over.version = AgentConstants.protocolVersion
+        let twoDatabases = await access.broker.handle(over, from: caller())
+        XCTAssertEqual(twoDatabases.errorCode, .timeout)
+        XCTAssertEqual(twoDatabases.detail, VaultBroker.twoDatabasesNote)
+        await session.savesSettled()
+        XCTAssertEqual(AgentWaitingRequests(customData: try onDisk(agents, "agents-pw").customData).all, [])
+        XCTAssertEqual(AgentWaitingRequests(customData: try onDisk(personal, "personal-pw").customData).all.count, 1)
+        XCTAssertEqual(access.activity.first?.outcome, .timedOut)
+        XCTAssertTrue(access.activity.contains { $0.outcome == .recordedForOwner && $0.request == answer.request })
+    }
+
     // MARK: a, b. One approval, one grant in each file, nothing of one in the other
 
     func testOneApprovalOverTwoDatabasesWritesOneGrantIntoEachNamingOnlyItsOwnItems() async throws {

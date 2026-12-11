@@ -21,6 +21,8 @@ final class MCPServerTests: XCTestCase {
     /// Where `passwordpie_save` proposals go.
     private var saves: FakeSaves!
     private var broker: VaultBroker?
+    /// Request lines added to every status answer, as the app's waiting requests would.
+    private var statusRequests: [AgentRequestLine] = []
     /// Every request the MCP server sent to the app.
     private var sent: [AgentRequest] = []
     private let planted = "planted-secret-4b7d2a"
@@ -60,7 +62,9 @@ final class MCPServerTests: XCTestCase {
         self.broker = broker
         server = AgentServer(handler: { [unowned self] request, caller in
             sent.append(request)
-            return await broker.handle(request, from: caller)
+            var answer = await broker.handle(request, from: caller)
+            if request.type == .status, !statusRequests.isEmpty { answer.status?.requests = statusRequests }
+            return answer
         }, peerCheck: { _ in true })
         try server.start(path: socketPath)
     }
@@ -126,6 +130,27 @@ final class MCPServerTests: XCTestCase {
             text: content.compactMap { $0["text"] as? String }.joined(),
             raw: client.rawLine(id) ?? ""
         )
+    }
+
+    /// `asked-owner` through `passwordpie_run`: an error result whose text starts with the code and whose structured content
+    /// holds `error` and `request`.
+    func testAskedOwnerThroughMCP() async throws {
+        server.stop()
+        server = AgentServer(handler: { request, _ in
+            var answer = AgentResponse.error(.askedOwner, id: request.id)
+            answer.request = "6f1c2a9e"
+            answer.detail = "6f1c2a9e"
+            return answer
+        }, peerCheck: { _ in true })
+        try server.start(path: socketPath)
+        try await connect()
+        let result = try await call("passwordpie_run", ["command": ["true"], "cwd": folder.path, "env": ["T": "pp://Agents/Token"]])
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.text.hasPrefix("asked-owner: PasswordPie: "), result.text)
+        XCTAssertTrue(result.text.contains("passwordpie_status"), result.text)
+        XCTAssertFalse(result.text.lowercased().contains("try again"), result.text)
+        XCTAssertEqual(result.structured["error"] as? String, "asked-owner")
+        XCTAssertEqual(result.structured["request"] as? String, "6f1c2a9e")
     }
 
     private func allowEverything() {
@@ -792,6 +817,15 @@ final class MCPServerTests: XCTestCase {
         XCTAssertTrue(written)
         let text = try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         return try XCTUnwrap(pid_t(text))
+    }
+
+    func testStatusListsTheRequestsPassedToTheOwner() async throws {
+        statusRequests = [AgentRequestLine(id: "a1b2c3d4", state: .approved, asked: Date(timeIntervalSince1970: 1_780_272_000))]
+        try await connect()
+        let status = try await call("passwordpie_status", [:])
+        let requests = status.structured["requests"] as? [[String: Any]] ?? []
+        XCTAssertEqual(requests.compactMap { $0["id"] as? String }, ["a1b2c3d4"])
+        XCTAssertEqual(requests.first?["state"] as? String, "approved")
     }
 
     func testStatusSaysWhoIsAskingAndNeverStartsTheApp() async throws {

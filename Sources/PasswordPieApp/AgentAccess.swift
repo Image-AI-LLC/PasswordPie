@@ -42,6 +42,8 @@ final class AgentAccess: ObservableObject {
     let approver: AgentApprovalController
     let grants: StandingPermissions
     let saves: AgentSaves
+    /// Requests nobody answered here, recorded for the owner's other Macs (docs/WAITING_REQUESTS.md).
+    let waitingRequests: WaitingRequests
     /// Touch ID (or the login password) for saving a proposal from the list. Tests stand in an answer.
     private let confirmation: OwnerConfirmation
     private var watching: AnyCancellable?
@@ -71,6 +73,8 @@ final class AgentAccess: ObservableObject {
         confirmation: OwnerConfirmation? = nil,
         hasPremium: @escaping @MainActor () -> Bool = appHasPremium,
         mac: String = AgentMacIdentity.current,
+        macName: @escaping @MainActor () -> String = { Host.current().localizedName ?? "this Mac" },
+        requestsStateURL: URL? = nil,
         peerCheck: (@Sendable (Int32) -> Bool)? = nil,
         linkFolder: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
     ) {
@@ -103,6 +107,23 @@ final class AgentAccess: ObservableObject {
         let saves = AgentSaves(session: session)
         broker.saves = saves
         self.saves = saves
+        // Kept in the custom data of the database that holds the items; the setting is this Mac's preference, off unless
+        // the owner turns it on.
+        let waiting = WaitingRequests(
+            mac: mac, macName: { macName() }, hasPremium: { hasPremium() },
+            isOn: { defaults.bool(forKey: AgentConstants.askOtherMacsKey) },
+            // Beside the activity log unless a test says otherwise: a test that keeps its log in a temporary folder keeps
+            // this there too.
+            local: AgentRequestsLocalFile(url: requestsStateURL ?? logURL.deletingLastPathComponent().appendingPathComponent(AgentRequestsLocalFile.fileName)),
+            read: { [weak session] path in session?.agentCustomData(in: path) },
+            write: { [weak session] path, edit, done in
+                guard let session else { return done(false) }
+                session.changeAgentCustomData(in: path, edit, then: done)
+            },
+            databases: { [weak session] in session?.agentOpenDatabases ?? [] }
+        )
+        broker.waitingRequests = waiting
+        self.waitingRequests = waiting
         self.confirmation = confirmation ?? Self.debugConfirmation() ?? SystemOwnerConfirmation()
         self.broker = broker
         server = AgentServer(
@@ -120,6 +141,8 @@ final class AgentAccess: ObservableObject {
         grants.onChange = { [weak self] in self?.refreshStanding() }
         saves.onChange = { [weak self] in self?.refreshSaves() }
         activity = log.records().reversed()
+        // A merge can bring an answer, or leave one of this Mac's records due to expire.
+        session.onMerged = { [weak broker] in Task { await broker?.expireWaitingRequests() } }
         session.agentAccessOn = enabled
         served = (Set(session.agentOpenDatabases), session.agentLockedDatabases)
         savesGoTo = session.agentDatabasePath

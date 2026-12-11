@@ -131,7 +131,7 @@ extension VaultBroker {
             selected = []
         case .dismissed, .later:
             let code = unreachable(rows.map(\.item)) ?? (vault.agentVaultLocked ? .locked : .timeout)
-            return refuse(code, Self.outcome(code), items: labels)
+            return refuse(code, Self.outcome(code), detail: code == .timeout ? notPassedNote : nil, items: labels)
         }
         guard !selected.isEmpty else {
             limiter.recordDenial(by: caller, now: clock())

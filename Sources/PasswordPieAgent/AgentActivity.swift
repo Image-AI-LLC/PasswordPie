@@ -44,6 +44,10 @@ public enum AgentOutcome: String, Codable, Sendable {
     case commandApproved = "command approved"
     /// `passwordpie_save`: the approved command failed or printed nothing that can be saved.
     case commandFailed = "command failed, nothing saved"
+    /// Nobody answered in 2 minutes; the request was recorded for the owner's other Macs (`request` names it).
+    case recordedForOwner = "recorded for the owner"
+    /// A request recorded for the owner's other Macs ended unanswered after 48 hours (`request` names it).
+    case expired = "expired"
 }
 
 /// One line of the activity log. It holds no value, ever: names of items and fields, the command, the agent and its
@@ -86,10 +90,12 @@ public struct AgentActivityRecord: Codable, Equatable, Sendable {
     /// A login that ran under a standing permission, with no window (`grant` names it). False or absent: the window
     /// was shown, and `grant` is the one it started, if any.
     public var silent: Bool?
+    /// The short id of the request recorded for the owner's other Macs this line is about.
+    public var request: String?
 
     public init(
         time: Date, kind: String, outcome: AgentOutcome, grant: String? = nil, caller: AgentCaller?, command: String?,
-        items: [String], delivery: [String], reason: String?, via: String? = nil, silent: Bool? = nil
+        items: [String], delivery: [String], reason: String?, via: String? = nil, silent: Bool? = nil, request: String? = nil
     ) {
         self.time = time
         self.kind = kind
@@ -106,6 +112,7 @@ public struct AgentActivityRecord: Codable, Equatable, Sendable {
         chain = caller?.chain.map(Link.init) ?? []
         self.via = via
         self.silent = silent
+        self.request = request
     }
 
     /// Let through by a standing permission with no window: the menu-bar dot shows for it.

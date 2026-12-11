@@ -291,6 +291,9 @@ public final class VaultBroker {
     public var folders: AgentFolderReader?
     /// Keeps `save` proposals and writes the ones the owner saves. Without it a save answers `usage`.
     public var saves: AgentSaveStore?
+    /// Records a request nobody answered for the owner's other Macs (docs/WAITING_REQUESTS.md). Without it, or while
+    /// this Mac's setting is off, such a request answers `timeout`.
+    public var waitingRequests: WaitingRequests?
     /// This Mac, as a proposal records where it was made (`AgentMacIdentity`).
     public var mac: String = AgentMacIdentity.current
     /// Agent access is on (Preferences > Agents).
@@ -356,7 +359,8 @@ public final class VaultBroker {
                 agent: "\(caller.agentName) (\(caller.signatureText))",
                 project: caller.project,
                 grants: vault.agentVaultLocked ? [] : grants.grants(for: caller),
-                proposals: vault.agentVaultLocked || saves == nil ? nil : proposalLines(for: caller)
+                proposals: vault.agentVaultLocked || saves == nil ? nil : proposalLines(for: caller),
+                requests: vault.agentVaultLocked ? nil : waitingRequests?.lines(for: caller)
             )
             return answer
         case .list:
@@ -456,6 +460,7 @@ public final class VaultBroker {
         let query = AgentGrantQuery(
             caller: caller, kind: request.type, raw: raw, program: request.program, argv: request.argv ?? [], secrets: resolved, added: request.added
         )
+        await expireWaitingRequests()
         if !raw, let grant = grants.grant(covering: query) {
             return deliver(request, caller: caller, resolved: resolved, selected: Set(resolved.indices), outcome: .allowedByGrant, grant: grant)
         }
@@ -481,7 +486,9 @@ public final class VaultBroker {
             prompt.lasting = grants.lastingChoice(for: query)
             prompt.lastingScope = grants.lastingScope(for: query)
         }
-        let decision = await ask(prompt)
+        // What the command is bound to as the window opens: what a record for the owner's other Macs would carry.
+        let shown: AgentProgramVerdict? = !raw && request.type == .use && waitingRequests != nil ? query.programVerdict : nil
+        let (decision, nobodyAnswered) = await askTimed(prompt)
         // Unticking everything and allowing is a denial.
         let allowed: Set<Int>
         switch decision {
@@ -491,12 +498,21 @@ public final class VaultBroker {
         if decision == .dismissed || decision == .later {
             // Withdrawn because a database it named closed (locked) or was switched off (not-available); else nobody answered.
             let code = unreachable(resolved.map(\.item)) ?? (vault.agentVaultLocked ? .locked : .timeout)
+            // The window was up its full 2 minutes: the request may be passed to the owner's other Macs.
+            if code == .timeout, nobodyAnswered, decision == .dismissed {
+                return await passToOtherMacs(request, caller: caller, query: query, resolved: resolved, prompt: prompt, shown: shown)
+            }
             log(request, caller: caller, outcome: Self.outcome(code), items: resolved.map(\.logLabel), delivery: resolved.map(\.deliveryLabel))
             return .error(code, id: request.id)
         }
         if allowed.isEmpty {
             limiter.recordDenial(by: caller, now: clock())
-            log(request, caller: caller, outcome: .denied, items: resolved.map(\.logLabel), delivery: resolved.map(\.deliveryLabel))
+            // Deny here also rejects the waiting record of the same request, as the owner's rejection.
+            var rejected: String?
+            if let waitingRequests, case .bound(let binding)? = shown {
+                rejected = await waitingRequests.denied(subject: Self.ask(for: query, binding: binding, mac: waitingRequests.mac).subject)
+            }
+            log(request, caller: caller, outcome: .denied, items: resolved.map(\.logLabel), delivery: resolved.map(\.deliveryLabel), requestID: rejected)
             return .error(.denied, id: request.id)
         }
         let selected = allowed
@@ -686,12 +702,19 @@ public final class VaultBroker {
 
     /// The approval window's answer, or `.dismissed` when nobody answered in time.
     func ask(_ prompt: AgentApprovalPrompt) async -> AgentApprovalDecision {
+        await askTimed(prompt).decision
+    }
+
+    /// The approval window's answer, and whether it is `.dismissed` because the window was up its full time with nobody
+    /// answering: not because the tool hung up, nor because the window was withdrawn (a lock, agent access turned off).
+    func askTimed(_ prompt: AgentApprovalPrompt) async -> (decision: AgentApprovalDecision, nobodyAnswered: Bool) {
         let answered = await firstOf(seconds: approvalSeconds) { [approver] in await approver.present(prompt) }
         guard let answered else {
+            let hungUp = Task.isCancelled
             approver.withdraw(prompt.id)
-            return .dismissed
+            return (.dismissed, !hungUp)
         }
-        return answered
+        return (answered, false)
     }
 
     // MARK: Waiting
@@ -792,7 +815,7 @@ public final class VaultBroker {
 
     func log(
         _ request: AgentRequest, caller: AgentCaller, outcome: AgentOutcome, grant: String? = nil, silent: Bool = false, items: [String],
-        delivery: [String]
+        delivery: [String], requestID: String? = nil
     ) {
         let kind: String
         switch request.type {
@@ -814,7 +837,8 @@ public final class VaultBroker {
             delivery: delivery,
             reason: request.reason,
             via: request.client == "mcp" ? "MCP" : nil,
-            silent: silent ? true : nil
+            silent: silent ? true : nil,
+            request: requestID
         ))
     }
 }

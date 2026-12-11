@@ -89,10 +89,7 @@ public final class StandingPermissions: AgentGrantStore {
 
     /// What a run's command is bound to, or why it asks every time.
     public func program(for query: AgentGrantQuery) -> AgentProgramVerdict {
-        AgentProgramRule.bind(
-            program: query.program, argv: query.argv, cwd: query.caller.cwd, project: query.caller.project,
-            environment: query.caller.environment, added: query.added
-        )
+        query.programVerdict
     }
 
     // MARK: AgentGrantStore

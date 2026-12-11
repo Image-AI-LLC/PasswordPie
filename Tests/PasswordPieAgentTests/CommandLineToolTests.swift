@@ -18,6 +18,8 @@ final class CommandLineToolTests: XCTestCase {
     private var server: AgentServer!
     /// Every request the tool sent to the app.
     private var sent: [AgentRequest] = []
+    /// Request lines added to every status answer, as the app's waiting requests would.
+    private var statusRequests: [AgentRequestLine] = []
     private let planted = "planted-secret-4b7d2a"
     private let plantedID = "KEYID-PLANTED-551"
 
@@ -51,7 +53,9 @@ final class CommandLineToolTests: XCTestCase {
         self.broker = broker
         server = AgentServer(handler: { [unowned self] request, caller in
             sent.append(request)
-            return await broker.handle(request, from: caller)
+            var answer = await broker.handle(request, from: caller)
+            if request.type == .status, !statusRequests.isEmpty { answer.status?.requests = statusRequests }
+            return answer
         }, peerCheck: { _ in true })
         try server.start(path: socketPath)
     }
@@ -182,6 +186,13 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertEqual(json.code, 79)
         XCTAssertTrue(json.out.contains("\"outcome\":\"pending\""), json.out)
         XCTAssertFalse((ran.out + ran.err + status.out + json.out).contains("PLANTED"))
+    }
+
+    func testStatusListsTheRequestsPassedToTheOwner() async throws {
+        statusRequests = [AgentRequestLine(id: "a1b2c3d4", state: .approved, asked: Date(timeIntervalSince1970: 1_780_272_000))]
+        let status = try await run(["status"])
+        XCTAssertTrue(status.out.contains("Your requests passed to the owner's other Macs:"), status.out)
+        XCTAssertTrue(status.out.contains("a1b2c3d4  approved  last asked 2026-06-01T00:00:00Z"), status.out)
     }
 
     func testSaveRejectedIsDenied() async throws {
@@ -520,6 +531,29 @@ final class CommandLineToolTests: XCTestCase {
         let everything = [differs, same, changed, denied, notAFolder].map { $0.out + $0.err }.joined()
             + String(decoding: try JSONEncoder().encode(activity.records), as: UTF8.self)
         XCTAssertFalse(everything.contains("planted"), "names and words, never a value")
+    }
+
+    /// `asked-owner` through the real tool: exit 81, the record's id, no "try again", and the command never started. The
+    /// tool says it knows the code (protocol version 2), so the app may record its request.
+    func testAskedOwnerExits81AndSaysNotToRunItAgain() async throws {
+        server.stop()
+        var asked: AgentRequest?
+        server = AgentServer(handler: { request, _ in
+            asked = request
+            var answer = AgentResponse.error(.askedOwner, id: request.id)
+            answer.request = "6f1c2a9e"
+            answer.detail = "6f1c2a9e"
+            return answer
+        }, peerCheck: { _ in true })
+        try server.start(path: socketPath)
+        let marker = folder.appendingPathComponent("ran")
+        let ran = try await run(["run", "--env", "T=pp://Agents/Token", "--", "touch", marker.path])
+        XCTAssertEqual(ran.code, 81, ran.err)
+        XCTAssertTrue(ran.err.contains("(request 6f1c2a9e)"), ran.err)
+        XCTAssertTrue(ran.err.contains("Do not run it again now"), ran.err)
+        XCTAssertFalse(ran.err.lowercased().contains("try again"), ran.err)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "nothing ran")
+        XCTAssertGreaterThanOrEqual(asked?.version ?? 0, AgentConstants.askedOwnerVersion)
     }
 
     /// An answer that compared nothing is not "everything is the same": no lines is a failure, with nothing printed.

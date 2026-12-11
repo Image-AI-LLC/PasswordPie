@@ -2915,8 +2915,11 @@ lid, no sensor, a remote screen) asks for the password. If that Mac is locked, u
   answered there will wait in the database for you to approve on the Mac you are at. It serves a job that runs again
   from the same project folder: that night's run fails, and the next run passes once your approval has come back with
   the file. A job that has exited is not woken, a job whose next run starts in a new folder (a fresh git worktree) asks
-  again, and nothing arrives until the file has travelled both ways. Until it is built, approve there over Screen
-  Sharing, or give standing permissions for the jobs that run at night. A key an agent saves there is different: it
+  again, and nothing arrives until the file has travelled both ways. What the job hears that night is built: "Nobody
+  answered on this Mac in 2 minutes, so the request was passed to the owner's other Macs (request 6f1c2a9e). Do not run
+  it again now…", exit code 81, and `passwordpie status` lists the request. The setting that turns it on, and the list
+  you answer from, come with the next part. Until then, approve there over Screen Sharing, or give standing permissions
+  for the jobs that run at night. A key an agent saves there is different: it
   waits in the list of saves, which comes with the file ("Agents save a new secret"). With **Keep “Agents.kdbx”
   unlocked while this Mac is awake** on, `passwordpie save` opens no window there and the key waits in the list at
   once; `passwordpie_save`, which runs a command, still waits for your approval at that Mac.

@@ -184,9 +184,12 @@ final class MCPServer: @unchecked Sendable {
                 && ((structured["outcome"] as? String).flatMap(AgentLoginOutcome.init(rawValue:)).map { !$0.succeeded } ?? false)
             return ["content": [["type": "text", "text": Self.text(structured)]], "structuredContent": structured, "isError": failed]
         } catch let refusal as Refusal {
+            var structured: [String: Any] = ["error": refusal.code.rawValue]
+            // `asked-owner`: the record's short id, so the agent can say which request the owner should look for.
+            if refusal.code == .askedOwner, let request = refusal.detail { structured["request"] = request }
             return [
                 "content": [["type": "text", "text": refusal.mcpText]],
-                "structuredContent": ["error": refusal.code.rawValue],
+                "structuredContent": structured,
                 "isError": true,
             ]
         } catch {
@@ -255,6 +258,7 @@ final class MCPServer: @unchecked Sendable {
                 "project": status.project,
                 "grants": status.grants,
                 "proposals": (try? JSONSerialization.jsonObject(with: AgentCoding.encode(status.proposals ?? []))) ?? [],
+                "requests": (try? JSONSerialization.jsonObject(with: AgentCoding.encode(status.requests ?? []))) ?? [],
             ]
         }
     }

@@ -15,7 +15,14 @@ public enum AgentConstants {
     /// Where the tool sits in the bundle. Not `Contents/MacOS`: on a case-insensitive volume `passwordpie` would be the
     /// app's own `PasswordPie` executable.
     public static let toolPathInBundle = "Contents/Helpers/passwordpie"
-    public static let protocolVersion = 1
+    /// 2: the tool knows `asked-owner`. A request from a tool that says less is never recorded for the owner's other
+    /// Macs: it would read the answer as "PasswordPie did not answer".
+    public static let protocolVersion = 2
+    /// The first protocol version whose tool knows `asked-owner`.
+    public static let askedOwnerVersion = 2
+    /// This Mac's setting "Ask on my other Macs when nobody answers here" (docs/WAITING_REQUESTS.md). Off unless the
+    /// owner turns it on.
+    public static let askOtherMacsKey = "agentAskOtherMacs"
     /// How long a request waits for the owner to unlock, by default and at most (`--wait`).
     public static let defaultWaitSeconds = 60
     public static let maxWaitSeconds = 600
@@ -306,14 +313,33 @@ public struct AgentStatusInfo: Codable, Equatable, Sendable {
     public var grants: [String]
     /// This agent's saves made on this Mac, waiting or answered. Never a value.
     public var proposals: [AgentProposalLine]?
+    /// This agent's requests passed to the owner's other Macs from this Mac, in this project. No item, no command.
+    public var requests: [AgentRequestLine]?
 
-    public init(locked: Bool, access: Bool, agent: String, project: String, grants: [String], proposals: [AgentProposalLine]? = nil) {
+    public init(
+        locked: Bool, access: Bool, agent: String, project: String, grants: [String], proposals: [AgentProposalLine]? = nil,
+        requests: [AgentRequestLine]? = nil
+    ) {
         self.locked = locked
         self.access = access
         self.agent = agent
         self.project = project
         self.grants = grants
         self.proposals = proposals
+        self.requests = requests
+    }
+}
+
+/// One request passed to the owner's other Macs, for `status`: its short id, where it is, and when it was last asked.
+public struct AgentRequestLine: Codable, Equatable, Sendable {
+    public var id: String
+    public var state: AgentRequestState
+    public var asked: Date
+
+    public init(id: String, state: AgentRequestState, asked: Date) {
+        self.id = id
+        self.state = state
+        self.asked = asked
     }
 }
 
@@ -394,6 +420,8 @@ public struct AgentResponse: Codable, Equatable, Sendable {
     public var checks: [AgentCheckLine]?
     /// For `save`: saved or pending, and the proposal's id. Never a value.
     public var save: AgentSaveAnswer?
+    /// For `asked-owner`: the short id of the record kept for the owner's other Macs.
+    public var request: String?
     /// For a `save` whose command the owner approved: what the request with the command's output carries. 64 hex digits,
     /// good once, for this `passwordpie` process and agent session only.
     public var ticket: String?

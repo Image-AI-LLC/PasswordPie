@@ -404,6 +404,13 @@ func statusCommand(json: Bool) -> Never {
                 print("  \(proposal.id)  \(word)  \(proposal.ref)")
             }
         }
+        if let lines = status.requests, !lines.isEmpty {
+            print("Your requests passed to the owner's other Macs:")
+            let format = ISO8601DateFormatter()
+            for line in lines {
+                print("  \(line.id)  \(line.state.rawValue)  last asked \(format.string(from: line.asked))")
+            }
+        }
         exit(0)
     }
 }
