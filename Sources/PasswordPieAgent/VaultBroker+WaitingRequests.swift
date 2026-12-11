@@ -70,16 +70,67 @@ extension VaultBroker {
         }
     }
 
-    /// Writes `expired` over this Mac's records past their time, with an Activity line for each. Looked for when a
-    /// request is handled; the app also calls it when a merge ends.
+    /// Notes the answers to this Mac's records that arrived, and writes `expired` over its records past their time, with
+    /// an Activity line for each. Looked for when a request is handled; the app also calls it when a merge ends.
     public func expireWaitingRequests() async {
         guard let waitingRequests else { return }
-        for record in await waitingRequests.expireDue() {
-            activity.append(AgentActivityRecord(
-                time: clock(), kind: "run", outcome: .expired, caller: nil, command: record.ask.command, items: [], delivery: [],
-                reason: nil, request: record.shortID
-            ))
+        for arrival in waitingRequests.noticeAnswers() {
+            let outcome: AgentOutcome
+            switch arrival.kind {
+            case .approved: outcome = .approvalArrived
+            case .rejected: outcome = .rejectionArrived
+            case .tooLate: outcome = .approvalTooLate
+            }
+            logRequest(arrival.record, outcome: outcome, grant: arrival.record.answer.map(Self.answerText))
         }
+        for record in await waitingRequests.expireDue() {
+            logRequest(record, outcome: .expired)
+        }
+    }
+
+    /// "once, from MacBook Pro", "7 days, from MacBook Pro", "from MacBook Pro".
+    static func answerText(_ answer: AgentRequestAnswer) -> String {
+        let from = "from \(answer.macName ?? "another Mac")"
+        return answer.length.map { "\($0.label), \(from)" } ?? from
+    }
+
+    /// One Activity line about a record: its agent, project, command and the record's id; never script text.
+    func logRequest(_ record: AgentWaitingRequest, outcome: AgentOutcome, grant: String? = nil, items: [String] = []) {
+        var line = AgentActivityRecord(
+            time: clock(), kind: "run", outcome: outcome, grant: grant, caller: nil, command: record.ask.command, items: items,
+            delivery: record.ask.secrets.map { secret in secret.name.map { "\(secret.delivery.rawValue) \($0)" } ?? secret.delivery.rawValue },
+            reason: nil, request: record.shortID
+        )
+        line.agent = record.ask.agentName
+        line.signature = record.ask.signature
+        line.project = record.ask.project
+        activity.append(line)
+    }
+
+    // MARK: Answering on this Mac
+
+    /// Approves a request from another Mac (or this one) after the owner chose it in the dialog. `labels` are this Mac's
+    /// names for its items; `itemsHere` says whether this Mac's copy holds and shares each. One Activity line.
+    public func approveRequest(
+        _ id: String, in database: String, length: AgentRequestLength, labels: [String], itemsHere: @escaping ([AgentGrantSecret]) -> Bool
+    ) async -> Result<AgentWaitingRequest, AgentApprovalRefusal> {
+        guard let waitingRequests else { return .failure(.notWaiting) }
+        let result = await waitingRequests.approve(id, in: database, length: length, labels: labels, itemsHere: itemsHere)
+        if case .success(let record) = result {
+            logRequest(record, outcome: .approvedForOtherMac, grant: "\(length.label), for \(record.ask.macName)", items: labels)
+        }
+        return result
+    }
+
+    /// Rejects requests from the list: one write of each database, one Activity line each.
+    @discardableResult
+    public func rejectRequests(_ ids: [(database: String, id: String)]) async -> [AgentWaitingRequest] {
+        guard let waitingRequests else { return [] }
+        let rejected = await waitingRequests.reject(ids)
+        for record in rejected {
+            logRequest(record, outcome: .rejectedForOtherMac, grant: "for \(record.ask.macName)")
+        }
+        return rejected
     }
 }
 

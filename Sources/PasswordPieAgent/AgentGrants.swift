@@ -103,11 +103,16 @@ public struct AgentGrant: Codable, Equatable, Identifiable, Sendable {
     /// `login`: true when it also covers sending the form (`--submit`). False, or nil in a grant an earlier version
     /// recorded: filling only.
     public var submit: Bool?
+    /// Made from a request recorded for the owner's other Macs: the record's id (lower case). Such a grant counts only
+    /// while that record says approved and names it (docs/WAITING_REQUESTS.md, "Back on the worker").
+    public var request: String?
+    /// The identifier of the Mac where the owner approved it; `mac` is the Mac that asked.
+    public var approvedOn: String?
 
     public init(
         id: UUID = UUID(), mac: String, created: Date, length: AgentGrantLength, session: String?, kind: AgentRequestKind, agent: String,
         agentName: String, project: String, program: AgentProgramBinding?, secrets: [AgentGrantSecret], labels: [String],
-        site: String? = nil, submit: Bool? = nil
+        site: String? = nil, submit: Bool? = nil, request: String? = nil, approvedOn: String? = nil
     ) {
         self.id = id
         self.mac = mac
@@ -124,6 +129,8 @@ public struct AgentGrant: Codable, Equatable, Identifiable, Sendable {
         self.labels = labels
         self.site = site
         self.submit = submit
+        self.request = request
+        self.approvedOn = approvedOn
     }
 
     /// "7 days, this project": Activity's "allowed by …" and the tool's `status`.

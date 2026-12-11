@@ -19,6 +19,10 @@ public final class StandingPermissions: AgentGrantStore {
     public var sessionsEndedAt: Date?
     /// The grants changed (made, revoked): the Agents pane reads them again.
     public var onChange: (() -> Void)?
+    /// For a grant made from a request recorded for the owner's other Macs (`AgentGrant.request`): when it ends here and
+    /// the name of the Mac that approved it, or nil when it counts for nothing (`WaitingRequests.lastingEnd`). Without
+    /// it, such a grant counts for nothing.
+    public var fromRequest: ((AgentGrant, String) -> (ends: Date, approvedOn: String)?)?
 
     /// The grants of the database at a path, or nil while that database is not open to agents (closed, or its switch
     /// off): it then has none in force.
@@ -63,11 +67,29 @@ public final class StandingPermissions: AgentGrantStore {
         guard var grants = read(database) else { return [] }
         for (owner, grant) in pending where owner == database && !grants.all.contains(where: { $0.id == grant.id }) { grants.add(grant) }
         let now = clock()
-        return grants.inForce(mac: mac, now: now, sessionAlive: sessionAlive).filter { grant in
-            if revoked[database]?.contains(grant.id) == true { return false }
-            if let revokedAllAt = revokedAllAt[database], grant.created <= revokedAllAt { return false }
-            if grant.session != nil, let ended = sessionsEndedAt, grant.created <= ended { return false }
-            return true
+        return grants.inForce(mac: mac, now: now, sessionAlive: sessionAlive).compactMap { grant in
+            if revoked[database]?.contains(grant.id) == true { return nil }
+            if let revokedAllAt = revokedAllAt[database], grant.created <= revokedAllAt { return nil }
+            if grant.session != nil, let ended = sessionsEndedAt, grant.created <= ended { return nil }
+            guard grant.request != nil else { return grant }
+            // Made on another Mac from a request: only while its record says approved and names it, and no longer than
+            // its length from when this Mac first saw it.
+            guard let made = fromRequest?(grant, database), now < made.ends else { return nil }
+            var counted = grant
+            counted.ends = made.ends
+            return counted
+        }
+    }
+
+    /// Grants made from requests recorded for the owner's other Macs, in every open database, whichever Mac they are for
+    /// and whether or not they count: for the Agents pane, where they are listed under the Mac they are for, with Revoke.
+    public var madeFromRequests: [(database: String, grant: AgentGrant)] {
+        let now = clock()
+        return databases().flatMap { database in
+            (read(database)?.all ?? []).filter { grant in
+                grant.request != nil && grant.isInForce(at: now) && revoked[database]?.contains(grant.id) != true
+                    && !(revokedAllAt[database].map { grant.created <= $0 } ?? false)
+            }.map { (database, $0) }
         }
     }
 
@@ -122,12 +144,17 @@ public final class StandingPermissions: AgentGrantStore {
             guard case .bound(let bound) = program(for: query) else { return nil }
             binding = bound
         }
-        var covering: [AgentGrant] = []
-        for part in parts {
+        var covering: [(database: String, grant: AgentGrant)] = []
+        for (database, part) in zip(Self.byDatabase(query).map(\.database), parts) {
             guard let grant = AgentGrants.covering(part.query, program: binding, in: part.grants) else { return nil }
-            covering.append(grant)
+            covering.append((database, grant))
         }
-        return covering.min { $0.ends < $1.ends }?.description
+        guard let soonest = covering.min(by: { $0.grant.ends < $1.grant.ends }) else { return nil }
+        // "7 days, approved on MacBook Pro" for one made from a request.
+        if soonest.grant.request != nil, let made = fromRequest?(soonest.grant, soonest.database) {
+            return "\(soonest.grant.length.label), approved on \(made.approvedOn)"
+        }
+        return soonest.grant.description
     }
 
     public func grants(for caller: AgentCaller) -> [String] {
