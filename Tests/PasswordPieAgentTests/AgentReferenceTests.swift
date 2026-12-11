@@ -230,7 +230,7 @@ final class AgentRefusalTests: XCTestCase {
     }
 
     func testExitCodesFollowTheTable() {
-        XCTAssertEqual(AgentErrorCode.allCases.map(\.exitCode), Array(64...73) + [AgentConstants.pendingExitCode, 80])
+        XCTAssertEqual(AgentErrorCode.allCases.map(\.exitCode), Array(64...73) + [AgentConstants.pendingExitCode, 80, 81])
         XCTAssertEqual(AgentConstants.pendingExitCode, 79, "74–78 are login's and check-import's own codes")
     }
 
