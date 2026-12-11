@@ -478,8 +478,7 @@ final class MoveToDatabaseTests: XCTestCase {
     /// none is written into the destination. The next use is served from the destination and asks.
     func testTheSourcesGrantsForTheItemEndAndTheNextUseAsks() async throws {
         let session = try await bothOpen()
-        // A lasting choice where one is offered; Allow Once otherwise (an item outside the default database for agent
-        // saves is offered none until stage 3).
+        // A lasting choice where one is offered, Allow Once otherwise. Each request makes a grant of its own in Personal.kdbx.
         let (access, windows) = try access(session) { model in
             if model.canAllowLasting { model.allow(for: .session) } else { model.allow() }
         }
@@ -523,6 +522,46 @@ final class MoveToDatabaseTests: XCTestCase {
         XCTAssertEqual(answer.secrets?.first?.value, bankValue, "served from the destination")
         XCTAssertEqual(windows.shown, 3, "and asked")
         XCTAssertEqual(session.agentSharedItems().first { $0.id == bank }?.database, agents.path)
+    }
+
+    /// One grant names every secret of a request in its database: one naming the moved item and another item ends whole,
+    /// as unsharing ends it, and the other item asks again.
+    func testAGrantThatAlsoNamesAnotherItemEndsWholeAndThatItemAsksAgain() async throws {
+        let session = try await bothOpen()
+        let (access, windows) = try access(session) { model in
+            if model.canAllowLasting { model.allow(for: .session) } else { model.allow() }
+        }
+        let mailSecret = AgentSecretRequest(name: "M", ref: "pp://Personal/Mail", delivery: .env)
+        func mailAlone() throws -> AgentRequest {
+            var request = try use("pp://Personal/Mail")
+            request.secrets = [mailSecret]
+            return request
+        }
+        var both = try use("pp://Personal/Bank")
+        both.secrets?.append(mailSecret)
+        let first = await access.broker.handle(both, from: caller)
+        XCTAssertEqual(first.secrets?.count, 2)
+        XCTAssertEqual(windows.shown, 1)
+        await session.savesSettled()
+        let row = try listID(session, "Bank")
+        let bank = session.listOrigins[row] ?? row
+        let before = AgentGrants(customData: try personalFile().customData)
+        XCTAssertEqual(before.all.count, 1, "one grant for the one request")
+        XCTAssertEqual(Set(before.all[0].secrets.map(\.item)).count, 2, "naming both items")
+        _ = await access.broker.handle(try mailAlone(), from: caller)
+        XCTAssertEqual(windows.shown, 1, "Mail alone goes through under it")
+
+        let outcome = await move(session, row, to: agents)
+        guard case .moved = outcome else { return XCTFail("\(outcome)") }
+        let after = AgentGrants(customData: try personalFile().customData)
+        XCTAssertTrue(after.all.isEmpty, "the grant ended whole")
+        XCTAssertTrue(after.revoked.contains { $0.id == before.all[0].id })
+        XCTAssertFalse(after.all.contains { $0.secrets.contains { $0.item == bank } })
+        XCTAssertTrue(AgentGrants(customData: try agentsFile().customData).isEmpty, "nothing written into the destination's grants")
+
+        let mail = await access.broker.handle(try mailAlone(), from: caller)
+        XCTAssertNotNil(mail.secrets?.first?.value)
+        XCTAssertEqual(windows.shown, 2, "Mail asks again")
     }
 
     // MARK: h. Refusals
@@ -587,6 +626,27 @@ final class MoveToDatabaseTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: copy), before)
         XCTAssertEqual(MoveWording.refusal(.problem(.sameDatabase), source: "Personal copy.kdbx", destination: "Personal.kdbx"),
                        "Personal.kdbx is a copy of this database, not another one.")
+    }
+
+    /// Two files of the same name: the window names each as Preferences and the approval window do, with its folder.
+    func testTwoFilesOfOneNameAreNamedAsPreferencesNamesThem() async throws {
+        let session = try await bothOpen()
+        try FileManager.default.copyItem(at: personal, to: otherMac)
+        UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(otherMac.path)")
+        session.lock()
+        session.databaseURL = otherMac
+        session.lock()
+        session.passwordDraft = "personal-pw"
+        session.unlock()
+        try await until({ !session.locked && !session.unlocking }, "the other file unlocks")
+        _ = await unlockAlongside(session, personal.path, "personal-pw")
+        let row = try listID(session, "Bank", in: otherMac)
+        let facts = try XCTUnwrap(session.moveFacts(row, to: personal.path))
+        let titles = Dictionary(uniqueKeysWithValues: zip(session.databasePaths, session.databaseMenuTitles))
+        XCTAssertEqual(facts.sourceName, titles[otherMac.path])
+        XCTAssertEqual(facts.destinationName, titles[personal.path])
+        XCTAssertNotEqual(facts.sourceName, facts.destinationName)
+        XCTAssertEqual(session.moveDatabaseName(personal.path), titles[personal.path])
     }
 
     /// The destination holds another version of the item (a move whose second write failed, then a change there).

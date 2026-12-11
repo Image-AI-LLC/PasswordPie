@@ -92,6 +92,12 @@ extension VaultSession {
     }
 
     /// What the window says about moving the row to `destination`.
+    /// The name the window gives the database at `path`: the one Preferences and the approval window give it, the file
+    /// name with a parent folder added when two files of the list share a name.
+    func moveDatabaseName(_ path: String) -> String {
+        databasePaths.firstIndex(of: path).map { databaseMenuTitles[$0] } ?? URL(fileURLWithPath: path).lastPathComponent
+    }
+
     func moveFacts(_ listID: UUID, to destination: String) -> MoveFacts? {
         guard let source = listPaths[listID], let row = entries.first(where: { $0.id == listID }),
               let from = openedFiles.first(where: { $0.url.path == source }),
@@ -104,7 +110,7 @@ extension VaultSession {
         _ = (from, into, id)
         #endif
         return MoveFacts(
-            title: row.title, sourceName: from.url.lastPathComponent, destinationName: into.url.lastPathComponent,
+            title: row.title, sourceName: moveDatabaseName(source), destinationName: moveDatabaseName(destination),
             folder: row.groupPath, agents: agents
         )
     }

@@ -123,7 +123,7 @@ final class MoveSheetModel: ObservableObject {
         refresh()
     }
 
-    func name(of path: String) -> String { URL(fileURLWithPath: path).lastPathComponent }
+    func name(of path: String) -> String { session.moveDatabaseName(path) }
 
     var canMove: Bool { phase == .choosing && refusal == nil && facts != nil }
 
