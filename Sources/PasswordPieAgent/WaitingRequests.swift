@@ -42,10 +42,13 @@ public final class AgentRequestsLocalFile {
     public let url: URL
     public private(set) var state: AgentRequestsLocalState
 
+    /// The file's name, in Application Support/PasswordPie or beside a moved activity log.
+    public nonisolated static let fileName = "agent-requests.json"
+
     public nonisolated static var defaultURL: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        return support.appendingPathComponent("PasswordPie/agent-requests.json")
+        return support.appendingPathComponent("PasswordPie").appendingPathComponent(fileName)
     }
 
     public init(url: URL = AgentRequestsLocalFile.defaultURL, now: Date = Date()) {
@@ -160,13 +163,18 @@ public final class WaitingRequests {
 
     /// The owner's rejections of this Mac's records that local state does not know yet: noted, with now, so the 7 days
     /// count from when this Mac learned of it, and an older copy of the file that still holds the record waiting does
-    /// not make room for it again.
+    /// not make room for it again. A rejection of a record asked after the one local state knows of (the same request,
+    /// recorded again once its 7 days had passed) is a new one: `asked` is this Mac's own clock.
     public func learnRejections() {
-        let now = clock().timeIntervalSince1970
-        let rejected = all.map(\.record).filter { $0.ask.mac == mac && $0.isOwnersRejection && local.state.rejected[$0.ask.subject] == nil }
+        let now = clock()
+        let known = local.state.rejected
+        let rejected = all.map(\.record).filter { record in
+            record.ask.mac == mac && record.isOwnersRejection && (known[record.ask.subject].map { $0 < record.asked } ?? true)
+        }
         guard !rejected.isEmpty else { return }
         local.change { state in
-            for record in rejected { state.rejected[record.ask.subject] = now }
+            state.forgetPast(now: now)
+            for record in rejected { state.rejected[record.ask.subject] = now.timeIntervalSince1970 }
         }
     }
 
@@ -234,7 +242,10 @@ public final class WaitingRequests {
         // whether or not its new `asked` was written.
         if let made {
             guard written else { return .notRecorded(note: nil) }
-            local.change { $0.recorded[made.id] = made.first }
+            local.change { state in
+                state.forgetPast(now: now)
+                state.recorded[made.id] = made.first
+            }
         }
         return outcome
     }

@@ -15,9 +15,9 @@ public extension AgentGrantQuery {
 }
 
 extension VaultBroker {
-    /// Said after `timeout` while this Mac's setting is on, for a request of a kind that is never recorded.
+    /// The sentence added to `timeout` for a request of a kind that is never recorded.
     static let cannotPassNote = "This kind of request cannot be approved from another Mac."
-    /// `cannotPassNote` while this Mac's setting is on: for a request of a kind that is never recorded.
+    /// `cannotPassNote` while this Mac's setting is on, nil while it is off.
     var notPassedNote: String? { waitingRequests?.isOn() == true ? Self.cannotPassNote : nil }
 
     /// Said after `timeout` for a request whose items are in two databases.
@@ -102,6 +102,12 @@ public enum AgentRequestScripts {
             let name = (path as NSString).lastPathComponent
             guard inProject(path), !AgentProgramRule.packageManagerSettings.contains(name) else {
                 without[path] = .notCarried
+                continue
+            }
+            // A file larger than all the text a record may carry is never read: its text would not be carried.
+            if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int,
+               size > AgentRequestLimits.scriptTextBytes {
+                without[path] = .tooLarge
                 continue
             }
             let bytes = FileManager.default.contents(atPath: path)

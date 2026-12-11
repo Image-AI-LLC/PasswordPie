@@ -387,6 +387,20 @@ final class WaitingRequestTests: XCTestCase {
         let later = await broker.handle(job(), from: caller)
         XCTAssertEqual(later.errorCode, .askedOwner)
         XCTAssertNotEqual(later.request, waiting.shortID)
+        // The owner rejects the new record too: that is learned as a new rejection, and its 7 days start now.
+        databases.edit(FakeVault.path) { records in
+            let index = try! XCTUnwrap(records.all.firstIndex { $0.shortID == later.request })
+            records.all[index].state = .rejected
+            records.all[index].answer = AgentRequestAnswer(at: self.now.timeIntervalSince1970, mac: "pro", macName: "MacBook Pro")
+        }
+        now = now.addingTimeInterval(3600)
+        let rejectedAgain = await broker.handle(job(), from: caller)
+        XCTAssertEqual(rejectedAgain.errorCode, .timeout)
+        XCTAssertEqual(rejectedAgain.detail, WaitingRequests.rejectedNote)
+        // What local state no longer needs is dropped when it is next written.
+        let local = try XCTUnwrap(broker.waitingRequests?.local.state)
+        XCTAssertNil(local.recorded[waiting.id], "the first record's day is long past")
+        XCTAssertEqual(local.rejected.count, 1)
     }
 
     func testAValueThisVersionCannotReadIsNotWrittenOver() async throws {

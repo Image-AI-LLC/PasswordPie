@@ -114,7 +114,7 @@ final class AgentAccess: ObservableObject {
             isOn: { defaults.bool(forKey: AgentConstants.askOtherMacsKey) },
             // Beside the activity log unless a test says otherwise: a test that keeps its log in a temporary folder keeps
             // this there too.
-            local: AgentRequestsLocalFile(url: requestsStateURL ?? logURL.deletingLastPathComponent().appendingPathComponent("agent-requests.json")),
+            local: AgentRequestsLocalFile(url: requestsStateURL ?? logURL.deletingLastPathComponent().appendingPathComponent(AgentRequestsLocalFile.fileName)),
             read: { [weak session] path in session?.agentCustomData(in: path) },
             write: { [weak session] path, edit, done in
                 guard let session else { return done(false) }
