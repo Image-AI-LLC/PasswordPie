@@ -37,7 +37,7 @@ final class GrantsByDatabaseTests: XCTestCase {
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
         for url in [personal!, agents!, copy!] { UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(url.path)") }
         clearPreferences()
-        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.set(true, forKey: VaultSession.agentSwitchMigratedKey)
     }
 
     override func tearDownWithError() throws {
@@ -57,7 +57,7 @@ final class GrantsByDatabaseTests: XCTestCase {
 
     private func clearPreferences() {
         for key in [VaultSession.agentDatabaseKey, VaultSession.agentKeepUnlockedKey, VaultSession.agentSwitchMigratedKey, VaultSession.agentHintsKey] {
-            UserDefaults.standard.removeObject(forKey: key)
+            VaultSession.agentDefaults.removeObject(forKey: key)
         }
     }
 
@@ -134,7 +134,7 @@ final class GrantsByDatabaseTests: XCTestCase {
         // Written when Agents.kdbx was open; set again here, as other test runs on this Mac share the preference.
         var hints = VaultSession.storedAgentHints
         hints[agents.path] = true
-        UserDefaults.standard.set(hints, forKey: VaultSession.agentHintsKey)
+        VaultSession.agentDefaults.set(hints, forKey: VaultSession.agentHintsKey)
         XCTAssertEqual(session.agentLockedDatabases, 1)
     }
 
