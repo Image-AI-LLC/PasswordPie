@@ -18,6 +18,7 @@ final class AgentSwitchTests: XCTestCase {
     private var cancellables: Set<AnyCancellable> = []
     private let agentsValue = "switch-agents-value-5521"
     private let personalValue = "switch-personal-value-6630"
+    /// The agent preferences. The Touch ID ones are read from `UserDefaults.standard`, so the tests write them there.
     private let defaults = VaultSession.agentDefaults
 
     override func setUpWithError() throws {
@@ -29,7 +30,7 @@ final class AgentSwitchTests: XCTestCase {
         agents = directory.appendingPathComponent("Agents.kdbx")
         setenv("PASSWORDPIE_DB", agents.path, 1)
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
-        for url in [personal!, agents!] { defaults.set(true, forKey: "touchIDDeclined.\(url.path)") }
+        for url in [personal!, agents!] { UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(url.path)") }
         clearPreferences()
         // The migration is its own tests' business: elsewhere it has run.
         defaults.set(true, forKey: VaultSession.agentSwitchMigratedKey)
@@ -41,7 +42,7 @@ final class AgentSwitchTests: XCTestCase {
         unsetenv("PASSWORDPIE_USAGE")
         for url in [personal!, agents!] {
             for key in ["touchIDDeclined", "touchIDEnabled", "touchIDUnlockedAt", "touchIDStale"] {
-                defaults.removeObject(forKey: "\(key).\(url.path)")
+                UserDefaults.standard.removeObject(forKey: "\(key).\(url.path)")
             }
         }
         clearPreferences()
@@ -391,7 +392,7 @@ final class AgentSwitchTests: XCTestCase {
         for (index, (what, accessOn, edit)) in cases.enumerated() {
             let url = directory.appendingPathComponent("case\(index).kdbx")
             setenv("PASSWORDPIE_DB", url.path, 1)
-            defaults.set(true, forKey: "touchIDDeclined.\(url.path)")
+            UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(url.path)")
             defaults.set(true, forKey: VaultSession.agentSwitchMigratedKey)
             let session = VaultSession(writes: .inline)
             session.restore()
@@ -407,7 +408,7 @@ final class AgentSwitchTests: XCTestCase {
             XCTAssertTrue(AgentDatabaseAccess(customData: try onDisk(url, "pw").customData).enabled, "written into the file: \(what)")
             XCTAssertEqual(session.agentHint(url.path), true, what)
             session.lock()
-            defaults.removeObject(forKey: "touchIDDeclined.\(url.path)")
+            UserDefaults.standard.removeObject(forKey: "touchIDDeclined.\(url.path)")
             defaults.removeObject(forKey: VaultSession.agentHintsKey)
         }
     }
