@@ -210,6 +210,9 @@ public extension WaitingRequests {
             for record in fresh { state.seen[record.id] = now.timeIntervalSince1970 }
         }) else { return [] }
         return fresh.compactMap { record in
+            // An answer made here (Deny in this Mac's window, or the owner answering on the Mac that asked) did not
+            // arrive from anywhere: it was logged when it was made.
+            guard record.answer?.mac != mac else { return nil }
             switch record.state {
             case .approved:
                 let inTime = AgentRequestLimits.arrivedInTime(record, seen: now)
