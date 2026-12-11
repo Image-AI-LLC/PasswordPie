@@ -14,6 +14,8 @@ public enum AgentOutcome: String, Codable, Sendable {
     case locked = "locked"
     case notAvailable = "not available"
     case ambiguous = "ambiguous"
+    /// Two databases open to agents hold the item the reference named.
+    case duplicate = "duplicate"
     case tooManyRequests = "too many requests"
     case usage = "not understood"
     /// The argument watch saw a value the run handed out on a command line under it. Detection, not prevention.

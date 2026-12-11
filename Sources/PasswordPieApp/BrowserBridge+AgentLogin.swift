@@ -317,7 +317,8 @@ final class AgentLoginBridge: AgentBrowserLogins {
 
     func login(_ plan: AgentLoginPlan) async -> AgentLoginEnd {
         guard let listID = session.agentListID(plan.item) else {
-            return session.agentVaultLocked ? .locked : .finished(.timedOut, code: nil, detail: "The item is no longer there.")
+            // Its database closed: locked. Still open: unshared, switched off or gone.
+            return session.agentDatabaseIsOpen(plan.item.database) ? .finished(.timedOut, code: nil, detail: "The item is no longer there.") : .locked
         }
         return await bridge.agentLogin(plan, entryID: listID)
     }

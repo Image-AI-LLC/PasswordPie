@@ -200,7 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         session.fileWatcher = watcher
         session.restore()
         #if PP_DIRECT
-        // "Keep unlocked while this Mac is awake", for the agents database alone (docs/UX.md).
+        // "Keep unlocked while this Mac is awake", for one database agents may use, open alone (docs/UX.md).
         let keepUnlocked: () -> Bool = { [weak self] in MainActor.assumeIsolated { self?.session.keepsAgentDatabaseUnlocked ?? false } }
         #else
         let keepUnlocked: () -> Bool = { false }
@@ -331,11 +331,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         agentAccess = AgentAccess(session: session)
         agentAccess.attachBrowser(bridge)
         agentAccess.onSilentUse = { [weak self] in self?.showSilentUseDot() }
-        // Locked: the lock screen. Unlocked, but the agents database did not open with this unlock: its password field in
-        // Preferences > Agents.
+        // Locked, and a database on this Mac is known to serve agents: the lock screen. Unlocked, but such a database did
+        // not open with this unlock: its password field in Preferences > Agents.
         agentAccess.onNeedsUnlock = { [weak self] in
             guard let self else { return }
             if self.session.locked {
+                guard self.session.agentLockedDatabases > 0 else { return }
                 if self.panelController.isVisible { self.panelController.bringForward() } else { self.panelController.show(.hotkey) }
             } else if self.session.agentDatabaseNeedsUnlock {
                 self.showPreferences(at: .agents)

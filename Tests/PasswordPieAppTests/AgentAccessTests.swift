@@ -24,14 +24,14 @@ final class AgentAccessTests: XCTestCase {
         setenv("PASSWORDPIE_DB", directory.appendingPathComponent("test.kdbx").path, 1)
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
         // The switch is turned on by each test's database, not by the migration (AgentSwitchTests).
-        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.set(true, forKey: VaultSession.agentSwitchMigratedKey)
     }
 
     override func tearDownWithError() throws {
         unsetenv("PASSWORDPIE_DB")
         unsetenv("PASSWORDPIE_USAGE")
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
-        UserDefaults.standard.removeObject(forKey: VaultSession.agentHintsKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentHintsKey)
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: socketFolder)
     }
@@ -788,7 +788,7 @@ final class AgentAccessTests: XCTestCase {
         XCTAssertTrue(AgentsPane.premiumEndedNote.contains("8 hours or longer"))
         let warning = AgentsPane.keepUnlockedWarning
         XCTAssertTrue(warning.contains("has to stay logged in, with no screen lock"))
-        XCTAssertTrue(warning.contains("Anyone who reaches this Mac then reaches everything on it, not only this database"))
+        XCTAssertTrue(warning.contains("Anyone who reaches this Mac then reaches everything on it, not only the open database"))
         // The pane shows each of them: the warning under the switch whether it is on or off.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let pane = try String(contentsOf: root.appendingPathComponent("Sources/PasswordPieApp/AgentsPane.swift"), encoding: .utf8)

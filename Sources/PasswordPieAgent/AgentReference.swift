@@ -145,7 +145,8 @@ public struct AgentReference: Equatable, Sendable {
 public struct AgentItem: Equatable, Sendable {
     /// The item's KeePass UUID.
     public var id: UUID
-    /// The database file it is in. References do not name a database; with several open, all are searched.
+    /// The database file it is in. References do not name a database; every database open to agents is searched. Never
+    /// sent to an agent.
     public var database: String
     public var folder: [String]
     public var title: String
@@ -192,6 +193,9 @@ public enum AgentResolution: Equatable, Sendable {
     case notAvailable
     /// The `pp://id/` references of the shared items that match.
     case ambiguous([String])
+    /// A match is an item that more than one database open to agents holds (the same UUID): no reference could tell the
+    /// copies apart, so `ambiguous` would send the agent round in a circle.
+    case duplicate
 }
 
 public enum AgentResolver {
@@ -210,6 +214,7 @@ public enum AgentResolver {
                 }
             }
         }
+        if matches.contains(where: { isDuplicate($0.0, in: shared) }) { return .duplicate }
         switch matches.count {
         case 0: return .notAvailable
         case 1: return .found(matches[0].0, matches[0].1)
@@ -221,6 +226,12 @@ public enum AgentResolver {
             }
             return .ambiguous(refs)
         }
+    }
+
+    /// `item`'s UUID is shared in another database too, whatever its place or fields there. Nothing is handed out for it
+    /// while it is unclear which copy is meant.
+    public static func isDuplicate(_ item: AgentItem, in shared: [AgentItem]) -> Bool {
+        shared.contains { $0.id == item.id && $0.database != item.database }
     }
 
     /// The shared items whose title, folder, field or attachment names contain `query`, ignoring case. All of them for

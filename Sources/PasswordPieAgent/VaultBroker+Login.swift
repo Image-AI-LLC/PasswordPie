@@ -37,25 +37,35 @@ extension VaultBroker {
             browser = named
         }
         if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, outcome: .tooManyRequests, items: [typed]) }
-        guard await waitForUnlock(request, caller: caller, count: 1) else { return refuse(.locked, outcome: .locked, items: [typed]) }
 
-        // Which shared items: the one named, or every one with a website on the page's site.
-        let shared = vault.agentSharedItems()
+        // Which shared items: the one named, or every one with a website on the page's site. A named one that is not found
+        // waits while a database that may hold it is closed; the site's items are looked for in what is open.
         var candidates: [AgentItem]
         if let reference {
-            switch AgentResolver.resolve(reference, in: shared) {
+            func missing() -> Bool { AgentResolver.resolve(reference, in: vault.agentSharedItems()) == .notAvailable }
+            if missing() { await waitForDatabases(request, caller: caller, count: 1) { missing() } }
+            switch AgentResolver.resolve(reference, in: vault.agentSharedItems()) {
             case .found(let item, .password):
                 candidates = [item]
             case .found:
                 return usage("login takes an item, not one of its fields: pp://folder/item.")
             case .notAvailable:
+                if closedMayServe { return refuse(.locked, outcome: .locked, items: [typed]) }
                 return refuse(.notAvailable, outcome: .notAvailable, items: [typed])
             case .ambiguous(let refs):
                 return refuse(.ambiguous, outcome: .ambiguous, items: [typed], refs: refs)
+            case .duplicate:
+                return refuse(.duplicate, outcome: .duplicate, items: [typed])
             }
         } else {
+            guard await waitForUnlock(request, caller: caller, count: 1) else { return refuse(.locked, outcome: .locked, items: [typed]) }
+            let shared = vault.agentSharedItems()
             candidates = shared.filter { logins.loginWebsite(of: $0, for: url) != nil }
             guard !candidates.isEmpty else { return refuse(.notAvailable, outcome: .notAvailable, items: [typed]) }
+            // One of them is an item two databases hold: which copy would be filled is unclear.
+            if candidates.contains(where: { AgentResolver.isDuplicate($0, in: shared) }) {
+                return refuse(.duplicate, outcome: .duplicate, items: [typed])
+            }
         }
         let labels = candidates.map { Self.loginLabel($0) }
 
@@ -82,7 +92,7 @@ extension VaultBroker {
             return early(.noMatchingTab, site: url.flatMap(logins.loginSite), browser: browser?.displayName,
                          detail: AgentLoginAnswer.noExtension(in: browser?.displayName))
         }
-        guard !vault.agentVaultLocked else { return refuse(.locked, outcome: .locked, items: labels) }
+        if let code = unreachable(candidates) { return refuse(code, outcome: Self.outcome(code), items: labels) }
         let pageNotAWebsite = "The tab in front is not a website."
         let pageElsewhere = "The tab in front is on another site."
         var websites: [String] = []
@@ -143,9 +153,9 @@ extension VaultBroker {
         /// under a standing permission (`grant`).
         func fill(_ index: Int, grant: String? = nil, record: () -> String? = { nil }) async -> Filled {
             let item = candidates[index]
-            guard !vault.agentVaultLocked else { return .answered(refuse(.locked, outcome: .locked, items: [labels[index]])) }
+            if let code = unreachable([item]) { return .answered(refuse(code, outcome: Self.outcome(code), items: [labels[index]])) }
             // Still shared, and still listing that website, after the wait.
-            guard vault.agentSharedItems().contains(where: { $0.id == item.id }), logins.loginWebsite(of: item, for: websites[index]) != nil else {
+            guard vault.agentSharedItems().contains(where: { $0.id == item.id && $0.database == item.database }), logins.loginWebsite(of: item, for: websites[index]) != nil else {
                 return .answered(refuse(.notAvailable, outcome: .notAvailable, items: [labels[index]]))
             }
             // Agent access turned off while the window was up: nothing is filled.
@@ -202,7 +212,7 @@ extension VaultBroker {
         defer { release(caller.sessionKey) }
         if Task.isCancelled { return refuse(.timeout, outcome: .timedOut, items: labels) }
         if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, outcome: .tooManyRequests, items: labels) }
-        guard !vault.agentVaultLocked else { return refuse(.locked, outcome: .locked, items: labels) }
+        if let code = unreachable(candidates) { return refuse(code, outcome: Self.outcome(code), items: labels) }
         let rows = candidates.indices.map { index in
             AgentApprovalRow(
                 title: candidates[index].title,
@@ -251,9 +261,9 @@ extension VaultBroker {
             log(request, caller: caller, outcome: .denied, items: labels, delivery: delivery)
             return .error(.denied, id: request.id)
         case .dismissed, .later:
-            let locked = vault.agentVaultLocked
-            log(request, caller: caller, outcome: locked ? .locked : .timedOut, items: labels, delivery: delivery)
-            return .error(locked ? .locked : .timeout, id: request.id)
+            let code = unreachable(candidates) ?? (vault.agentVaultLocked ? .locked : .timeout)
+            log(request, caller: caller, outcome: Self.outcome(code), items: labels, delivery: delivery)
+            return .error(code, id: request.id)
         }
         // A lasting choice is recorded only once what it covers is known to still be there, and never from a window
         // that offered none.

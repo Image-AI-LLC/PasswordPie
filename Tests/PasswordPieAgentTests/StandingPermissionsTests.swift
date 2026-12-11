@@ -70,7 +70,7 @@ final class StandingPermissionsTests: XCTestCase {
     private func makeStore(mac: String) -> StandingPermissions {
         let store = StandingPermissions(
             mac: mac, hasPremium: { [unowned self] in self.premium }, read: { [unowned self] in self.database.read() },
-            write: { [unowned self] edit, done in self.database.write(edit, done) }
+            write: { [unowned self] edit, done in self.database.write(edit, done) }, database: { FakeVault.path }
         )
         store.clock = { [unowned self] in self.now }
         store.sessionAlive = { _ in true }
@@ -119,6 +119,29 @@ final class StandingPermissionsTests: XCTestCase {
         XCTAssertEqual(activity.records.last?.outcomeText, "allowed by 7 days, this project")
         let logged = String(decoding: AgentCoding.encode(activity.records), as: UTF8.self) + (database.customData.values.joined())
         XCTAssertFalse(logged.contains(planted), "no value in the log or the stored grant")
+    }
+
+    /// Grants are kept in one database and cover only its items: the same item (same id) served from another database
+    /// is not covered, asks every time, and is offered no lasting choice.
+    func testAGrantNeverCoversAnItemOfAnotherDatabase() async {
+        _ = await grant(run(["Scripts/a.sh"]))
+        let token = vault.items.first { $0.title == "Token" }!
+        XCTAssertTrue(store.covers(token, for: caller))
+        vault.items = vault.items.map { item in
+            var moved = item
+            moved.database = "/tmp/other.kdbx"
+            return moved
+        }
+        let elsewhere = vault.items.first { $0.title == "Token" }!
+        XCTAssertEqual(elsewhere.id, token.id)
+        XCTAssertFalse(store.covers(elsewhere, for: caller))
+        approver.script = [.allowLasting([0], .days7)]
+        let answer = await broker().handle(run(["Scripts/a.sh"]), from: caller)
+        XCTAssertEqual(answer.secrets?.first?.value, planted)
+        XCTAssertEqual(answer.by, "once", "not let through by the grant")
+        XCTAssertEqual(approver.prompts.count, 2, "asked again")
+        XCTAssertEqual(approver.prompts.last?.lasting, .notOffered)
+        XCTAssertEqual(store.inForce.count, 1, "and no grant made for it")
     }
 
     /// A free user's choice of a length that outlives the session never produces a grant: the store refuses it, and
@@ -470,33 +493,43 @@ final class StandingPermissionsTests: XCTestCase {
         store.sessionAlive = { _ in true }
     }
 
-    /// Revoke All and a grant not yet written belong to the database they were made under.
+    /// Revoke All and a grant not yet written belong to the database they were made under. The items move with the
+    /// database served, as a grant is made only for items of the database it is kept in.
     func testWhatIsKeptInMemoryBelongsToItsDatabase() async {
-        var served = "A"
+        let (pathA, pathB) = (FakeVault.path, "/tmp/other.kdbx")
+        var served = pathA
+        func serve(_ path: String) {
+            served = path
+            vault.items = vault.items.map { item in
+                var moved = item
+                moved.database = path
+                return moved
+            }
+        }
         let a = FakeGrantDatabase()
         let b = FakeGrantDatabase()
-        switchingStore({ served }, ["A": a, "B": b])
+        switchingStore({ served }, [pathA: a, pathB: b])
         _ = await grant(run(["Scripts/a.sh"]))
-        served = "B"
+        serve(pathB)
         _ = await grant(run(["Scripts/a.sh"]))
-        served = "A"
+        serve(pathA)
         a.deferWrites = true
         store.revokeAll()
         XCTAssertTrue(store.inForce.isEmpty)
-        served = "B"
+        serve(pathB)
         XCTAssertEqual(store.inForce.count, 1, "Revoke All under A leaves B's grants in force")
-        served = "A"
+        serve(pathA)
         XCTAssertTrue(store.inForce.isEmpty, "A's revoke still holds when A serves again")
         // A grant still pending for A is not in force for B.
         let c = FakeGrantDatabase()
         c.deferWrites = true
-        served = "A"
-        switchingStore({ served }, ["A": c, "B": FakeGrantDatabase()])
+        serve(pathA)
+        switchingStore({ served }, [pathA: c, pathB: FakeGrantDatabase()])
         _ = await grant(run(["Scripts/a.sh"]))
         XCTAssertEqual(store.inForce.count, 1)
-        served = "B"
+        serve(pathB)
         XCTAssertTrue(store.inForce.isEmpty, "a grant pending for A does not count for B")
-        served = "A"
+        serve(pathA)
         XCTAssertEqual(store.inForce.count, 1)
     }
 

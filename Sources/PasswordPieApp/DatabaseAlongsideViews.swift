@@ -3,7 +3,8 @@ import SwiftUI
 
 /// A database of the list that is not open, while another one is: its master password, and Unlock, which opens it
 /// beside the open one without locking anything (`VaultSession.unlockAlongside`). Used by Preferences > Database and by
-/// Preferences > Agents for the agents database. See "Two databases at once, and a Mac nobody sits at" in docs/UX.md.
+/// Preferences > Agents for a database agents may use that did not open. See "Two databases at once, and a Mac nobody
+/// sits at" in docs/UX.md.
 struct DatabaseUnlockField: View {
     @ObservedObject var session: VaultSession
     let path: String

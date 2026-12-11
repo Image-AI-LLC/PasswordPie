@@ -256,7 +256,7 @@ final class SaveTests: XCTestCase {
         answerWith(.later)
         let answer = await broker().handle(.save("pp://Agents/A", value: value), from: Callers.make())
         XCTAssertEqual(answer.errorCode, .appUnavailable)
-        XCTAssertEqual(answer.detail, "PasswordPie could not write the agents database, so nothing was saved.")
+        XCTAssertEqual(answer.detail, "PasswordPie could not write the database, so nothing was saved.")
     }
 
     /// Saved in the window, but the item went away meanwhile: it waits in the list instead, where the owner sees why.

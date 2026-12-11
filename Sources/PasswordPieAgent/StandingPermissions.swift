@@ -82,8 +82,16 @@ public final class StandingPermissions: AgentGrantStore {
 
     // MARK: AgentGrantStore
 
+    /// Until grants are kept per database (docs/ONE_COPY.md, "Stages"): a grant is offered, made and used only for a
+    /// request whose secrets are all in the database the grants are kept in, so one kept in one file never covers an item
+    /// of another, even one with the same UUID.
+    private func inGrantDatabase(_ query: AgentGrantQuery) -> Bool {
+        guard let current = database() else { return false }
+        return query.secrets.allSatisfy { $0.item.database == current }
+    }
+
     public func grant(covering query: AgentGrantQuery) -> String? {
-        guard !query.raw, query.kind == .use || query.kind == .login else { return nil }
+        guard !query.raw, query.kind == .use || query.kind == .login, inGrantDatabase(query) else { return nil }
         let grants = usable
         if query.kind == .login { return AgentGrants.covering(query, program: nil, in: grants)?.description }
         guard !grants.isEmpty, case .bound(let binding) = program(for: query) else { return nil }
@@ -95,12 +103,13 @@ public final class StandingPermissions: AgentGrantStore {
     }
 
     public func covers(_ item: AgentItem, for caller: AgentCaller) -> Bool {
+        guard item.database == database() else { return false }
         // `list` says whether running with the item would ask; a login grant does not cover that.
-        AgentGrants.applying(to: caller, in: usable).contains { $0.kind == .use && $0.secrets.contains { $0.item == item.id } }
+        return AgentGrants.applying(to: caller, in: usable).contains { $0.kind == .use && $0.secrets.contains { $0.item == item.id } }
     }
 
     public func lastingChoice(for query: AgentGrantQuery) -> AgentLastingChoice {
-        guard !query.raw else { return .notOffered }
+        guard !query.raw, inGrantDatabase(query) else { return .notOffered }
         if query.kind == .login, query.site != nil { return query.caller.holdsLongGrants ? .offered : .sessionOnly }
         guard query.kind == .use else { return .notOffered }
         switch program(for: query) {
@@ -121,6 +130,7 @@ public final class StandingPermissions: AgentGrantStore {
     @discardableResult
     public func approved(_ query: AgentGrantQuery, decision: AgentApprovalDecision) -> String? {
         let shown = offered.removeValue(forKey: query.id)
+        guard inGrantDatabase(query) else { return nil }
         if query.kind == .login { return approvedLogin(query, decision: decision) }
         guard case .allowLasting(let selected, let length) = decision, !query.raw, query.kind == .use,
               !length.needsPremium || hasPremium(), length == .session || query.caller.holdsLongGrants,

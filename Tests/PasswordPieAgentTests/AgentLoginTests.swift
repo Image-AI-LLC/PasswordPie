@@ -311,7 +311,8 @@ final class AgentLoginTests: XCTestCase {
     private func grantStore(premium: Bool) -> (StandingPermissions, FakeGrantDatabase) {
         let database = FakeGrantDatabase()
         let store = StandingPermissions(
-            mac: "mac-1", hasPremium: { premium }, read: { database.read() }, write: { edit, done in database.write(edit, done) }
+            mac: "mac-1", hasPremium: { premium }, read: { database.read() }, write: { edit, done in database.write(edit, done) },
+            database: { FakeVault.path }
         )
         store.sessionAlive = { _ in true }
         return (store, database)

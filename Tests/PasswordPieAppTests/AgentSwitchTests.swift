@@ -18,7 +18,7 @@ final class AgentSwitchTests: XCTestCase {
     private var cancellables: Set<AnyCancellable> = []
     private let agentsValue = "switch-agents-value-5521"
     private let personalValue = "switch-personal-value-6630"
-    private let defaults = UserDefaults.standard
+    private let defaults = VaultSession.agentDefaults
 
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("agent-switch-\(UUID().uuidString)", isDirectory: true)
@@ -244,8 +244,8 @@ final class AgentSwitchTests: XCTestCase {
         XCTAssertFalse(session.canShareWithAgents(token), "the details show no Share with Agents")
         XCTAssertFalse(session.isSharedWithAgents(token))
         XCTAssertNil(session.agentSharedFolder(of: token))
-        XCTAssertEqual(session.agentFolders, [])
-        XCTAssertEqual(session.agentSharedEntries, [])
+        XCTAssertEqual(session.agentFolders(in: path), [])
+        XCTAssertEqual(session.agentSharedEntries(in: path), [])
         XCTAssertNil(session.agentGrants)
         XCTAssertNil(session.agentCustomData)
         let before = try onDisk(agents, "agents-pw").customData
