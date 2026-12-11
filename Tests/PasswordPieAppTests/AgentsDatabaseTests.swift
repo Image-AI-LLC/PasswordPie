@@ -797,49 +797,28 @@ final class AgentsDatabaseTests: XCTestCase {
         XCTAssertTrue(AgentProposals(customData: try onDisk(personal, "personal-pw").customData).pending(now: Date()).isEmpty)
     }
 
-    // MARK: j. Standing permissions until they are kept per database
+    // Standing permissions by database: GrantsByDatabaseTests.
 
-    /// The grants are kept in the default database for agent saves. A request for an item of another database is asked
-    /// every time, and offered no lasting choice; one for an item of the default database is.
-    func testARequestOutsideTheDefaultDatabaseIsAskedEveryTimeWithNoLastingChoice() async throws {
+    /// A standing permission is kept in the database that holds its items, whatever the default database for agent saves
+    /// is: choosing another one leaves it listed under that database and in force.
+    func testChoosingAnotherDefaultDatabaseLeavesTheStandingPermissionsWhereTheyAre() async throws {
         let session = try await bothOpen()
         session.chooseAgentDatabase(agents.path)
-        let (access, windows) = try access(session) { model in
-            if model.prompt.lasting == .notOffered { model.allow() } else { model.allow(for: .days7) }
-        }
-        for _ in 0..<2 {
-            let answer = await access.broker.handle(try use("pp://Personal/Bank"), from: caller)
-            XCTAssertEqual(answer.secrets?.first?.value, bankValue)
-        }
-        XCTAssertEqual(windows.shown, 2, "asked every time")
-        XCTAssertEqual(windows.prompts.map(\.lasting), [.notOffered, .notOffered])
-        await session.savesSettled()
-        XCTAssertTrue(AgentGrants(customData: try onDisk(personal, "personal-pw").customData).isEmpty)
-        XCTAssertTrue(AgentGrants(customData: try onDisk(agents, "agents-pw").customData).isEmpty)
-
-        // The default database's own item: offered, granted, and the next one is let through.
-        _ = await access.broker.handle(try use("pp://Agents/Token"), from: caller)
-        let second = await access.broker.handle(try use("pp://Agents/Token"), from: caller)
-        XCTAssertEqual(second.secrets?.first?.value, agentsValue)
-        XCTAssertEqual(windows.shown, 3)
-        XCTAssertEqual(windows.prompts.last?.lasting, .offered)
-    }
-
-    /// The pane lists the grants of the file the default database names: choosing another database reads them again.
-    func testChoosingAnotherDefaultDatabaseListsItsStandingPermissionsAgain() async throws {
-        let session = try await bothOpen()
-        session.chooseAgentDatabase(agents.path)
-        let (access, _) = try access(session) { $0.allow(for: .days7) }
+        let (access, windows) = try access(session) { $0.allow(for: .days7) }
         _ = await access.broker.handle(try use("pp://Agents/Token"), from: caller)
         await session.savesSettled()
         XCTAssertEqual(access.standing.count, 1)
         XCTAssertTrue(access.anyGrants)
 
         session.chooseAgentDatabase(personal.path)
-        try await until({ access.standing.isEmpty && !access.anyGrants }, "the list is of the chosen database", seconds: 5)
-
-        session.chooseAgentDatabase(agents.path)
-        try await until({ access.standing.count == 1 && access.anyGrants }, "Agents.kdbx lists it again", seconds: 5)
+        access.agentStateChanged()
+        XCTAssertEqual(access.standing.count, 1, "still kept in Agents.kdbx")
+        XCTAssertEqual(access.standingByDatabase.map(\.database), [agents.path])
+        XCTAssertTrue(access.anyGrants)
+        let shown = windows.shown
+        let again = await access.broker.handle(try use("pp://Agents/Token"), from: caller)
+        XCTAssertEqual(again.secrets?.first?.value, agentsValue)
+        XCTAssertEqual(windows.shown, shown, "let through by the permission kept in Agents.kdbx")
     }
 
     // MARK: The default database for agent saves
@@ -859,7 +838,7 @@ final class AgentsDatabaseTests: XCTestCase {
 
     /// Agent access turned off while locked ends this Mac's session permissions; the database that keeps them opens later
     /// than the unlock, from Preferences > Agents, and they are removed from its file then.
-    func testSessionPermissionsEndInTheDefaultDatabaseWhenItOpensAfterTheUnlock() async throws {
+    func testSessionPermissionsEndInTheirDatabaseWhenItOpensAfterTheUnlock() async throws {
         let session = try await bothOpen()
         session.chooseAgentDatabase(agents.path)
         let (access, _) = try access(session) { $0.allow(for: .session) }

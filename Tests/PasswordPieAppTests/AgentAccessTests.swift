@@ -734,7 +734,7 @@ final class AgentAccessTests: XCTestCase {
         let first = await access.broker.handle(deploy(project), from: caller(in: project))
         XCTAssertEqual(first.secrets?.first?.value, planted, "Allow Once is free")
         XCTAssertEqual(probe.premiumShown, 1)
-        XCTAssertNil(session.agentGrants?.all.first)
+        XCTAssertNil(session.agentGrants(in: session.databaseURL.path)?.all.first)
         XCTAssertEqual(access.activity.first?.outcome, .allowedOnce)
         _ = await access.broker.handle(deploy(project), from: caller(in: project))
         XCTAssertEqual(shown(), 2, "it asks again")
@@ -744,7 +744,7 @@ final class AgentAccessTests: XCTestCase {
         let query = AgentGrantQuery(caller: caller(in: project), kind: .use, raw: false, program: deploy(project).program, argv: ["Scripts/deploy.sh"], secrets: [secret])
         XCTAssertEqual(access.grants.lastingChoice(for: query), .offered)
         XCTAssertNil(access.grants.approved(query, decision: .allowLasting([0], .days7)))
-        XCTAssertNil(session.agentGrants?.all.first)
+        XCTAssertNil(session.agentGrants(in: session.databaseURL.path)?.all.first)
         probe.premium = true
         XCTAssertEqual(access.grants.lastingChoice(for: query), .offered)
         XCTAssertNotNil(access.grants.approved(query, decision: .allowLasting([0], .days7)), "the same call with Premium does make one")
@@ -830,8 +830,8 @@ final class AgentAccessTests: XCTestCase {
         }
         var other = forged(mac: "another-mac").all[0]
         other.program = program
-        session.changeAgentGrants { $0.add(other) }
-        XCTAssertEqual(session.agentGrants?.all.count, 1)
+        session.changeAgentGrants(in: session.databaseURL.path) { $0.add(other) }
+        XCTAssertEqual(session.agentGrants(in: session.databaseURL.path)?.all.count, 1)
         access.refreshStanding()
         XCTAssertEqual(access.standing, [], "another Mac's grant is not listed")
         XCTAssertTrue(access.anyGrants, "but Revoke All still has something to remove")
@@ -841,7 +841,7 @@ final class AgentAccessTests: XCTestCase {
         var mine = other
         mine.id = UUID()
         mine.mac = "test-mac"
-        session.changeAgentGrants { $0.add(mine) }
+        session.changeAgentGrants(in: session.databaseURL.path) { $0.add(mine) }
         let allowed = await access.broker.handle(deploy(project), from: caller(in: project))
         XCTAssertEqual(allowed.by, "30 days, this project")
     }
@@ -854,15 +854,15 @@ final class AgentAccessTests: XCTestCase {
         var length = AgentGrantLength.days7
         let (access, _, _) = try grantingAccess(session, premium: true) { $0.allow(for: length) }
         _ = await access.broker.handle(deploy(project), from: caller(in: project))
-        XCTAssertEqual(session.agentGrants?.all.count, 1)
+        XCTAssertEqual(session.agentGrants(in: session.databaseURL.path)?.all.count, 1)
         session.setFolderSharedWithAgents(["Developer"], false)
-        XCTAssertEqual(session.agentGrants?.all.count, 0)
+        XCTAssertEqual(session.agentGrants(in: session.databaseURL.path)?.all.count, 0)
         session.setFolderSharedWithAgents(["Developer"], true)
         length = .session
         _ = await access.broker.handle(deploy(project), from: caller(in: project))
-        XCTAssertEqual(session.agentGrants?.all.first?.session, caller.sessionKey)
+        XCTAssertEqual(session.agentGrants(in: session.databaseURL.path)?.all.first?.session, caller.sessionKey)
         access.setEnabled(false)
-        XCTAssertEqual(session.agentGrants?.all.count, 0)
+        XCTAssertEqual(session.agentGrants(in: session.databaseURL.path)?.all.count, 0)
         XCTAssertEqual(access.standing, [])
     }
 
@@ -876,7 +876,7 @@ final class AgentAccessTests: XCTestCase {
         XCTAssertTrue(AgentAccess.endText(access.standing[0]).hasPrefix("until "))
         session.lock()
         access.vaultStateChanged(locked: true)
-        XCTAssertNil(session.agentGrants)
+        XCTAssertNil(session.agentGrants(in: session.databaseURL.path))
         XCTAssertEqual(access.standing, [])
     }
 

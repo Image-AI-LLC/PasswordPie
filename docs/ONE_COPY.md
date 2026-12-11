@@ -1,7 +1,7 @@
 # One copy of each secret: technical design
 
-Status: design, 2026-12-11. Stages 1 (section 1, the switch) and 2 (every database with its switch on: sections 2, 3,
-4, 6 and 9) are built; stages 3 and 4 are not yet. It is built in four
+Status: design, 2026-12-11. Stages 1 (section 1, the switch), 2 (every database with its switch on: sections 2, 3,
+4, 6 and 9) and 3 (section 5, standing permissions) are built; stage 4 is not yet. It is built in four
 stages, each a pull request of its own ("Stages"). [AGENTS.md](AGENTS.md) and [UX.md](UX.md) stay the as-built references and change with each stage; when
 the last stage has merged, this file is kept as the record of why the pieces are the way they are.
 
@@ -171,6 +171,22 @@ reaches.
 - Turning agent access off, an agent quitting, unsharing and turning a database's switch off end grants as described
   elsewhere, each in the file that holds them.
 
+As built:
+
+- Within one database, one grant still names every secret of the request that is in it; across databases, one grant
+  per database. The answer's `by` and the activity line name the covering grant that ends soonest.
+- If one of the two writes of an approval fails, the use still goes through, the other grant stays, and the next
+  request with the failed database's secrets asks again. A write that adds a grant is refused when that database's
+  switch is off at the moment of the write; a removal is not.
+- Revoke All writes every open database, whatever its switch. What it did is said after the writes land, so it never
+  claims a file it could not write. It counts for the databases open when it was chosen: a grant of a database that
+  opens later is not revoked by it.
+- Turning agent access off removes this Mac's session grants from every open database at once, and from each other
+  database when it next opens.
+- The window names each row's database as the pane names databases: the file name with its extension ("Personal.kdbx"),
+  with a parent folder added when two files of the list share a name.
+- No use is recorded per grant: there is no use count to keep in a file.
+
 ## 6. Saves
 
 - A save that changes an existing shared item is kept, while it waits, in that item's database, and saving it is one
@@ -301,7 +317,7 @@ released.
 | Stage | What | Until the next stage |
 |---|---|---|
 | 1. The switch | `PasswordPie.AgentAccess` and its merge; the hint; the migration; the pane's switch for the agents database | Still one agents database; it serves only while its switch is on |
-| 2. Every database with its switch on | Sharing, references, `duplicate`, waiting, saves, the pane by database, keep-unlocked | Standing permissions are made and used only for requests whose items are all in the default database for agent saves; any other request asks each time |
+| 2. Every database with its switch on | Sharing, references, `duplicate`, waiting, saves, the pane by database, keep-unlocked | Standing permissions were made and used only for requests whose items were all in the default database for agent saves; any other request asked each time (replaced by stage 3) |
 | 3. Standing permissions by database | One grant per database, coverage per secret, the pane by database, Revoke All | |
 | 4. Move | `VaultMove`, `PasswordPie.MovedAway` and the merge rule, the dialog, the list's wording | |
 

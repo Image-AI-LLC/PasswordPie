@@ -136,8 +136,11 @@ without `--submit` (kept as `submit: false`) covers filling only; one made with 
 version recorded has no `submit` and covers filling only. It does not bind the browser or the Chrome profile. A fill it
 lets through goes only into a sign-in form for that account (step 6).
 
-A request is covered when one grant names every secret it asks for (a subset of the grant's), with the same delivery
-and name each.
+A request is covered when every secret it asks for is named by a grant in force in the secret's own database, with the
+same delivery and name, and every other binding above. Within one database one grant names every secret of the
+request that is in that database (a subset of the grant's); a request with secrets in two databases is covered by one
+grant in each. A database that is not open to agents (closed, or its switch off) has no grants in force, so a request
+with one of its secrets asks. The answer's `by` and the activity line name the covering grant that ends soonest.
 
 **The program rule** (`AgentProgramRule`, lists kept in code with tests):
 
@@ -241,9 +244,16 @@ Decision (the owner's, 2026-12-11): the session length is free. This replaces "s
 (2026-11-15) for that length only: Premium is for a permission that is still there after the agent has quit. A caller
 that is offered the session only ("Longer than the session only for…" above) is offered it free or Premium.
 
-**Where they live.** In the database's custom data, key `PasswordPie.AgentGrants`, JSON (`version`, `grants`, `revoked`): under the
-master key, moving with the file, written on every change. Names of items and fields are kept for the pane; never a
-value. Not in the app's preferences: a forged `defaults write` adds nothing (PRD check 9). The app's writes are staged
+**Where they live.** In the custom data of the database that holds the items a grant names, key
+`PasswordPie.AgentGrants`, JSON (`version`, `grants`, `revoked`): under the master key, moving with the file, written
+on every change. A grant names items of its own database only, and nothing about an item of one database (title,
+folder, UUID, field name) is written into another database's file. Names of items and fields are kept for the pane;
+never a value. One approval over items of two databases is one decision and writes one grant into each file, each
+naming only its own items, with the same agent, project, program (or site), length, Mac and creation time (and for a
+session grant the same session), each with its own `id`: revoking one leaves the other. If one of the two writes
+fails, the use the owner approved still goes through, the other grant stays, and the next request with that
+database's secrets asks again; a grant is never written into another database instead. A grant write that adds a
+grant is refused when that database's switch is off at the moment of the write. Not in the app's preferences: a forged `defaults write` adds nothing (PRD check 9). The app's writes are staged
 (memory keeps what the file holds until the new file replaced it), so the store keeps its own changes in memory until
 the write lands: a new grant counts at once, and a revoke counts at once and for the rest of the app's run even if the
 write fails.
@@ -256,19 +266,25 @@ agent quit) is kept in `revoked` with its `id` and `ends` until it would have en
 cannot bring it back; the record is dropped on the first grant change after that time. Should two copies hold one grant
 differently, the one that ends sooner is kept.
 
-**Ending.** A grant ends at its time; a session grant also when its agent process exits. Revoke (one) and Revoke All
-(every grant in the file, on every Mac; shown while the file holds any) in Preferences > Agents; the gear menu's Revoke Agent Permissions is Revoke All.
-Unsharing an item or folder removes every grant naming an item no longer shared, in the same write. Turning agent
-access off removes this Mac's session grants (another Mac's, in the same file, are ended by that Mac's switch and its
-own agents quitting); the others stay and do nothing while it is off. Locked, nothing is read. Ended
-grants are dropped from the file on its next grant change.
+**Ending.** A grant ends at its time; a session grant also when its agent process exits. Each way of ending one
+writes the file that holds it. Revoke (one) in Preferences > Agents removes that grant from its own file. Revoke All
+(shown while an open database holds any; the gear menu's Revoke Agent Permissions is the same) removes every grant, of
+every Mac, from every open database, each file in its own write, and then says how many databases that may serve
+agents are closed (`agentLockedDatabases`) and were not changed. A closed database's grants stay in its file and are
+in force when it opens: Revoke All counts for the databases that were open when it was chosen. Unsharing an item or
+folder removes every grant of that file naming an item no longer shared, in the same write. Turning agent access off
+removes this Mac's session grants from every open database (another Mac's, in the same file, are ended by that Mac's
+switch and its own agents quitting); a database that is closed then has them removed when it next opens, PasswordPie's
+own unlock included. The others stay and do nothing while it is off. Locked, nothing is read. Ended grants are dropped
+from a file on its next grant change.
 
 A request let through by a grant shows no window. The menu-bar pie shows a neutral dot for 5 seconds, and the activity
 line says "allowed by 7 days, this project"; the request that made the grant says "allowed, and for 7 days, this
 project". The answer's `by` is the grant's description.
 
 Decision: Revoke All removes the grants of every Mac, not only this one's: it is the owner's way to stop everything, and
-a grant on another Mac is one more that could be used. The pane lists this Mac's.
+a grant on another Mac is one more that could be used. The pane lists this Mac's, by database: a heading per database
+only when more than one database open to agents holds any.
 
 ## Who is asking
 
@@ -959,8 +975,8 @@ failed, nothing saved", "saved" or "waiting for the owner".
 What the owner sees is "Two databases at once, and a Mac nobody sits at" in [UX.md](UX.md).
 
 [ONE_COPY.md](ONE_COPY.md) (every database with its switch on serves agents, so a secret is kept once) is built in
-stages. Built: stage 1, the switch ("The switch" below), and stage 2, every open database whose switch is on serving
-agents. Not built yet: standing permissions by database, and Move. This section says what the code does today.
+stages. Built: stage 1, the switch ("The switch" below), stage 2, every open database whose switch is on serving
+agents, and stage 3, standing permissions by database. Not built yet: Move. This section says what the code does today.
 
 **Two databases open.** The session holds every open database (`openedFiles`), the current one first; the list and
 search are all of them. Unlocking opens the others in the list from their saved Touch ID unlocks, as it always did;
@@ -976,14 +992,13 @@ the same items. Activity is one file per Mac, not per database.
 
 **The default database for agent saves.** `agentDatabasePath` (preference `agentDatabasePath`, this Mac's; Preferences >
 Agents > New items agents save go to) is the database chosen there while it is in the list, else the current database.
-It decides only where a new item an agent saves is put, and, until stage 3, where standing permissions are kept and
-which requests they may cover (below). Choosing the current one stores nothing, so it follows a switch.
+It decides only where a new item an agent saves is put. Choosing the current one stores nothing, so it follows a switch.
 
-**Standing permissions until stage 3.** The grant store reads and writes the grants of the default database for agent
-saves only. A grant is offered, made and used only for a request whose secrets are all in that database
-(`StandingPermissions` compares each `AgentItem.database` with its `database()`); for any other request it answers that
-no grant covers it and offers no lasting choice, so the owner is asked each time, and a grant kept in one file never
-covers an item of another, even one with the same UUID.
+**Standing permissions by database.** The grant store reads and writes each database's grants by its path
+(`agentGrants(in:)`, nil while that database is not open to agents; `changeAgentGrants(in:_:then:)`). It groups a
+request's secrets by `AgentItem.database` and asks each group of that database's grants alone, so a grant kept in one
+file never covers an item of another, even one with the same UUID and field (two copies of one file). What it keeps
+in memory until a write lands (a grant made, a revoke, Revoke All, the end of session grants) is kept per database.
 
 **Waiting for an unlock.** The session tells the broker which databases are open to agents (`agentOpenDatabases`) and
 how many that may serve agents are closed (`agentLockedDatabases`): the databases of the list whose hint says their
@@ -1019,7 +1034,7 @@ unshared, or whose database closed or was switched off meanwhile, is not deliver
 `{"version":1,"enabled":true,"at":<seconds since 1970>}`, `at` being when the owner last turned it: under the master key,
 moving with the file, the same on every Mac that uses it. No record is off; a record this version cannot read is off and
 is left as it is (`AgentDatabaseAccess`). Off, everything agents reach answers as if nothing were shared:
-`agentSharedItems`, `agentSecret`, `agentEntry`, `agentGrants`, the saves store, and the owner's sharing controls
+`agentSharedItems`, `agentSecret`, `agentEntry`, `agentGrants(in:)`, the saves store, and the owner's sharing controls
 (`canShareWithAgents`). An open database whose switch is off is not locked: its hint says off, so nothing waits for it
 and no lock screen is raised for it. A save of a new item while the default database for agent saves is switched off
 is refused `not-available` before anything is proposed or any window opens. Keep unlocked is not in force while it is
@@ -1132,7 +1147,7 @@ agent, the model, the project's files, the commands the agent runs, other proces
 | Prompt fatigue | One prompt per session at a time and three windows at most in all; 3 denials block the session for 10 minutes, and the agent program's windows in every session | The counts are forgotten when PasswordPie quits; each known or signed agent program has its own three denials |
 | Unlock coercion | Only the owner unlocks, in the lock screen; no message unlocks | |
 | A database kept unlocked on a Mac nobody sits at | Only a database agents may use, only while it is the only thing open; sleep, the screen lock, a user switch, logging out and Lock still lock it; sharing and standing permissions still decide what an agent gets; the pane says under the switch what the setting needs and what that costs | For jobs to run there the Mac stays logged in with no screen lock, so anyone who reaches it reaches everything on it (the account's files, keychain, browsers and keys), not only the open database; anyone with its login can use the open database; same-user code can turn the preference on |
-| A reference reaches the personal database | A reference reaches only what is shared in a database whose switch "Agents may use this database" is on; the switch is in the file, under its master key, off for a new database; a database whose switch is off serves nothing, whatever its sharing says; standing permissions count only for items of the default database for agent saves | An owner who turns the personal database's switch on and shares from it opens what is shared there to agents, every use still asking. The owner who wants the hard boundary leaves the personal database's switch off, which is the default |
+| A reference reaches the personal database | A reference reaches only what is shared in a database whose switch "Agents may use this database" is on; the switch is in the file, under its master key, off for a new database; a database whose switch is off serves nothing, whatever its sharing says; a standing permission is kept in the database that holds its items, names only those, and counts only while that database is open to agents; nothing about an item of one database is written into another's file | An owner who turns the personal database's switch on and shares from it opens what is shared there to agents, every use still asking. The owner who wants the hard boundary leaves the personal database's switch off, which is the default |
 | A preference rewritten to open a database to agents | Whether agents may use a database is in its custom data, under the master key; no record or an unreadable one is off; the hint preference is never read to serve anything; the migration turns a switch on only where it finds no record and agents were in use, runs once, and writes an explicit off into other open databases that hold old sharing | Before the migration has run on a Mac, the preference naming the agents database decides which switch is turned on |
 | Prompt injection replaces a key through `save` (the next deploy goes to the attacker) | Every save is written only with the owner's Touch ID, in the window or from the list; no standing permission covers one; the window says new item or change and names the field; the value is not used until saved | The owner saves a value they did not expect |
 | An agent learns a value through `save` | A save's answer never says whether the value was the same; only shared items are found, and an unshared one answers as one that does not exist | none known |
@@ -1347,13 +1362,25 @@ opens and is `locked` when the wait ends, and does not wait for one that is not 
 answers `locked` at once and asks for no unlock; a database that closes or is switched off withdraws the open window,
 and an item unshared or switched off between the approval and the delivery is not delivered; a change is kept in the
 item's file and a new item in the default database, which refuses while switched off, and a new-item save waits for a
-hinted database; a request with an item outside the default database is asked every time, offered no lasting choice
-and not covered by a grant naming the same UUID; keep-unlocked in force with exactly one open database whose switch
+hinted database; keep-unlocked in force with exactly one open database whose switch
 is on, not with two or with the switch off; `login` and `check` finding items of the second database, and `login
 --url` answering `duplicate`; and the auto-lock monitor locking on the screen lock, sleep, a user switch and power off
 but not on the screen saver or the display sleeping, and as before with it off. `AgentReferenceTests` covers
 `duplicate` in the resolver and its exit code; `StandingPermissionsTests` that a grant of one database never covers an
 item of another with the same UUID.
+`GrantsByDatabaseTests` in PasswordPieAppTests covers standing permissions by database with two real files: one
+approval over both writes one grant into each, each naming only its own items, and neither file's decrypted document
+holds a title, folder or UUID of the other's items; the same request is then covered with no window, and a request for
+one database's items by that database's grant alone; a request is not covered (the window shows, nothing delivered
+before it is answered) when one database's grant is missing, revoked, expired, for another agent, project or program,
+or when that database is closed or switched off; a grant in one copy of a file never covers the other copy's item;
+revoking one grant leaves the other and the pane lists both under their databases; Revoke All removes the grants of
+every open database (read back from the files, recorded as revoked), reports the closed hinted databases, and leaves a
+closed database's grant in force when it opens; a failed write of one file still lets the use through once, keeps the
+other grant and asks next time; agent access off ends the session grants of both files, a closed one's at its next
+open; a grant write into a database switched off at write time is refused; and a request outside the default
+database is offered the lasting choice. `StandingPermissionsTests` covers the same rules on the store with two fake
+databases.
 `AgentSwitchTests` in PasswordPieAppTests covers the switch with real files: off without a record (nothing
 served, `not-available`, nothing shareable, not locked) and with an unreadable record (left in the file); the hint, the
 migration flag and the agents database preference written by hand turning nothing on; the migration turning on

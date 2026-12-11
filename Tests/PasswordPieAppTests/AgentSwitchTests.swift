@@ -247,7 +247,7 @@ final class AgentSwitchTests: XCTestCase {
         XCTAssertNil(session.agentSharedFolder(of: token))
         XCTAssertEqual(session.agentFolders(in: path), [])
         XCTAssertEqual(session.agentSharedEntries(in: path), [])
-        XCTAssertNil(session.agentGrants)
+        XCTAssertNil(session.agentGrants(in: path))
         XCTAssertNil(session.agentCustomData)
         let before = try onDisk(agents, "agents-pw").customData
         var written = true
@@ -545,7 +545,7 @@ final class AgentSwitchTests: XCTestCase {
 
         // On again: what is shared serves again, and asks; no grant came back.
         await turn(session, path, true)
-        XCTAssertEqual(session.agentGrants?.all, [])
+        XCTAssertEqual(session.agentGrants(in: path)?.all, [])
         try await until({ !session.agentSharedItems().isEmpty }, "served again")
     }
 
@@ -569,7 +569,7 @@ final class AgentSwitchTests: XCTestCase {
         let turned = await turn(session, path, true)
         XCTAssertTrue(turned)
         XCTAssertTrue(session.agentsMayUse(path))
-        XCTAssertEqual(session.agentGrants?.all, [], "nothing lets a request through without asking")
+        XCTAssertEqual(session.agentGrants(in: path)?.all, [], "nothing lets a request through without asking")
         let file = try onDisk(agents, "agents-pw")
         XCTAssertTrue(AgentDatabaseAccess(customData: file.customData).enabled)
         let grants = AgentGrants(customData: file.customData)

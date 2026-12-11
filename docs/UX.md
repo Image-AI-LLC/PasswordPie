@@ -2303,6 +2303,8 @@ It warns; it cannot stop it, and a process that starts and ends within a quarter
     such as `--require`, or a variable such as `NODE_OPTIONS`), so PasswordPie does not say whose program it is.
   - "not signed: /usr/local/bin/mytool" means PasswordPie knows that program only by where it is.
 - Hovering the command shows it in full and the program it resolves to.
+- When the secrets asked for are in more than one open database, each row says which one ("in Personal.kdbx", the
+  name the pane uses). With one database, nothing changes.
 - A raw read (`passwordpie read`, or `run --no-masking`) says **wants to see**, has **Show to Agent** instead of Allow
   Once, and the line "The agent will see the value. It stays in the conversation, and in the model provider's records if
   the model is hosted."
@@ -2382,10 +2384,17 @@ is approved, and the approval window stays open for Allow Once, Allow for This A
 Show to Agent are free.
 
 Choosing this agent session, or with Premium any length, asks for Touch ID like Allow Once, then saves the permission.
-It is kept in the database file itself (with the shared items), so it is under the master key, and a program that writes PasswordPie's
-preferences cannot add one. It names this Mac: the same file opened on another Mac does not use it. If Premium ends,
+It is kept in the database file that holds the items (with the shared items), so it is under the master key, and a
+program that writes PasswordPie's preferences cannot add one. It names this Mac: the same file opened on another Mac does not use it. If Premium ends,
 the permissions for 8 hours and longer stay listed and do nothing until it is back; one for an agent session goes on
 until that agent quits.
+
+**One approval, one permission per database.** When the ticked secrets are in two databases, the one choice saves one
+standing permission in each, each naming only that database's items: nothing about an item of one database is ever
+written into the other. The same request is then let through by the two together. They are separate afterwards:
+revoking one leaves the other, and while one database is locked or its switch is off, a request with its secrets asks
+again. If one of the two files cannot be written, the use you approved still goes through; that database's permission
+simply does not exist, and its secrets ask next time.
 
 A request let through by a standing permission shows no window. The menu-bar pie shows a small dot for 5 seconds, and
 Activity says **allowed by 7 days, this project**.
@@ -2393,14 +2402,20 @@ Activity says **allowed by 7 days, this project**.
 ### Standing permissions and revoking
 
 Preferences > Agents > **Standing permissions** lists each one that is still in force for this Mac: the agent, the
-items, the program and project, and when it ends ("until 26 Nov, 16:02", or "until Claude Code quits"). Each has
-**Revoke**; **Revoke All** ends every one in this database, on every Mac. While there are any, the panel's gear menu has
-**Revoke Agent Permissions** next to Lock, which does the same as Revoke All.
+items, the program and project, and when it ends ("until 26 Nov, 16:02", or "until Claude Code quits"). They are listed
+by database, under each database's name when more than one database agents may use holds any. Each has **Revoke**,
+which ends that one in its own database. **Revoke All** ends every one in every open database, on every Mac. It asks
+first, and says when a database that agents may use is locked: "1 database is locked and will not be changed." After
+it, a line under the button says what it did: "Removed from 2 databases. 1 database is locked and was not changed;
+unlock it and choose Revoke All again." The permissions kept in a locked database still count once it is open. While
+an open database holds any, the panel's gear menu has **Revoke Agent Permissions** next to Lock, which asks the same
+question and does the same as Revoke All.
 
-- Locked: the list says to unlock first (it is kept in the database). Nothing is used while locked.
+- Locked: the list says to unlock first (they are kept in the databases). Nothing is used while locked.
 - Unsharing an item or a folder ends every standing permission that names an item no longer shared.
-- Turning agent access off ends every "this agent session" permission of this Mac; the others stay listed and do
-  nothing until it is on again. Another Mac's are not touched: its own switch ends them.
+- Turning agent access off ends every "this agent session" permission of this Mac, in every open database, and in a
+  locked one when it next opens; the others stay listed and do nothing until it is on again. Another Mac's are not
+  touched: its own switch ends them.
 - A revoke counts from the next request. A command already running keeps what it was given.
 
 ### Locked
@@ -2466,7 +2481,8 @@ a terminal.
    window opens and the approval window stays. With Premium, **Allow for 7 days** works as the session did.
 11. Add a line to `demo.sh` and run it again: the window comes back. Run `passwordpie run --env T=pp://Agents/Token -- sh -c
    'echo "$T"'`: the third button is grey.
-12. Gear menu > **Revoke Agent Permissions**, run step 9's command: the window comes back.
+12. Gear menu > **Revoke Agent Permissions**: it asks "Revoke all standing permissions?"; choose **Revoke All**, run step
+   9's command: the window comes back.
 
 ## Agents log in on a website
 
@@ -2810,9 +2826,8 @@ same second, off.
 - **New items agents save go to** (under the switches) chooses the database a new item an agent saves is put in,
   among the databases whose switch is on. Until you choose, it is the current database. A save that changes an item
   goes to that item's own database. While the chosen one is closed or switched off, a save of a new item is refused.
-- **Standing permissions**, until a later version keeps them per database, are kept in that same database and count
-  only for a request whose items are all in it; a request that names an item of another database asks every time, and
-  its window offers no Allow for 7 days.
+- **Standing permissions** are kept in the database that holds the items ("One approval, one permission per
+  database"), and listed in the pane under it.
 
 Activity stays one list per Mac.
 

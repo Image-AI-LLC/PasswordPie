@@ -608,7 +608,7 @@ final class CommandLineToolTests: XCTestCase {
     @MainActor
     func testAStandingPermissionAndCodeLoadingVariables() async throws {
         let database = FakeGrantDatabase()
-        let store = StandingPermissions(mac: "test-mac", hasPremium: { true }, read: { database.read() }, write: { database.write($0, $1) }, database: { FakeVault.path })
+        let store = StandingPermissions(mac: "test-mac", hasPremium: { true }, read: { _ in database.read() }, write: { database.write($1, $2) }, databases: { [FakeVault.path] })
         store.sessionAlive = { _ in true }
         try startServer(grants: store)
         try "echo \"$T\"\n".write(to: folder.appendingPathComponent("deploy.sh"), atomically: true, encoding: .utf8)
@@ -641,7 +641,7 @@ final class CommandLineToolTests: XCTestCase {
     /// else nothing is offered.
     func testAStandingPermissionIsBoundToTheEnvironmentsValues() async throws {
         let database = FakeGrantDatabase()
-        let store = StandingPermissions(mac: "test-mac", hasPremium: { true }, read: { database.read() }, write: { database.write($0, $1) }, database: { FakeVault.path })
+        let store = StandingPermissions(mac: "test-mac", hasPremium: { true }, read: { _ in database.read() }, write: { database.write($1, $2) }, databases: { [FakeVault.path] })
         store.sessionAlive = { _ in true }
         try startServer(grants: store)
         try "echo \"$T $REGION\"\n".write(to: folder.appendingPathComponent("deploy.sh"), atomically: true, encoding: .utf8)

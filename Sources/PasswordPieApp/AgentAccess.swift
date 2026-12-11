@@ -15,10 +15,21 @@ final class AgentAccess: ObservableObject {
     @Published private(set) var activity: [AgentActivityRecord] = []
     /// What the command-line link button last did.
     @Published private(set) var linkStatus: String?
-    /// The standing permissions in force on this Mac, for the Agents pane. Empty while locked.
+    /// The standing permissions in force on this Mac, newest first, for the Agents pane. Empty while locked.
     @Published private(set) var standing: [AgentGrant] = []
-    /// The database holds standing permissions of any Mac: Revoke All has something to remove.
+    /// The same, by the database that keeps them, for the pane's list; a database with none in force is left out.
+    @Published private(set) var standingByDatabase: [StandingGroup] = []
+    /// An open database holds standing permissions of any Mac: Revoke All has something to remove.
     @Published private(set) var anyGrants = false
+    /// What the last Revoke All did, said once its writes have landed.
+    @Published private(set) var revokeAllResult: String?
+
+    /// The standing permissions in force kept in one database.
+    struct StandingGroup: Identifiable, Equatable {
+        let database: String
+        let grants: [AgentGrant]
+        var id: String { database }
+    }
     /// The saves agents proposed that wait for the owner, oldest first, for the Agents pane. Empty while locked.
     @Published private(set) var waitingSaves: [AgentProposal] = []
     /// Why saving one from the list did not work, by its id.
@@ -73,16 +84,17 @@ final class AgentAccess: ObservableObject {
         let approver = approver ?? Self.debugApprover() ?? AgentApprovalController()
         self.approver = approver
         let relay = ActivityRelay(log: log)
-        // Kept in the database's custom data; Premium is this app's own check, never anything in a request.
+        // Kept in the custom data of the database that holds the items; Premium is this app's own check, never anything in
+        // a request.
         let grants = StandingPermissions(
             mac: mac,
             hasPremium: { hasPremium() },
-            read: { [weak session] in session?.agentGrants },
-            write: { [weak session] edit, done in
+            read: { [weak session] path in session?.agentGrants(in: path) },
+            write: { [weak session] path, edit, done in
                 guard let session else { return done(false) }
-                session.changeAgentGrants(edit, then: done)
+                session.changeAgentGrants(in: path, edit, then: done)
             },
-            database: { [weak session] in session?.agentDatabasePath }
+            databases: { [weak session] in session?.agentGrantDatabases ?? [] }
         )
         self.grants = grants
         let broker = VaultBroker(vault: session, approver: approver, grants: grants, activity: relay) { false }
@@ -110,7 +122,7 @@ final class AgentAccess: ObservableObject {
         activity = log.records().reversed()
         session.agentAccessOn = enabled
         served = (Set(session.agentOpenDatabases), session.agentLockedDatabases)
-        grantsKeptIn = session.agentDatabasePath
+        savesGoTo = session.agentDatabasePath
         // Already needed at launch: only a change into needing it asks again, not the first change of anything else.
         neededUnlock = session.agentDatabaseNeedsUnlock
         refreshStanding()
@@ -186,32 +198,30 @@ final class AgentAccess: ObservableObject {
 
     /// The databases open to agents, and how many that may serve agents were closed, the last time anything changed.
     private var served: (open: Set<String>, closed: Int) = ([], 0)
-    /// The default database for agent saves, which keeps the standing permissions, the last time anything changed.
-    private var grantsKeptIn = ""
+    /// The default database for agent saves, the last time anything changed.
+    private var savesGoTo = ""
     /// A database that may serve agents needed its password the last time anything changed.
     private var neededUnlock = false
 
     /// Something agents depend on changed: PasswordPie locked or unlocked, a database opened or closed, the list changed,
     /// the default database for agent saves was chosen, or a switch "Agents may use this database" turned. A database
     /// leaving the set open to agents (closing, leaving the list, its switch turning off) withdraws every open window:
-    /// what was asked may have been in it. One joining withdraws nothing, and nor does the default database for agent saves
-    /// changing: the standing permissions are those of the file it names, so they are read again as after a join. One
-    /// leaving, or another default database for agent saves, voids every approval of a command save: its output waits for
-    /// the owner's Save. Requests waiting look again at every change, and one waiting when a hinted database turns out not
-    /// to open with this unlock asks for its password (`onNeedsUnlock`).
+    /// what was asked may have been in it. One joining withdraws nothing, and gets what the grant store kept for it (the end
+    /// of session grants). One leaving, or another default database for agent saves, voids every approval of a command
+    /// save: its output waits for the owner's Save. Requests waiting look again at every change, and one waiting when a
+    /// hinted database turns out not to open with this unlock asks for its password (`onNeedsUnlock`).
     func agentStateChanged() {
         let needs = session.agentDatabaseNeedsUnlock
         defer { neededUnlock = needs }
         if needs, !neededUnlock, session.agentWaitingLine != nil { onNeedsUnlock?() }
         let now = (open: Set(session.agentOpenDatabases), closed: session.agentLockedDatabases)
-        let keptIn = session.agentDatabasePath
-        guard now != served || keptIn != grantsKeptIn else { return }
+        let savesTo = session.agentDatabasePath
+        guard now != served || savesTo != savesGoTo else { return }
         let left = !served.open.isSubset(of: now.open)
-        // A database joined: the one that keeps the grants may be it, so what waited for it is written now (idempotent).
-        let moved = keptIn != grantsKeptIn
-        let joined = !now.open.isSubset(of: served.open) || moved
+        let moved = savesTo != savesGoTo
+        let joined = !now.open.isSubset(of: served.open)
         served = now
-        grantsKeptIn = keptIn
+        savesGoTo = savesTo
         if left { approver.withdrawAll() }
         if joined { grants.unlocked() }
         broker.vaultStateChanged(voidingApprovals: left || moved)
@@ -222,8 +232,10 @@ final class AgentAccess: ObservableObject {
 
     /// Reads the standing permissions in force again, for the pane.
     func refreshStanding() {
-        standing = grants.inForce.sorted { $0.created > $1.created }
-        anyGrants = !(session.agentGrants?.isEmpty ?? true)
+        let groups = grants.inForceByDatabase.map { StandingGroup(database: $0.database, grants: $0.grants.sorted { $0.created > $1.created }) }
+        standing = groups.flatMap(\.grants).sorted { $0.created > $1.created }
+        if groups != standingByDatabase { standingByDatabase = groups }
+        anyGrants = session.agentGrantDatabases.contains { session.agentHoldsGrants(in: $0) }
         refreshSaves()
     }
 
@@ -288,13 +300,50 @@ final class AgentAccess: ObservableObject {
     /// back. One for an agent session is free and goes on.
     var standingWaitsForPremium: Bool { !grants.hasPremium() && standing.contains(where: \.needsPremium) }
 
-    func revoke(_ grant: AgentGrant) {
-        grants.revoke(grant.id)
+    /// Revoke on a row: that grant, in the database that keeps it.
+    func revoke(_ grant: AgentGrant, in database: String) {
+        grants.revoke(grant.id, in: database)
     }
 
-    /// Preferences > Agents > Revoke All, and the gear menu's Revoke Agent Permissions.
+    /// Preferences > Agents > Revoke All, and the gear menu's Revoke Agent Permissions: every grant, of every Mac, in every
+    /// open database, each file in its own write. Once they have landed, `revokeAllResult` says what was done, and how
+    /// many databases that may serve agents are closed and were not changed.
     func revokeAll() {
-        grants.revokeAll()
+        let holding = session.agentGrantDatabases.filter { session.agentHoldsGrants(in: $0) }
+        let closed = session.agentLockedDatabases
+        revokeAllResult = nil
+        grants.revokeAll { [weak self] written in
+            guard let self else { return }
+            let failed = holding.filter { written[$0] != true }.map(self.session.agentDatabaseName)
+            self.revokeAllResult = Self.revokeAllText(removed: holding.count - failed.count, failed: failed, closed: closed)
+            self.refreshStanding()
+        }
+    }
+
+    /// The question Revoke All asks first.
+    var revokeAllQuestion: String {
+        "Every standing permission in the open databases ends, those given on other Macs too." + Self.closedText(session.agentLockedDatabases, done: false)
+    }
+
+    /// What Revoke All did: "Removed from 2 databases. 1 database is locked and was not changed; unlock it and choose
+    /// Revoke All again." Only what the files hold now is claimed.
+    static func revokeAllText(removed: Int, failed: [String], closed: Int) -> String {
+        var text = removed == 1 ? "Removed from 1 database." : "Removed from \(removed) databases."
+        if removed == 0, failed.isEmpty { text = "There were none to remove." }
+        if !failed.isEmpty {
+            let names = failed.map { "“\($0)”" }.joined(separator: ", ")
+            text += " \(names) could not be written: choose Revoke All again."
+        }
+        return text + closedText(closed, done: true)
+    }
+
+    /// " 1 database is locked and was not changed; unlock it and choose Revoke All again.", or nothing with none closed.
+    private static func closedText(_ closed: Int, done: Bool) -> String {
+        guard closed > 0 else { return "" }
+        let one = closed == 1
+        let subject = one ? "1 database is" : "\(closed) databases are"
+        if !done { return " \(subject) locked and will not be changed." }
+        return " \(subject) locked and \(one ? "was" : "were") not changed; unlock \(one ? "it" : "them") and choose Revoke All again."
     }
 
     /// A login permission's line in the Agents pane: what it lets the agent do, on which site. It counts in every project.

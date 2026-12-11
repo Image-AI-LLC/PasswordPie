@@ -25,6 +25,8 @@ public protocol AgentVault: AnyObject {
     /// The bytes of one field or attachment of a shared item, read from its own database while that is open to agents and
     /// the item is still shared there. Nil otherwise, or when it has none.
     func agentSecret(_ item: AgentItem, field: AgentField) -> Data?
+    /// The name the owner knows the database at `path` by, for the approval window's rows. Never sent to an agent.
+    func agentDatabaseName(_ path: String) -> String
 }
 
 /// One secret of a request, resolved.
@@ -144,6 +146,8 @@ public struct AgentApprovalRow: Equatable, Sendable {
     /// The item the secret is a field of. The window draws the rows of one item together: a request for many secrets is
     /// a short list of items, each opening to its fields.
     public var item: UUID? = nil
+    /// The name of the item's database, only when the window's rows come from more than one (`naming`).
+    public var database: String? = nil
 }
 
 public struct AgentApprovalPrompt: Equatable, Sendable {
@@ -641,7 +645,7 @@ public final class VaultBroker {
             program: request.program,
             project: caller.project,
             reason: request.reason.flatMap { $0.isEmpty ? nil : $0 },
-            rows: rows,
+            rows: naming(rows, resolved.map(\.item.database)),
             via: Self.viaText(request)
         )
     }
