@@ -379,3 +379,217 @@ public enum MergeConflictLog {
         return String(decoding: data, as: UTF8.self)
     }
 }
+
+// MARK: Requests waiting for the owner's other Macs
+
+/// The stored form of the requests a Mac nobody answered at passed to the owner's other Macs (docs/WAITING_REQUESTS.md,
+/// "The record" and "Merging"): key `PasswordPie.AgentRequests`, JSON `{"version":1,"requests":[…]}`, each record with
+/// an `id`, an `ask` written once, `first` and `asked` times, a `state` and, once answered, an `answer`. Read here as plain
+/// JSON, as the standing permissions are, so every build merges it the same way: a record is never taken back to an
+/// earlier state, and two Macs that answered it differently make it rejected.
+enum AgentRequestsRecord {
+    static let customDataKey = "PasswordPie.AgentRequests"
+
+    /// `waiting` < `approved`, `expired` < `rejected` < `used`. `approved` and `expired` sit side by side: when they meet
+    /// the result is a rejection, a conflict.
+    enum State: String {
+        case waiting, approved, expired, rejected, used
+
+        var rank: Int {
+            switch self {
+            case .waiting: return 0
+            case .approved, .expired: return 1
+            case .rejected: return 2
+            case .used: return 3
+            }
+        }
+    }
+
+    /// What a conflict's `answer` is: the same bytes on every Mac that works it out.
+    static let conflictAnswer: [String: Any] = ["conflict": true]
+
+    private struct Parsed {
+        /// Readable records, by id in lower case.
+        var records: [String: [String: Any]]
+        /// Records of the copy merged into that this version cannot read, kept as they are.
+        var unreadable: [[String: Any]]
+    }
+
+    private static func parse(_ text: String?, keepingUnreadable: Bool) -> Parsed? {
+        guard let text, let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              (object["version"] as? Int ?? 1) == 1, let requests = object["requests"] as? [[String: Any]] else { return nil }
+        var parsed = Parsed(records: [:], unreadable: [])
+        for record in requests {
+            guard let id = (record["id"] as? String)?.lowercased(), !id.isEmpty, isReadable(record) else {
+                if keepingUnreadable { parsed.unreadable.append(record) }
+                continue
+            }
+            guard parsed.records[id] == nil else { continue }
+            parsed.records[id] = record
+        }
+        return parsed
+    }
+
+    private static func isReadable(_ record: [String: Any]) -> Bool {
+        guard let state = record["state"] as? String, State(rawValue: state) != nil, record["ask"] is [String: Any] else { return false }
+        return true
+    }
+
+    static func state(of record: [String: Any]) -> State {
+        (record["state"] as? String).flatMap(State.init(rawValue:)) ?? .waiting
+    }
+
+    /// The owner's rejection carries when and where; a conflict carries `{"conflict":true}`, and a rejection with no
+    /// answer counts as one.
+    static func isOwnersRejection(_ record: [String: Any]) -> Bool {
+        guard state(of: record) == .rejected, let answer = record["answer"] as? [String: Any] else { return false }
+        return answer["conflict"] as? Bool != true
+    }
+
+    static func canonical(_ value: Any?) -> String {
+        guard let value else { return "" }
+        if let text = value as? String { return text }
+        guard JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]) else {
+            return "\(value)"
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Of two states with their answers, the one further along; at the same place, the rules of "Merging".
+    private static func join(_ a: [String: Any], _ b: [String: Any]) -> (state: State, answer: Any?) {
+        let (sa, sb) = (state(of: a), state(of: b))
+        let (aa, ab) = (a["answer"], b["answer"])
+        if sa.rank != sb.rank { return sa.rank > sb.rank ? (sa, aa) : (sb, ab) }
+        switch sa.rank {
+        case 0:
+            return (.waiting, nil)
+        case 1:
+            if sa == .expired, sb == .expired { return (.expired, nil) }
+            // Two approvals that are the same approval stand; anything else here is a conflict.
+            if sa == .approved, sb == .approved, aa != nil, canonical(aa) == canonical(ab) { return (.approved, aa) }
+            return (.rejected, conflictAnswer)
+        case 2:
+            switch (isOwnersRejection(a), isOwnersRejection(b)) {
+            case (true, true): return (.rejected, canonical(aa) <= canonical(ab) ? aa : ab)
+            case (true, false): return (.rejected, aa)
+            case (false, true): return (.rejected, ab)
+            case (false, false): return (.rejected, conflictAnswer)
+            }
+        default:
+            // Used both ways: the same use; of two answers, the one that sorts first.
+            if aa == nil { return (.used, ab) }
+            if ab == nil { return (.used, aa) }
+            return (.used, canonical(aa) <= canonical(ab) ? aa : ab)
+        }
+    }
+
+    private static func number(_ value: Any?) -> NSNumber? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number.doubleValue.isFinite ? number : nil
+    }
+
+    private static func pick(_ a: Any?, _ b: Any?, earlier: Bool) -> NSNumber? {
+        switch (number(a), number(b)) {
+        case (nil, nil): return nil
+        case (let x?, nil): return x
+        case (nil, let y?): return y
+        case (let x?, let y?):
+            if x.doubleValue == y.doubleValue { return canonical(x) <= canonical(y) ? x : y }
+            return (x.doubleValue < y.doubleValue) == earlier ? x : y
+        }
+    }
+
+    /// Per path, the text that sorts first.
+    private static func texts(_ a: Any?, _ b: Any?) -> [String: Any]? {
+        let (x, y) = (a as? [String: Any] ?? [:], b as? [String: Any] ?? [:])
+        let merged = x.merging(y) { canonical($0) <= canonical($1) ? $0 : $1 }
+        return merged.isEmpty ? nil : merged
+    }
+
+    /// One record both copies hold. Each part is the greatest or the least of two values under a fixed order, so the
+    /// result is the same whichever copy is merged into which.
+    static func merge(_ a: [String: Any], _ b: [String: Any]) -> [String: Any] {
+        let (ca, cb) = (canonical(a), canonical(b))
+        if ca == cb { return a }
+        var merged = ca <= cb ? a : b
+        var (state, answer) = join(a, b)
+        let (askA, askB) = (canonical(a["ask"]), canonical(b["ask"]))
+        if askA != askB {
+            // Not the same request: never waiting or approved.
+            merged["ask"] = askA <= askB ? a["ask"] : b["ask"]
+            if state.rank < State.rejected.rank { (state, answer) = (.rejected, conflictAnswer) }
+        }
+        merged["state"] = state.rawValue
+        merged["answer"] = answer
+        merged["first"] = pick(a["first"], b["first"], earlier: true)
+        merged["asked"] = pick(a["asked"], b["asked"], earlier: false)
+        merged["used"] = pick(a["used"], b["used"], earlier: true)
+        if state == .waiting {
+            merged["texts"] = texts(a["texts"], b["texts"])
+            merged["withoutText"] = texts(a["withoutText"], b["withoutText"])
+        } else {
+            merged["texts"] = nil
+            merged["withoutText"] = nil
+        }
+        return merged
+    }
+
+    /// Every record either copy has, merged by `id`. Nothing new: the text of the copy that holds it all, as it is.
+    static func merged(_ ours: String?, _ theirs: String?) -> String? {
+        guard let other = parse(theirs, keepingUnreadable: false) else { return ours }
+        guard let mine = parse(ours, keepingUnreadable: true) else { return ours ?? theirs }
+        var records = mine.records
+        for (id, record) in other.records {
+            records[id] = records[id].map { merge($0, record) } ?? record
+        }
+        let texts = records.mapValues(canonical)
+        if texts == mine.records.mapValues(canonical) { return ours }
+        if mine.unreadable.isEmpty, texts == other.records.mapValues(canonical) { return theirs }
+        return text(records.keys.sorted().compactMap { records[$0] } + mine.unreadable)
+    }
+
+    static func text(_ requests: [[String: Any]]) -> String? {
+        let object: [String: Any] = ["version": 1, "requests": requests]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The ids of the records `text` holds as rejected, the owner's or a conflict, in lower case.
+    static func rejected(in text: String?) -> Set<String> {
+        guard let parsed = parse(text, keepingUnreadable: false) else { return [] }
+        return Set(parsed.records.filter { state(of: $0.value) == .rejected }.keys)
+    }
+}
+
+extension AgentGrantsRecord {
+    /// At the end of every merge: a grant made from a request (its `request`) whose record the merged file holds as
+    /// rejected goes onto the revoked list until its `ends`, as a grant the owner revoked does. The revoked list is merged
+    /// by every build and outlives the record, so an older copy of the file cannot bring the grant back.
+    static func revokingRejected(_ grants: String?, requests: String?) -> String? {
+        let rejected = AgentRequestsRecord.rejected(in: requests)
+        guard !rejected.isEmpty, let grants, var object = try? JSONSerialization.jsonObject(with: Data(grants.utf8)) as? [String: Any],
+              let list = object["grants"] as? [[String: Any]] else { return grants }
+        var revoked = object["revoked"] as? [[String: Any]] ?? []
+        let known = Set(revoked.compactMap { ($0["id"] as? String)?.uppercased() })
+        var kept: [[String: Any]] = []
+        var changed = false
+        for grant in list {
+            guard let request = (grant["request"] as? String)?.lowercased(), rejected.contains(request) else {
+                kept.append(grant)
+                continue
+            }
+            changed = true
+            if let id = grant["id"] as? String, !known.contains(id.uppercased()) {
+                var record: [String: Any] = ["id": id]
+                record["ends"] = grant["ends"]
+                revoked.append(record)
+            }
+        }
+        guard changed else { return grants }
+        object["grants"] = kept
+        object["revoked"] = revoked.sorted { (($0["id"] as? String) ?? "").uppercased() < (($1["id"] as? String) ?? "").uppercased() }
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return grants }
+        return String(decoding: data, as: UTF8.self)
+    }
+}

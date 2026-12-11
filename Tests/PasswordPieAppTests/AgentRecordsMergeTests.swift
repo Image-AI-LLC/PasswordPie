@@ -52,6 +52,39 @@ final class AgentRecordsMergeTests: XCTestCase {
         }
     }
 
+    /// A waiting request as the agent library writes it, answered on one Mac and used on the other, through a real merge
+    /// either way round: the core library reads the record as plain JSON, and the agent library reads the result back.
+    func testAWaitingRequestAsTheAgentLibraryWritesItMergesRecordByRecord() throws {
+        let ask = AgentRequestAsk(
+            mac: "m2", macName: "M2", agent: "com.anthropic.claude-code", agentName: "Claude Code", signature: "signed", longGrants: true,
+            premium: false, project: "/Users/ada/site", command: "Scripts/deploy.sh",
+            program: AgentProgramBinding(program: "/bin/sh", targets: ["/Users/ada/site/Scripts/deploy.sh"], contents: [:], display: "Scripts/deploy.sh", environment: [:], added: [:]),
+            secrets: [AgentGrantSecret(item: UUID(), field: ["password"], delivery: .env, name: "TOKEN")]
+        )
+        var waiting = AgentWaitingRequest(ask: ask, at: now)
+        waiting.texts = ["/Users/ada/site/Scripts/deploy.sh": "#!/bin/sh\n"]
+        let other = AgentWaitingRequest(ask: ask, at: now.addingTimeInterval(60))
+        var approved = waiting
+        approved.state = .approved
+        approved.texts = nil
+        approved.answer = AgentRequestAnswer(at: now.timeIntervalSince1970 + 3600, mac: "pro", macName: "MacBook Pro", length: .once,
+                                             ends: now.timeIntervalSince1970 + 3600 + 604_800, id: "a1")
+        var used = approved
+        used.state = .used
+        used.used = now.timeIntervalSince1970 + 7200
+
+        let onPro = try copy { AgentWaitingRequests([approved, other]).write(into: &$0) }
+        let onM2 = try copy { AgentWaitingRequests([used]).write(into: &$0) }
+        let onOld = try copy { AgentWaitingRequests([waiting]).write(into: &$0) }
+        for (base, source) in [(onPro, onM2), (onM2, onPro)] {
+            let first = try VaultMerge.merge(source, into: base).vault
+            let merged = AgentWaitingRequests(customData: try VaultMerge.merge(onOld, into: first).vault.customData)
+            XCTAssertEqual(merged.all.count, 2)
+            XCTAssertEqual(merged[waiting.id], used, "used, from the approval the Pro wrote; the old waiting copy changes nothing")
+            XCTAssertEqual(merged[other.id], other)
+        }
+    }
+
     func testAMergeWithNothingNewLeavesTheGrantsTextAsTheAppWroteIt() throws {
         var grants = AgentGrants([grant(mac: "pro"), grant(mac: "air")])
         grants.remove(grants.all[0].id)
