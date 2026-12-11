@@ -232,6 +232,55 @@ final class AgentRequestsPaneTests: XCTestCase {
         XCTAssertFalse(onlyReject.canChoose(.once))
         XCTAssertFalse(onlyReject.canChoose(.days7))
     }
+
+    // MARK: Taking it back
+
+    /// Revoke, Revoke All, unsharing an item and turning the database's switch off each end a one-use approval not used
+    /// yet: its record is rejected, as the owner's rejection, in the file.
+    func testWhatEndsAGrantEndsAOneUseApproval() async throws {
+        let (session, item) = try openDatabase()
+        let access = access(session, confirmation: Answers(true))
+        func approvedOnce(_ command: String) async throws -> AgentWaitingRequest {
+            let request = record(item, command: command)
+            try await write(request, into: session)
+            access.refreshRequests(force: true)
+            let row = try XCTUnwrap(access.otherMacRequests.first { $0.record.id == request.id })
+            let why = await access.approveRequest(row, length: .once)
+            XCTAssertNil(why)
+            await session.savesSettled()
+            XCTAssertEqual(try onDisk().first { $0.id == request.id }?.state, .approved)
+            return request
+        }
+        func ended(_ request: AgentWaitingRequest, line: UInt = #line) async throws {
+            for _ in 0..<100 where try onDisk().first(where: { $0.id == request.id })?.isOwnersRejection != true {
+                try await Task.sleep(nanoseconds: 50_000_000)
+                await session.savesSettled()
+            }
+            XCTAssertEqual(try onDisk().first { $0.id == request.id }?.isOwnersRejection, true, line: line)
+        }
+
+        let revoked = try await approvedOnce("Scripts/a.sh")
+        access.refreshRequests(force: true)
+        await access.revokeOneUse(try XCTUnwrap(access.oneUseApprovals.first { $0.record.id == revoked.id }))
+        await session.savesSettled()
+        try await ended(revoked)
+
+        let all = try await approvedOnce("Scripts/b.sh")
+        access.revokeAll()
+        try await ended(all)
+
+        let unshared = try await approvedOnce("Scripts/c.sh")
+        session.setFolderSharedWithAgents(["Agents"], false, in: database.path)
+        await session.savesSettled()
+        try await ended(unshared)
+
+        session.setFolderSharedWithAgents(["Agents"], true, in: database.path)
+        await session.savesSettled()
+        let switchedOff = try await approvedOnce("Scripts/d.sh")
+        session.setAgentsMayUse(database.path, false)
+        await session.savesSettled()
+        try await ended(switchedOff)
+    }
 }
 
 @MainActor
