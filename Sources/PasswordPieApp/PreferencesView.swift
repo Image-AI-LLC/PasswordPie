@@ -758,6 +758,8 @@ let browserExtensionsMenuTitle = "Browser Extensions…"
 let importPasswordsMenuTitle = "Import Passwords…"
 let mergeFromFileMenuTitle = "Merge from File…"
 let changedOnBothMenuTitle = "Changed on Both Macs…"
+/// The gear menu's way to Preferences > Agents > Requests from other Macs, while any waits. Direct download only.
+let otherMacRequestsMenuTitle = "Requests from Other Macs…"
 
 /// Where each browser's extension stands, and the way to add it or turn it on. Always here, whatever app is in front:
 /// the line above the search box shows only over a browser that is missing it (docs/UX.md, "Getting the extension").

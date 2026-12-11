@@ -334,6 +334,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         agentAccess = AgentAccess(session: session)
         agentAccess.attachBrowser(bridge)
         agentAccess.onSilentUse = { [weak self] in self?.showSilentUseDot() }
+        // A request from another Mac not yet announced: the dot stays until it is, and the panel says so in its notice row.
+        // No window opens by itself and no notification is posted (docs/WAITING_REQUESTS.md, "Saying so once").
+        agentAccess.onRequestsWaiting = { [weak self] in self?.updateStatusDot() }
+        agentAccess.$unannouncedRequests
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateStatusDot()
+                self?.panelController.noticeRowChanged()
+            }
+            .store(in: &cancellables)
         // Locked, and a database on this Mac is known to serve agents: the lock screen. Unlocked, but such a database did
         // not open with this unlock: its password field in Preferences > Agents.
         agentAccess.onNeedsUnlock = { [weak self] in
@@ -886,12 +897,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func showSilentUseDot() {
         let ends = Date().addingTimeInterval(MenuBarIcon.silentUseSeconds)
         silentUseDotEnds = ends
-        statusItem?.button?.image = MenuBarIcon.image(dot: true)
+        updateStatusDot()
         DispatchQueue.main.asyncAfter(deadline: .now() + MenuBarIcon.silentUseSeconds) { [weak self] in
             guard let self, self.silentUseDotEnds == ends else { return }
             self.silentUseDotEnds = nil
-            self.statusItem?.button?.image = MenuBarIcon.image()
+            self.updateStatusDot()
         }
+    }
+
+    /// The dot: for 5 seconds after a silent use, and while a request from another Mac waits unannounced.
+    private func updateStatusDot() {
+        let dot = silentUseDotEnds != nil || (agentAccess?.unannouncedRequests ?? 0) > 0
+        statusItem?.button?.image = MenuBarIcon.image(dot: dot)
     }
     #endif
 
