@@ -291,7 +291,7 @@ public final class VaultBroker {
     public var mac: String = AgentMacIdentity.current
     /// Agent access is on (Preferences > Agents).
     public var isEnabled: () -> Bool
-    /// The Mac keeps the agents database unlocked with nobody at it ("Keep unlocked while this Mac is awake" in force): a
+    /// The Mac keeps its one open database unlocked with nobody at it ("Keep unlocked while this Mac is awake" in force): a
     /// save with a value is kept waiting at once, with no window.
     public var isUnattended: () -> Bool = { false }
     public var clock: () -> Date = Date.init
@@ -325,9 +325,8 @@ public final class VaultBroker {
         self.isEnabled = isEnabled
     }
 
-    /// The vault locked or unlocked: requests waiting for it look again.
-    /// `voidingApprovals` when the agents database went away from agents while it stays open (its switch turned off,
-    /// another one chosen): a lock to agents, as a lock is.
+    /// Something agents depend on changed: requests waiting look again. `voidingApprovals` when a database left the set
+    /// open to agents or another default database for agent saves was chosen: a lock to agents, as a lock is.
     public func vaultStateChanged(voidingApprovals: Bool = false) {
         // What was approved before a lock is not written into an item without the owner seeing it again.
         if voidingApprovals || vault.agentVaultLocked { saveTickets.voidAll() }

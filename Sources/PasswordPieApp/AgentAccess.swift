@@ -177,7 +177,7 @@ final class AgentAccess: ObservableObject {
     var isListening: Bool { server.isRunning }
 
     /// The vault locked or unlocked. Locking withdraws every prompt: nothing is handed out while locked. Locked, or another
-    /// agents database in its place, voids every approval of a command save.
+    /// database in its place, voids every approval of a command save.
     func vaultStateChanged(locked: Bool, anotherDatabase: Bool = false) {
         if locked { approver.withdrawAll() } else { grants.unlocked() }
         broker.vaultStateChanged(voidingApprovals: locked || anotherDatabase)

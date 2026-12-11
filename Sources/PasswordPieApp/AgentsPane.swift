@@ -211,7 +211,7 @@ struct AgentsPane: View {
         }
     }
 
-    static let savesExplained = "An agent that makes a key can hand it to PasswordPie with passwordpie save, and you answer in its window. A save waits here when you chose Decide Later, when nobody answered its window, or when it was made while this Mac keeps the agents database unlocked. Each shows where it would go; you never see the value. Save asks for Touch ID."
+    static let savesExplained = "An agent that makes a key can hand it to PasswordPie with passwordpie save, and you answer in its window. A save waits here when you chose Decide Later, when nobody answered its window, or when it was made while this Mac keeps its database unlocked. Each shows where it would go; you never see the value. Save asks for Touch ID."
 
     // MARK: Command-line tool
 
