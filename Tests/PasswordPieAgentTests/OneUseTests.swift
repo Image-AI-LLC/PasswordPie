@@ -154,6 +154,8 @@ final class OneUseTests: XCTestCase {
         let (m2, _, waiting) = worker()
         let record = try await recorded(m2)
         _ = try await approve(record, .once, on: pro())
+        // Seen first, so only the mark of its use is left to write.
+        _ = waiting.noticeAnswers()
         // Local state cannot be written: nothing is used, and the request asks.
         chmod(folder.appendingPathComponent("m2").path, 0o500)
         let blocked = await m2.handle(job(), from: caller)
@@ -168,18 +170,20 @@ final class OneUseTests: XCTestCase {
     }
 
     func testAnOlderCopyDoesNotBringAUsedOneBack() async throws {
-        let (m2, _, _) = worker()
+        let (m2, _, waiting) = worker()
         let record = try await recorded(m2)
         _ = try await approve(record, .once, on: pro())
         let approvedCopy = databases.read(FakeVault.path) ?? [:]
         _ = await m2.handle(job(), from: caller)
-        // The copy from before the use comes back.
+        // The copy from before the use comes back, and local state no longer says it was used: memory does.
         databases.put(FakeVault.path, approvedCopy)
+        waiting.local.change { $0.used = [:] }
         let again = await m2.handle(job(), from: caller)
         XCTAssertNotNil(again.errorCode, "memory")
         // PasswordPie starts again on that copy: local state.
         let restarted = worker().broker
         databases.put(FakeVault.path, approvedCopy)
+        restarted.waitingRequests?.local.change { $0.used[record.id] = Date().timeIntervalSince1970 + 86_400 }
         let afterRestart = await restarted.handle(job(), from: caller)
         XCTAssertNotNil(afterRestart.errorCode)
         XCTAssertNil(afterRestart.secrets)
@@ -202,8 +206,10 @@ final class OneUseTests: XCTestCase {
         let (m2, _, waiting) = worker()
         let record = try await recorded(m2)
         _ = try await approve(record, .once, on: pro())
+        // First seen here two days after the approval: it still ends 7 days after the approval.
+        now = now.addingTimeInterval(2 * 86_400)
         _ = waiting.noticeAnswers()
-        now = now.addingTimeInterval(7 * 86_400 + 1)
+        now = now.addingTimeInterval(5 * 86_400 + 1)
         let answer = await m2.handle(job(), from: caller)
         XCTAssertNotNil(answer.errorCode)
         XCTAssertNil(answer.secrets)
@@ -331,8 +337,11 @@ final class OneUseTests: XCTestCase {
         let (m2, _, _) = worker()
         let record = try await recorded(m2)
         _ = try await approve(record, .days7, on: pro())
+        // Rejected, with the approval's answer still on it: the state alone ends it.
+        databases.edit(FakeVault.path) { $0.all[0].state = .rejected }
+        let rejected = await m2.handle(job(), from: caller)
+        XCTAssertNotNil(rejected.errorCode)
         databases.edit(FakeVault.path) { records in
-            records.all[0].state = .rejected
             records.all[0].answer = .conflicting
         }
         let run = await m2.handle(job(), from: caller)
