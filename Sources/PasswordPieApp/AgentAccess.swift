@@ -37,6 +37,29 @@ final class AgentAccess: ObservableObject {
     /// Why Reject All did not work.
     @Published private(set) var rejectAllProblem: String?
 
+    /// Requests nobody answered on the Mac that asked, waiting less than 48 hours, newest first, in every database open
+    /// to agents; this Mac's own included. For Preferences > Agents > Requests from other Macs.
+    @Published private(set) var otherMacRequests: [RequestRow] = []
+    /// How many of them this Mac has not announced yet: the menu-bar dot and the panel's notice row.
+    @Published private(set) var unannouncedRequests = 0
+    /// One-use approvals not used yet, and grants made from requests, for the pane, where they can be taken back.
+    @Published private(set) var oneUseApprovals: [RequestRow] = []
+    @Published private(set) var grantsFromRequests: [StandingGroup] = []
+    /// Why the last Reject or Reject All of requests did not work.
+    @Published private(set) var requestsProblem: String?
+    /// "Ask on my other Macs when nobody answers here": this Mac's setting, off unless the owner turns it on.
+    @Published private(set) var askOtherMacs: Bool
+
+    /// A record in the database that keeps it.
+    struct RequestRow: Identifiable, Equatable {
+        let database: String
+        let record: AgentWaitingRequest
+        var id: String { record.id }
+    }
+
+    /// The announced-ids preference: per database path, the ids of requests already announced on this Mac.
+    static let announcedKey = "agentAnnouncedRequests"
+
     let session: VaultSession
     let broker: VaultBroker
     let approver: AgentApprovalController
@@ -124,6 +147,9 @@ final class AgentAccess: ObservableObject {
         )
         broker.waitingRequests = waiting
         self.waitingRequests = waiting
+        askOtherMacs = defaults.bool(forKey: AgentConstants.askOtherMacsKey)
+        // A grant made on another Mac from a request counts only while its record says approved and names it.
+        grants.fromRequest = { [weak waiting] grant, database in waiting?.lastingEnd(of: grant, in: database) }
         self.confirmation = confirmation ?? Self.debugConfirmation() ?? SystemOwnerConfirmation()
         self.broker = broker
         server = AgentServer(
@@ -141,8 +167,13 @@ final class AgentAccess: ObservableObject {
         grants.onChange = { [weak self] in self?.refreshStanding() }
         saves.onChange = { [weak self] in self?.refreshSaves() }
         activity = log.records().reversed()
-        // A merge can bring an answer, or leave one of this Mac's records due to expire.
-        session.onMerged = { [weak broker] in Task { await broker?.expireWaitingRequests() } }
+        // A merge can bring an answer, or leave one of this Mac's records due to expire; and it can bring grants and
+        // requests from the other Mac, which the pane reads again.
+        session.onMerged = { [weak self, weak broker] in
+            self?.refreshStanding()
+            Task { await broker?.expireWaitingRequests() }
+        }
+        waiting.onChange = { [weak self] in self?.refreshRequests() }
         session.agentAccessOn = enabled
         served = (Set(session.agentOpenDatabases), session.agentLockedDatabases)
         savesGoTo = session.agentDatabasePath
@@ -150,7 +181,11 @@ final class AgentAccess: ObservableObject {
         neededUnlock = session.agentDatabaseNeedsUnlock
         refreshStanding()
         // A copy of the file merged in from another Mac can bring proposals made there.
-        watching = session.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.refreshSaves() }
+        // and requests and answers made there.
+        watching = session.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.refreshSaves()
+            self?.refreshRequests()
+        }
     }
 
     private static func debugConfirmation() -> OwnerConfirmation? {
@@ -260,6 +295,134 @@ final class AgentAccess: ObservableObject {
         if groups != standingByDatabase { standingByDatabase = groups }
         anyGrants = session.agentGrantDatabases.contains { session.agentHoldsGrants(in: $0) }
         refreshSaves()
+        refreshRequests()
+    }
+
+    // MARK: Requests from other Macs
+
+    /// What each database open to agents held for requests and grants when they were last read.
+    private var readRequests: [String: String]?
+
+    /// Reads the requests again when a database's custom data changed, or when `force`.
+    func refreshRequests(force: Bool = false) {
+        var read: [String: String] = [:]
+        for path in session.agentOpenDatabases {
+            let data = session.agentCustomData(in: path)
+            read[path] = (data?[AgentWaitingRequests.customDataKey] ?? "") + "\u{0}" + (data?[AgentGrants.customDataKey] ?? "")
+        }
+        if !force, let last = readRequests, last == read { return }
+        readRequests = read
+        let listed = waitingRequests.listed.map { RequestRow(database: $0.database, record: $0.record) }
+        if listed != otherMacRequests { otherMacRequests = listed }
+        let once = waitingRequests.oneUseApprovals.map { RequestRow(database: $0.database, record: $0.record) }
+        if once != oneUseApprovals { oneUseApprovals = once }
+        let made = Dictionary(grouping: grants.madeFromRequests, by: \.database).map { database, entries in
+            StandingGroup(database: database, grants: entries.map(\.grant).sorted { $0.created > $1.created })
+        }.sorted { $0.database < $1.database }
+        if made != grantsFromRequests { grantsFromRequests = made }
+        let count = unannounced.count
+        if count != unannouncedRequests {
+            let grew = count > unannouncedRequests
+            unannouncedRequests = count
+            if grew { onRequestsWaiting?() }
+        }
+    }
+
+    /// The listed requests this Mac has not announced: the dot, the notice row.
+    private var unannounced: [RequestRow] {
+        let announced = defaults.dictionary(forKey: Self.announcedKey) as? [String: [String]] ?? [:]
+        return otherMacRequests.filter { !(announced[$0.database] ?? []).contains($0.record.id) }
+    }
+
+    /// A request from another Mac began to wait unannounced: the menu-bar pie shows its dot.
+    var onRequestsWaiting: (() -> Void)?
+
+    /// Opening the list, Review or × on the notice row: every request listed now is announced, and never raises the dot
+    /// again. Ids no longer listed are dropped from the preference.
+    func announceRequests() {
+        var announced: [String: [String]] = [:]
+        for (database, rows) in Dictionary(grouping: otherMacRequests, by: \.database) {
+            announced[database] = rows.map(\.record.id).sorted()
+        }
+        defaults.set(announced, forKey: Self.announcedKey)
+        unannouncedRequests = 0
+    }
+
+    /// The notice row: "1 request from another Mac is waiting".
+    static func requestsNotice(_ count: Int) -> String {
+        count == 1 ? "1 request from another Mac is waiting" : "\(count) requests from other Macs are waiting"
+    }
+
+    /// The setting, beside "Keep unlocked while this Mac is awake".
+    func setAskOtherMacs(_ on: Bool) {
+        askOtherMacs = on
+        defaults.set(on, forKey: AgentConstants.askOtherMacsKey)
+    }
+
+    /// The dialog's model for `row`, from this Mac's copy of the items.
+    func review(_ row: RequestRow) -> AgentRequestReview {
+        let items = Dictionary(session.agentSharedItems().filter { $0.database == row.database }.map { ($0.id, $0) }) { first, _ in first }
+        return AgentRequestReview(
+            record: row.record, items: items, length: { [weak session] item, field in session?.agentSecret(item, field: field)?.count },
+            now: Date(), hasPremium: grants.hasPremium()
+        )
+    }
+
+    /// Allow in the dialog: Touch ID (or the login password), then one write of that database. Nil when it was written;
+    /// else why not, in plain words.
+    func approveRequest(_ row: RequestRow, length: AgentRequestLength) async -> String? {
+        if length.needsPremium, !grants.hasPremium() { return AgentApprovalRefusal.needsPremium.sentence }
+        let who = row.record.ask.macName
+        guard await confirmation.confirm(reason: "allow a request from \(who)") else { return "Not approved." }
+        let review = review(row)
+        guard let rows = review.rows else { return AgentApprovalRefusal.itemMissing.sentence }
+        let labels = rows.map { "\($0.folder.isEmpty ? $0.title : $0.folder + "/" + $0.title) › \($0.field)" }
+        let database = row.database
+        let result = await broker.approveRequest(row.record.id, in: database, length: length, labels: labels) { [weak session] secrets in
+            guard let session else { return false }
+            let shared = session.agentSharedItems().filter { $0.database == database }
+            return secrets.allSatisfy { secret in
+                guard let item = shared.first(where: { $0.id == secret.item }) else { return false }
+                return session.agentSecret(item, field: AgentField(referenceSuffix: secret.field)) != nil
+            }
+        }
+        refreshRequests(force: true)
+        refreshStanding()
+        switch result {
+        case .success: return nil
+        case .failure(let why): return why.sentence
+        }
+    }
+
+    /// Reject on a row, or in the dialog. No Touch ID, as Deny needs none.
+    func rejectRequest(_ row: RequestRow) async {
+        let rejected = await broker.rejectRequests([(row.database, row.record.id)])
+        requestsProblem = rejected.isEmpty ? "PasswordPie could not write the database." : nil
+        refreshRequests(force: true)
+    }
+
+    /// Reject All: every request listed, in one write of each database.
+    func rejectAllRequests() async {
+        let rows = otherMacRequests
+        let rejected = await broker.rejectRequests(rows.map { ($0.database, $0.record.id) })
+        requestsProblem = rejected.count < rows.count ? "PasswordPie could not write every database." : nil
+        refreshRequests(force: true)
+    }
+
+    static func rejectAllRequestsQuestion(_ count: Int) -> String { "Reject all \(count) requests from other Macs?" }
+
+    /// Revoke on a one-use approval not used yet: it is rejected.
+    func revokeOneUse(_ row: RequestRow) async {
+        await waitingRequests.revokeOneUse(where: { $0.id == row.record.id }, in: [row.database])
+        refreshRequests(force: true)
+    }
+
+    /// "for M2, until 26 Nov, 16:02", for the pane.
+    static func oneUseText(_ record: AgentWaitingRequest) -> String {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("d MMM, HH:mm")
+        let ends = Date(timeIntervalSince1970: record.answer?.ends ?? record.asked)
+        return "Once, for \(record.ask.macName), until \(formatter.string(from: ends))"
     }
 
     // MARK: Saves waiting for the owner
@@ -335,6 +498,12 @@ final class AgentAccess: ObservableObject {
         let holding = session.agentGrantDatabases.filter { session.agentHoldsGrants(in: $0) }
         let closed = session.agentLockedDatabases
         revokeAllResult = nil
+        // One-use approvals not used yet end too, in each open database.
+        let open = session.agentOpenDatabases
+        Task { [weak self] in
+            await self?.waitingRequests.revokeOneUse(where: { _ in true }, in: open)
+            self?.refreshRequests(force: true)
+        }
         grants.revokeAll { [weak self] written in
             guard let self else { return }
             let failed = holding.filter { written[$0] != true }.map(self.session.agentDatabaseName)
