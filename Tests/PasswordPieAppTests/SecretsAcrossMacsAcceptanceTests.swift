@@ -360,7 +360,7 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
     /// permission covers; nobody answers the window on the M2, so the request is written into the database and the job
     /// hears `asked-owner`. The file travels to the MacBook Pro, which lists the request with the script's text; the owner
     /// allows it once there (Touch ID). The file travels back; the job's next run passes with no window, and the run after
-    /// it asks again (docs/WAITING_REQUESTS.md, "The owner's acceptance").
+    /// it asks again (docs/WAITING_REQUESTS.md, "Tests", the row "The owner's acceptance").
     func testFiveBARequestNobodyAnsweredOnTheM2IsApprovedOnceOnTheMacBookPro() async throws {
         let (macbook, m2) = try await twoMacs()
         m2.agentAccessOn = true
@@ -422,8 +422,8 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
         XCTAssertTrue(review.lengths.contains(.once))
 
         // Allow Once, with Touch ID.
-        let refused = await macbookAccess.approveRequest(row, length: .once)
-        XCTAssertNil(refused)
+        let whyNot = await macbookAccess.approveRequest(row, length: .once)
+        XCTAssertNil(whyNot, "approved")
         await macbook.savesSettled()
         XCTAssertEqual(macbookShown(), 0)
         let answered = AgentWaitingRequests(customData: try onDisk(macbookFile).customData).all

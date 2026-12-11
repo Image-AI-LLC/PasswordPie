@@ -229,7 +229,7 @@ permission covers: Agents/Token here.
 | 6 | M2 | Wait for the file to arrive, then run step 1's command again | No window; the script prints the token's length. Activity: "allowed by once, approved on MacBook Pro". `passwordpie status` lists the request as `used` |
 | 7 | M2 | Run it once more, and do not answer | The window opens again; after 2 minutes the same line with a new request number, exit 81 |
 | 8 | MacBook Pro | When that file arrives, **Reject** the new row | It leaves the list. Back on the M2, the same command answers `timeout` for 7 days, with a line saying the owner rejected it |
-| 9 | both | Check 4 above, with the made-up value in Agents/Token | Nothing found but the files of step 9 not yet deleted |
+| 9 | both | The search of check 4 in the table of seven checks above, with the made-up value in Agents/Token | Nothing found but the files of step 9 not yet deleted |
 
 ## 9. Delete the plain files
 

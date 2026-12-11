@@ -1547,8 +1547,8 @@ agents; a night job on the worker runs under a standing permission given there, 
 file keeps, while a grant given on the other Mac asks; a key saved on the worker waits, is saved from the list on the
 other Mac, and comes back as an item the worker's agents can use; a request nobody answered on the worker, with the
 setting on there, is recorded and the job hears `asked-owner`, the other Mac lists it with the script's text and allows
-it once, and back on the worker the job's next run passes with no window and the run after it asks again; a generated folder of `.env` files is imported,
-checked, and a project's `.env.pp` resolves on both Macs. Every test then looks for its planted value in every file
+it once, and back on the worker the job's next run passes with no window and the run after it asks again. A generated
+folder of `.env` files is imported, checked, and a project's `.env.pp` resolves on both Macs. Every test then looks for its planted value in every file
 the two Macs wrote: only the encrypted databases hold it. `PASSWORDPIE_ACCEPTANCE_VALUE` sets that value and
 `PASSWORDPIE_ACCEPTANCE_KEEP` a folder to leave the files in, so a search of the whole home folder can follow.
 
