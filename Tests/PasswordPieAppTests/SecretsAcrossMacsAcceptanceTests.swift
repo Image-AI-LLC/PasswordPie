@@ -382,10 +382,6 @@ final class SecretsAcrossMacsAcceptanceTests: XCTestCase {
             return request
         }
 
-        // PasswordPie on the M2 started a while ago: its local state is older than the night's request. (A request is
-        // kept in whole seconds; one asked in the second the local state was made could read as asked before it.)
-        try JSONEncoder().encode(AgentRequestsLocalState(since: Date().addingTimeInterval(-600)))
-            .write(to: m2File.deletingLastPathComponent().appendingPathComponent("agent-requests.json"))
         // Nobody is at the M2: its window is never answered, and stands for 2 minutes in a fraction of a second.
         let (m2Access, m2Shown) = try access(m2, mac: "m2", macName: "M2") { _ in }
         m2Access.broker.approvalSeconds = 0.2
