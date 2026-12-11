@@ -234,6 +234,47 @@ final class GrantsByDatabaseTests: XCTestCase {
         return (session, access, windows)
     }
 
+    // MARK: A grant that arrives with the file
+
+    /// docs/WAITING_REQUESTS.md, "Back on the worker": the grant store keeps no copy of the file's grants and reads them
+    /// at every request, so a grant that exists only in a copy of the file the sync tool put in place covers the next
+    /// request, with no window and nobody at this Mac.
+    func testAGrantThatArrivesInAReplacedFileCoversTheNextRequest() async throws {
+        let session = try await bothOpen()
+        let (access, windows) = try access(session) { $0.deny() }
+        let request = try use([agentsRef])
+        let who = caller()
+        let before = await access.broker.handle(request, from: who)
+        XCTAssertEqual(before.errorCode, .denied, "no grant yet: the window opens and is denied")
+        XCTAssertEqual(windows.shown, 1)
+        await session.savesSettled()
+
+        // On the other Mac a grant for this Mac is written into its copy of Agents.kdbx, which then replaces this one's.
+        var theirs = try onDisk(agents, "agents-pw")
+        let token = try XCTUnwrap(theirs.entries.first { $0.title == agentsTitle })
+        guard case .bound(let binding) = AgentProgramRule.bind(
+            program: request.program, argv: request.argv ?? [], cwd: who.cwd, project: who.project, environment: who.environment, added: request.added
+        ) else { return XCTFail("the command can hold a standing permission") }
+        let grant = AgentGrant(
+            mac: "test-mac", created: Date(), length: .days7, session: nil, kind: .use, agent: who.grantIdentity, agentName: who.agentName,
+            project: who.project, program: binding, secrets: [AgentGrantSecret(item: token.id, field: ["password"], delivery: .env, name: "A")],
+            labels: ["\(agentsFolder)/\(agentsTitle) › password"]
+        )
+        var grants = AgentGrants(customData: theirs.customData)
+        grants.add(grant)
+        grants.write(into: &theirs.customData)
+        try KDBX.save(vault: &theirs, password: "agents-pw").write(to: agents, options: .atomic)
+        session.filesChangedOnDisk([agents.path])
+        await session.savesSettled()
+        try await until({ AgentGrants(customData: session.openedFiles.first { $0.url == self.agents }?.vault.customData ?? [:]).all.contains { $0.id == grant.id } },
+                        "the replaced file is read")
+
+        let after = await access.broker.handle(request, from: who)
+        XCTAssertEqual(after.secrets?.first?.value, agentsValue)
+        XCTAssertEqual(after.by, "7 days, this project")
+        XCTAssertEqual(windows.shown, 1, "no window: nobody needed to be there")
+    }
+
     // MARK: a, b. One approval, one grant in each file, nothing of one in the other
 
     func testOneApprovalOverTwoDatabasesWritesOneGrantIntoEachNamingOnlyItsOwnItems() async throws {

@@ -2907,7 +2907,11 @@ lid, no sensor, a remote screen) asks for the password. If that Mac is locked, u
   Turn the switch on in Preferences > Agents.
 - **A switch set by a newer version of PasswordPie** that this version cannot read counts as off, and is left as it
   is. The pane says so and does not turn it.
-- **Approving from your own Mac** without going to the other one's screen is not built: approve there over Screen
+- **Approving from your own Mac** without going to the other one's screen is being built for 0.4.0: a request nobody
+  answered there will wait in the database for you to approve on the Mac you are at. It serves a job that runs again
+  from the same project folder: that night's run fails, and the next run passes once your approval has come back with
+  the file. A job that has exited is not woken, a job whose next run starts in a new folder (a fresh git worktree) asks
+  again, and nothing arrives until the file has travelled both ways. Until it is built, approve there over Screen
   Sharing, or give standing permissions for the jobs that run at night. A key an agent saves there is different: it
   waits in the list of saves, which comes with the file ("Agents save a new secret"). With **Keep “Agents.kdbx”
   unlocked while this Mac is awake** on, `passwordpie save` opens no window there and the key waits in the list at

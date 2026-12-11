@@ -43,6 +43,7 @@ Premium, checked by the app's own `appHasPremium()`; nothing in a request carrie
 | Databases agents use | `VaultSession+Agents.swift` (`agentOpenDatabases`, `agentLockedDatabases`, `agentDatabasePath` for new items agents save, `keepsAgentDatabaseUnlocked`); `VaultSession.unlockAlongside` and `DatabaseAlongsideViews.swift` (a second database beside the first); `AutoLockPolicy.keepUnlocked` in `PasswordPieCore/AutoLock.swift` | Which databases serve agents, which closed one a request waits for, where a new item an agent saves goes, and "Keep unlocked while this Mac is awake" ("Databases agents use, and a Mac nobody sits at") |
 | Agents may use this database | `PasswordPieCore/AgentDatabaseAccess.swift` (direct download), in the database's custom data (key `PasswordPie.AgentAccess`); `AgentAccessRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); the session's `agentsMayUse`, `setAgentsMayUse` and the migration in `VaultSession+Agents.swift` | The database's own switch: a database serves agents only while it is on ("The switch") |
 | Sharing | `PasswordPieCore/AgentSharing.swift`, in the database's custom data (`Meta/CustomData`, key `PasswordPie.AgentSharing`) | Items by UUID, folders by path |
+| Waiting requests | `PasswordPieAgent/AgentRequests.swift` (the record, its subject and its limits); `AgentRequestsRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); in the custom data of the database that holds the items, key `PasswordPie.AgentRequests` | A request nobody answered on a Mac nobody sits at, passed to the owner's other Macs, for a job that runs again from the same project folder ("Approving from another Mac"). Being built: so far the record and its merge |
 | Standing permissions | `PasswordPieAgent/StandingPermissions.swift` (the store), `AgentGrants.swift` (what a grant is, matching), `AgentProgramRule.swift` (the program rule); in the database's custom data, key `PasswordPie.AgentGrants` | Grants made in the approval window (longer than the agent session: with Premium), revoked in the Agents pane or the gear menu |
 
 ## Sharing
@@ -1102,9 +1103,24 @@ login password. Checked on the M2 (a MacBook Air with Touch ID) on 2026-11-20: t
 by an agent: that macOS shows the password sheet in a Screen Sharing session and takes the password typed there. The
 owner tries it once (the demo script in UX.md, step 7).
 
-**Approving from another Mac.** Planned for 0.4.0, not built: when this Mac's setting for it is on, a run that could
-hold a standing permission and that nobody answers within the 2 minutes is recorded in the database and approved on the
-Mac the owner is at ([WAITING_REQUESTS.md](WAITING_REQUESTS.md)). Until then such a request answers `timeout`.
+**Approving from another Mac.** Being built for 0.4.0, in four stages ([WAITING_REQUESTS.md](WAITING_REQUESTS.md)):
+when this Mac's setting for it is on, a run that could hold a standing permission and that nobody answers within the 2
+minutes is recorded in the database and approved on the Mac the owner is at. It serves a job that runs again from the
+same project folder: the job fails that night and its next run passes. A worker that has exited is not woken, a job
+whose next run starts in a new folder (a fresh git worktree) asks again, and the approval arrives only when the file has
+travelled to the owner's Mac and back.
+
+Built so far: the record and its merge, in every build (`AgentRequestsRecord`). Two copies merge record by record, by
+`id`. A state only moves on: `waiting`, then `approved` or `expired`, then `rejected`, then `used`, so an older copy
+never makes an answered record wait again or brings back a used one. Two copies past `waiting` that do not agree
+(approved on one Mac and rejected on another, approved and expired, two different approvals) are rejected, as a
+conflict (`{"conflict":true}`), which the owner's own rejection counts over. Two copies whose `ask` differs are not the
+same request: at least a conflict. `first` is the earlier and `asked` the later; script text is kept only while the
+merged record waits. At the end of every merge a standing permission whose `request` names a record the merged file
+holds as rejected goes onto the revoked list until its end, so it cannot come back when the record has been dropped and
+an older copy arrives. The record's model, its subject (SHA-256 over the Mac, the agent, the project, the program key and
+the sorted secrets, each written with its length) and its limits are plain functions in `AgentRequests.swift`. Nothing
+writes the key yet: until recording is built, such a request answers `timeout`.
 
 **Saving there.** While "Keep unlocked while this Mac is awake" is in effect (`VaultBroker.isUnattended`, which the app
 sets to `keepsAgentDatabaseUnlocked`), a save with a value opens no window: the proposal is kept at once, inside the
