@@ -263,7 +263,9 @@ extension VaultBroker {
         case .dismissed, .later:
             let code = unreachable(candidates) ?? (vault.agentVaultLocked ? .locked : .timeout)
             log(request, caller: caller, outcome: Self.outcome(code), items: labels, delivery: delivery)
-            return .error(code, id: request.id)
+            var answer = AgentResponse.error(code, id: request.id)
+            if code == .timeout { answer.detail = notPassedNote }
+            return answer
         }
         // A lasting choice is recorded only once what it covers is known to still be there, and never from a window
         // that offered none.

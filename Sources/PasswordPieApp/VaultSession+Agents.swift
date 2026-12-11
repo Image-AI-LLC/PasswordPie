@@ -491,6 +491,15 @@ extension VaultSession: AgentVault {
     /// The custom data of the database at `path`, where its proposals are kept, or nil while agents may not use it.
     func agentCustomData(in path: String) -> [String: String]? { agentFile(path)?.vault.customData }
 
+    /// Changes the custom data of the database at `path` and writes that file, while agents may use it; `edit` returns
+    /// false to write nothing. `done` gets true when the file holds the change.
+    func changeAgentCustomData(in path: String, _ edit: @escaping (inout [String: String]) -> Bool, then done: @escaping (Bool) -> Void) {
+        guard agentCustomData(in: path) != nil else { return done(false) }
+        changeDatabase(at: path, { vault in
+            AgentDatabaseAccess(customData: vault.customData).enabled && edit(&vault.customData)
+        }, then: done)
+    }
+
     /// What saving `proposal`, kept in the database at `path`, would do now, for the Agents pane.
     func agentSavePreview(_ proposal: AgentProposal, in path: String) -> Result<AgentSaveChange, AgentSaveApply.Problem>? {
         guard let file = agentFile(path) else { return nil }

@@ -522,6 +522,29 @@ final class CommandLineToolTests: XCTestCase {
         XCTAssertFalse(everything.contains("planted"), "names and words, never a value")
     }
 
+    /// `asked-owner` through the real tool: exit 81, the record's id, no "try again", and the command never started. The
+    /// tool says it knows the code (protocol version 2), so the app may record its request.
+    func testAskedOwnerExits81AndSaysNotToRunItAgain() async throws {
+        server.stop()
+        var asked: AgentRequest?
+        server = AgentServer(handler: { request, _ in
+            asked = request
+            var answer = AgentResponse.error(.askedOwner, id: request.id)
+            answer.request = "6f1c2a9e"
+            answer.detail = "6f1c2a9e"
+            return answer
+        }, peerCheck: { _ in true })
+        try server.start(path: socketPath)
+        let marker = folder.appendingPathComponent("ran")
+        let ran = try await run(["run", "--env", "T=pp://Agents/Token", "--", "touch", marker.path])
+        XCTAssertEqual(ran.code, 81, ran.err)
+        XCTAssertTrue(ran.err.contains("(request 6f1c2a9e)"), ran.err)
+        XCTAssertTrue(ran.err.contains("Do not run it again now"), ran.err)
+        XCTAssertFalse(ran.err.lowercased().contains("try again"), ran.err)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "nothing ran")
+        XCTAssertGreaterThanOrEqual(asked?.version ?? 0, AgentConstants.askedOwnerVersion)
+    }
+
     /// An answer that compared nothing is not "everything is the same": no lines is a failure, with nothing printed.
     func testCheckImportWithoutLinesFailsAndPrintsNothing() async throws {
         server.stop()

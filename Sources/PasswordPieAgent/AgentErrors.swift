@@ -18,6 +18,10 @@ public enum AgentErrorCode: String, Codable, Sendable, CaseIterable {
     /// More than one database open to agents holds the same item (one item UUID): which copy is meant is unclear, and
     /// nothing is handed out until the owner removes one or turns one database's switch off.
     case duplicate = "duplicate"
+    /// Nobody answered on this Mac in 2 minutes and the request was recorded for the owner's other Macs
+    /// (docs/WAITING_REQUESTS.md). An answer, not a refusal: running it again changes nothing until the owner approves
+    /// it there and the database file has come back. The answer's `request` (and `detail`) is the record's short id.
+    case askedOwner = "asked-owner"
 
     public var exitCode: Int32 {
         switch self {
@@ -33,6 +37,7 @@ public enum AgentErrorCode: String, Codable, Sendable, CaseIterable {
         case .premiumRequired: return 73
         case .pending: return AgentConstants.pendingExitCode
         case .duplicate: return 80
+        case .askedOwner: return 81
         }
     }
 }
@@ -79,7 +84,12 @@ public enum AgentRefusal {
         case .denied:
             return "The owner denied this request. Do not ask again for the same thing unless the owner tells you to."
         case .timeout:
-            return "Nobody answered the approval prompt in 2 minutes. Tell the owner a PasswordPie approval is waiting, then try again."
+            // `detail`: why this request was not passed to the owner's other Macs, when that was looked at.
+            return "Nobody answered the approval prompt in 2 minutes. Tell the owner a PasswordPie approval is waiting, then try again." + (detail.map { " " + $0 } ?? "")
+        case .askedOwner:
+            let request = detail.map { " (request \($0))" } ?? ""
+            let status = mcp ? "passwordpie_status" : "`passwordpie status`"
+            return "Nobody answered on this Mac in 2 minutes, so the request was passed to the owner's other Macs\(request). Do not run it again now: the answer would be the same and nobody new would be asked. It will pass without a prompt once the owner has approved it there and the database file has come back, which can take hours; \(status) shows whether it has. Tell the owner, and go on with what does not need this secret."
         case .locked:
             if let detail { return "PasswordPie is locked. " + detail + " Tell the owner to unlock it, then try again." }
             return mcp

@@ -128,6 +128,27 @@ final class MCPServerTests: XCTestCase {
         )
     }
 
+    /// `asked-owner` through `passwordpie_run`: an error result whose text starts with the code and whose structured content
+    /// holds `error` and `request`.
+    func testAskedOwnerThroughMCP() async throws {
+        server.stop()
+        server = AgentServer(handler: { request, _ in
+            var answer = AgentResponse.error(.askedOwner, id: request.id)
+            answer.request = "6f1c2a9e"
+            answer.detail = "6f1c2a9e"
+            return answer
+        }, peerCheck: { _ in true })
+        try server.start(path: socketPath)
+        try await connect()
+        let result = try await call("passwordpie_run", ["command": ["true"], "cwd": folder.path, "env": ["T": "pp://Agents/Token"]])
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.text.hasPrefix("asked-owner: PasswordPie: "), result.text)
+        XCTAssertTrue(result.text.contains("passwordpie_status"), result.text)
+        XCTAssertFalse(result.text.lowercased().contains("try again"), result.text)
+        XCTAssertEqual(result.structured["error"] as? String, "asked-owner")
+        XCTAssertEqual(result.structured["request"] as? String, "6f1c2a9e")
+    }
+
     private func allowEverything() {
         approver.onPresent = { [unowned self] prompt in
             let all = Set(prompt.rows.indices)

@@ -393,6 +393,9 @@ final class VaultSession: ObservableObject {
     var kdf = KDFParameters.default
     /// Decrypted databases for this unlock. Cleared on lock so secrets do not outlive the session.
     var openedFiles: [OpenedFile] = []
+    /// A copy of a database from another Mac was merged in (a replaced file read again, or a sync tool's copy): agent
+    /// access looks at what it brought.
+    var onMerged: (() -> Void)?
     /// Bumped on lock and on each unlock. A sibling decrypt still running from the previous generation must not publish.
     private(set) var catalogGeneration: UInt = 0
     /// Bumped by lock(). A decrypt that started before a lock must not unlock the vault afterwards.

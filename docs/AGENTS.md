@@ -43,7 +43,7 @@ Premium, checked by the app's own `appHasPremium()`; nothing in a request carrie
 | Databases agents use | `VaultSession+Agents.swift` (`agentOpenDatabases`, `agentLockedDatabases`, `agentDatabasePath` for new items agents save, `keepsAgentDatabaseUnlocked`); `VaultSession.unlockAlongside` and `DatabaseAlongsideViews.swift` (a second database beside the first); `AutoLockPolicy.keepUnlocked` in `PasswordPieCore/AutoLock.swift` | Which databases serve agents, which closed one a request waits for, where a new item an agent saves goes, and "Keep unlocked while this Mac is awake" ("Databases agents use, and a Mac nobody sits at") |
 | Agents may use this database | `PasswordPieCore/AgentDatabaseAccess.swift` (direct download), in the database's custom data (key `PasswordPie.AgentAccess`); `AgentAccessRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); the session's `agentsMayUse`, `setAgentsMayUse` and the migration in `VaultSession+Agents.swift` | The database's own switch: a database serves agents only while it is on ("The switch") |
 | Sharing | `PasswordPieCore/AgentSharing.swift`, in the database's custom data (`Meta/CustomData`, key `PasswordPie.AgentSharing`) | Items by UUID, folders by path |
-| Waiting requests | `PasswordPieAgent/AgentRequests.swift` (the record, its subject and its limits); `AgentRequestsRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); in the custom data of the database that holds the items, key `PasswordPie.AgentRequests` | A request nobody answered on a Mac nobody sits at, passed to the owner's other Macs, for a job that runs again from the same project folder ("Approving from another Mac"). Being built: so far the record and its merge |
+| Waiting requests | `PasswordPieAgent/AgentRequests.swift` (the record, its subject and its limits); `AgentRequestsRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` (every build); in the custom data of the database that holds the items, key `PasswordPie.AgentRequests` | A request nobody answered on a Mac nobody sits at, passed to the owner's other Macs, for a job that runs again from the same project folder ("Approving from another Mac"). Being built: so far the record, its merge and recording on the worker (`VaultBroker+WaitingRequests.swift`, `WaitingRequests.swift`, local state in `agent-requests.json`) |
 | Standing permissions | `PasswordPieAgent/StandingPermissions.swift` (the store), `AgentGrants.swift` (what a grant is, matching), `AgentProgramRule.swift` (the program rule); in the database's custom data, key `PasswordPie.AgentGrants` | Grants made in the approval window (longer than the agent session: with Premium), revoked in the Agents pane or the gear menu |
 
 ## Sharing
@@ -111,7 +111,7 @@ Rules it keeps:
 | One prompt per agent session | A second request from the same session waits behind the first |
 | Three windows at most | Approval windows are open for at most three requests at once (`VaultBroker.maxWindows`), whatever their sessions and agents. A request past that waits its turn, in the order they came, as it would behind its own session's window; a login keeps its turn until the page has answered |
 | Rate limit | 3 denials in 10 minutes from one session: `too-many-requests` for 10 minutes, without a prompt, for everything that session asks. The denials are also counted for the agent program across its sessions: at 3 in 10 minutes no session of that program gets a window for 10 minutes, so starting the agent again does not start the count again. The count is kept under what a new copy cannot change: the signature of a program that has one of its own, and the name of a known agent that has none or runs on an interpreter, wherever it runs from. Every other caller (no agent, a program that is not signed, an interpreter running anything but a known agent's script: those offered the session length only) is counted as one program, since a new path is as easily had as a new session. What a standing permission covers still goes through in a session that is not itself blocked. The counts are kept in memory: quitting PasswordPie forgets them |
-| Timeout | The window waits 2 minutes, then answers `timeout` and closes |
+| Timeout | The window waits 2 minutes, then answers `timeout` and closes. When this Mac's setting "Ask on my other Macs when nobody answers here" is on, a run that could hold a standing permission is recorded for the owner's other Macs instead and answers `asked-owner` ("Approving from another Mac") |
 | Hang-up | When the tool's connection closes (the agent killed it), its prompt is withdrawn and its wait for an unlock ends. A request queued behind another prompt notices when its turn comes |
 | Partial approval | The owner can untick secrets in the window; unticked ones come back `declined` and the tool runs without them, saying so on standard error. The window draws the rows of one item together (`AgentApprovalRow.item`): with more than six secrets an item with several is one row that opens, with a checkbox of its own and one per secret. The answer is row by row all the same |
 | Raw | `read`, and `run --no-masking`, show "The agent will see the value" and ask every time |
@@ -870,6 +870,7 @@ is the party asking.
 | 78 | `check-failed` | `check-import`: a name differs, is missing, is ambiguous or was not checked. The lines on standard output say which |
 | 79 | `pending` | `save`: the owner chose Decide Later, nobody answered the window in 2 minutes, or this Mac keeps its database unlocked; or the owner approved it but it could not be written then. It waits in Preferences > Agents; `passwordpie status` shows it by its id |
 | 80 | `duplicate` | More than one database open to agents holds this same item (one item UUID). Trying again will not help: the owner removes one of the two, or turns "Agents may use this database" off for one of them. The line names no database |
+| 81 | `asked-owner` | Nobody answered on this Mac in 2 minutes and the request was recorded for the owner's other Macs; the line gives the request's short id. Running it again changes nothing: it passes without a prompt once the owner has approved it there and the database file has come back. `passwordpie status` shows whether it has. Only a tool that says protocol version 2 hears it; an older one hears `timeout` |
 
 Each refusal prints one line (control characters from what the agent typed are percent-encoded) on standard error that
 says what to do, for the agent to relay, and ends with "Do not ask
@@ -973,8 +974,10 @@ fill is made is not going to be the right one by itself, and PasswordPie never s
 Every `run`, `read`, `list`, `login`, `check` and `save` request is one JSON line in `~/Library/Application Support/PasswordPie/agent-activity.jsonl`,
 mode 0600, whether it was allowed or not: time, kind, outcome (allowed once, allowed and granted, allowed by a standing
 permission and which, shown to the agent, denied, timed out, locked, not available, ambiguous, too many requests, not
-understood, from the argument watch, value seen on a command line, for a login its outcome, and for a save saved,
-waiting for the owner, rejected, saved from the list, command approved, or "command failed, nothing saved"),
+understood, from the argument watch, value seen on a command line, for a login its outcome, for a save saved,
+waiting for the owner, rejected, saved from the list, command approved, or "command failed, nothing saved", and for a
+request passed to the owner's other Macs "recorded for the owner" and "expired", with the record's short id in
+`request`; a Deny that also rejected such a record carries its id too),
 `via` (`MCP` through the
 MCP server), agent and signature,
 the agent's pid, project, command, items and fields (or the reference as typed when it found nothing; a login's `--url` only as its origin, never its path or query), deliveries, the
@@ -1125,7 +1128,48 @@ same project folder: the job fails that night and its next run passes. A worker 
 whose next run starts in a new folder (a fresh git worktree) asks again, and the approval arrives only when the file has
 travelled to the owner's Mac and back.
 
-Built so far: the record and its merge, in every build (`AgentRequestsRecord`). Two copies merge record by record, by
+Built so far (stages 1 and 2): the record and its merge, and recording on the worker. The setting is the preference
+`agentAskOtherMacs` of this Mac, off by default, and not shown in Preferences yet: nothing can answer a record until
+stage 3. Answering, the list, one-use permissions and the dialog are not built.
+
+**Recording** (`VaultBroker+WaitingRequests.swift`, `WaitingRequests.swift`). Only after the window was up its full 2
+minutes with nobody answering: not when the tool hung up, nor when the window was withdrawn by a lock or by agent access
+being turned off (`VaultBroker.askTimed`). Only a `run` (`passwordpie run`, `passwordpie_run`) with masking on whose
+program the program rule binds, from a tool that says protocol version 2, whose binding has the same key when the 2
+minutes end as when the window opened, and whose items are all in one database. Anything else answers `timeout`; while
+the setting is on, a read, `--no-masking`, a command the rule never binds, a `login` or a `check-import` adds "This kind
+of request cannot be approved from another Mac.", and a request over two databases "A request over two databases cannot
+be approved from another Mac." The record goes into the database that holds the items, and the caller hears
+`asked-owner` only once the file holds it; a write that fails answers `timeout`.
+
+A record holds the ask as the window showed it (agent, signature, pid, where it started, the MCP line, the reason, the
+command, the project), this Mac's identifier and computer name, whether the caller may hold a permission longer than
+its session and whether this Mac has Premium, the program binding whole (the SHA-256 of each bound file and bound value,
+never a value), and the secrets as a grant keeps them. Script text: the files the binding binds by content that are
+inside the project and are not a package manager's settings file (`.npmrc` and the like), read again and checked against
+their SHA-256, up to 16 KiB together; the rest is listed in `withoutText` (`too large`, `not text`, `unreadable`, `not
+carried`). A file whose content no longer matches means the command changed while the window was up: not recorded.
+Script text is never written to Activity.
+
+Limits (`AgentRequestLimits.decide`, checked again inside the write): a request whose subject a waiting record of this
+Mac has is that record, and writes nothing unless `asked` is more than 12 hours old, when it is brought up to date; 5
+waiting per Mac over every open database agents may use; 10 new records a day per Mac, counted in the file and in local
+state; a request the owner rejected (Reject, or Deny in this Mac's window) is not recorded again for 7 days from when
+this Mac learned of it, with the sentence "The owner rejected this request on another Mac; it is not passed on again for
+7 days."; a conflict does not count; a record over 16 KiB without its texts, or a database with 100 records none of
+which may be dropped, is not recorded. Each answers `timeout`.
+
+Deny in this Mac's window rejects the waiting record of the same request, as the owner's rejection. The recording Mac
+writes `expired` over its own records still waiting 49 hours after they were last asked, by its own clock, when a request
+is handled and when a merge ends, with an Activity line each. `passwordpie status` (and `passwordpie_status`) lists this
+agent's records made on this Mac in this project: short id, state and when last asked; no item and no command.
+
+**Local state** (`AgentRequestsLocalFile`): `~/Library/Application Support/PasswordPie/agent-requests.json`, mode
+0600, never synced, made at start with `since` when there is none (or it cannot be read). It keeps the owner's
+rejections this Mac learned of and when, and when new records were made, so an older copy of the database put back
+does not reset either.
+
+The merge, in every build (`AgentRequestsRecord`): two copies merge record by record, by
 `id`. A state only moves on: `waiting`, then `approved` or `expired`, then `rejected`, then `used`, so an older copy
 never makes an answered record wait again or brings back a used one. Two copies past `waiting` that do not agree
 (approved on one Mac and rejected on another, approved and expired, two different approvals) are rejected, as a
@@ -1134,8 +1178,7 @@ same request: at least a conflict. `first` is the earlier and `asked` the later;
 merged record waits. At the end of every merge a standing permission whose `request` names a record the merged file
 holds as rejected goes onto the revoked list until its end, so it cannot come back when the record has been dropped and
 an older copy arrives. The record's model, its subject (SHA-256 over the Mac, the agent, the project, the program key and
-the sorted secrets, each written with its length) and its limits are plain functions in `AgentRequests.swift`. Nothing
-writes the key yet: until recording is built, such a request answers `timeout`.
+the sorted secrets, each written with its length) and its limits are plain functions in `AgentRequests.swift`.
 
 **Saving there.** While "Keep unlocked while this Mac is awake" is in effect (`VaultBroker.isUnattended`, which the app
 sets to `keepsAgentDatabaseUnlocked`), a save with a value opens no window: the proposal is kept at once, inside the

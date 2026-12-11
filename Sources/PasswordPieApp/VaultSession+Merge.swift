@@ -199,6 +199,7 @@ extension VaultSession {
         // The other Mac's items may fold into ours, as after opening a file.
         if readAgain, saved.merge != nil { foldDuplicates(at: path) }
         refreshMergeNotice()
+        if saved.merge != nil { onMerged?() }
     }
 
     /// A database was opened: what its list of items changed on both Macs holds from before this Mac ever opened it
