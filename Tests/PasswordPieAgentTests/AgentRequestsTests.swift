@@ -54,6 +54,42 @@ final class AgentRequestsTests: XCTestCase {
         XCTAssertNil(data[AgentWaitingRequests.customDataKey])
     }
 
+    func testWhatThisVersionCannotReadSurvivesReadAndWrite() throws {
+        let key = AgentWaitingRequests.customDataKey
+        var first = waiting(ask(), id: "aa")
+        var data: [String: String] = [:]
+        AgentWaitingRequests([first]).write(into: &data)
+        // A record from a newer build, beside a readable one.
+        let text = try XCTUnwrap(data[key])
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        var list = try XCTUnwrap(object["requests"] as? [[String: Any]])
+        var paused = list[0]
+        paused["id"] = "bb"
+        paused["state"] = "paused"
+        list.append(paused)
+        object["requests"] = list
+        data[key] = String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+
+        var requests = AgentWaitingRequests(customData: data)
+        XCTAssertEqual(requests.all.map(\.id), ["aa"])
+        first.state = .rejected
+        requests.all = [first]
+        requests.write(into: &data)
+        let after = try XCTUnwrap(data[key])
+        let stored = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(after.utf8)) as? [String: Any])?["requests"] as? [[String: Any]])
+        XCTAssertEqual(stored.map { $0["id"] as? String }, ["aa", "bb"])
+        XCTAssertEqual(stored.map { $0["state"] as? String }, ["rejected", "paused"])
+
+        for unreadable in ["{\"version\":2,\"requests\":[]}", "{future", "{\"version\":1,\"requests\":[1]}"] {
+            var held = [key: unreadable]
+            var requests = AgentWaitingRequests(customData: held)
+            XCTAssertTrue(requests.unreadable)
+            requests.all.append(waiting(ask(), id: "cc"))
+            requests.write(into: &held)
+            XCTAssertEqual(held[key], unreadable)
+        }
+    }
+
     func testIDsAre16RandomBytesInHex() {
         let ids = (0..<50).map { _ in AgentWaitingRequest.newID() }
         XCTAssertEqual(Set(ids).count, 50)

@@ -208,38 +208,50 @@ public struct AgentWaitingRequests: Equatable, Sendable {
         all = records
     }
 
+    /// True when the value under the key is one this version cannot read as a whole (not a JSON object, a `version` other
+    /// than 1, or no list of records): `write(into:)` leaves it as it is.
+    public private(set) var unreadable = false
+
+    /// A record of the value this version cannot read, as JSON text; `write(into:)` keeps it after the readable ones.
+    private var unreadableRecords: [String] = []
+
     /// What `customData` holds; nothing when it holds nothing this version can read. A record this version cannot read
-    /// is skipped.
+    /// is not in `all`, and is kept as it is when written back.
     public init(customData: [String: String]) {
-        guard let text = customData[Self.customDataKey],
-              let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              (object["version"] as? Int ?? 1) == 1, let list = object["requests"] as? [Any] else { return }
-        all = list.compactMap { record in
-            guard let data = try? JSONSerialization.data(withJSONObject: record) else { return nil }
-            return try? JSONDecoder().decode(AgentWaitingRequest.self, from: data)
+        guard let text = customData[Self.customDataKey] else { return }
+        guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              (object["version"] as? Int ?? 1) == 1, let list = object["requests"] as? [[String: Any]] else {
+            unreadable = true
+            return
+        }
+        for record in list {
+            let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys, .withoutEscapingSlashes])
+            if let data, let decoded = try? JSONDecoder().decode(AgentWaitingRequest.self, from: data) {
+                all.append(decoded)
+            } else if let data {
+                unreadableRecords.append(String(decoding: data, as: UTF8.self))
+            }
         }
     }
 
     public var isEmpty: Bool { all.isEmpty }
 
-    /// Writes these into `customData`, or removes the key when there is nothing to keep.
+    /// Writes these into `customData`, with the records this version could not read after them, or removes the key when
+    /// there is nothing to keep. A value this version cannot read as a whole is left alone, as is `customData` when a
+    /// record cannot be encoded.
     public func write(into customData: inout [String: String]) {
-        guard !all.isEmpty else {
+        guard !unreadable else { return }
+        guard !all.isEmpty || !unreadableRecords.isEmpty else {
             customData[Self.customDataKey] = nil
             return
         }
         let sorted = all.sorted { $0.id < $1.id }
-        let data = (try? Self.encoder.encode(Stored(version: 1, requests: sorted))) ?? Data()
-        customData[Self.customDataKey] = String(decoding: data, as: UTF8.self)
+        guard let texts = try? sorted.map({ String(decoding: try Self.encoder.encode($0), as: UTF8.self) }) else { return }
+        customData[Self.customDataKey] = "{\"requests\":[" + (texts + unreadableRecords).joined(separator: ",") + "],\"version\":1}"
     }
 
     public subscript(id: String) -> AgentWaitingRequest? {
         all.first { $0.id.lowercased() == id.lowercased() }
-    }
-
-    private struct Stored: Codable {
-        var version: Int
-        var requests: [AgentWaitingRequest]
     }
 
     private static let encoder: JSONEncoder = {
