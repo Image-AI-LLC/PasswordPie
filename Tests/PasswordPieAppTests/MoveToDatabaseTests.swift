@@ -39,7 +39,7 @@ final class MoveToDatabaseTests: XCTestCase {
         setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
         for url in [personal!, agents!, copy!, otherMac!] { UserDefaults.standard.set(true, forKey: "touchIDDeclined.\(url.path)") }
         clearPreferences()
-        UserDefaults.standard.set(true, forKey: VaultSession.agentSwitchMigratedKey)
+        VaultSession.agentDefaults.set(true, forKey: VaultSession.agentSwitchMigratedKey)
         VaultSession.moveSourceWriteStarts = nil
     }
 
@@ -66,7 +66,7 @@ final class MoveToDatabaseTests: XCTestCase {
 
     private func clearPreferences() {
         for key in [VaultSession.agentDatabaseKey, VaultSession.agentKeepUnlockedKey, VaultSession.agentSwitchMigratedKey, VaultSession.agentHintsKey] {
-            UserDefaults.standard.removeObject(forKey: key)
+            VaultSession.agentDefaults.removeObject(forKey: key)
         }
     }
 
@@ -491,17 +491,32 @@ final class MoveToDatabaseTests: XCTestCase {
         await session.savesSettled()
         let row = try listID(session, "Bank")
         let bank = session.listOrigins[row] ?? row
+        // A login grant of Mail's that also covers sending the form: a grant the move leaves keeps every field.
+        let mail = try XCTUnwrap(try personalFile().entries.first { $0.title == "Mail" }?.id)
+        var planted = false
+        session.changeDatabase(at: personal.path, { vault in
+            var grants = AgentGrants(customData: vault.customData)
+            grants.add(AgentGrant(
+                mac: "test-mac", created: Date(), length: .days7, session: nil, kind: .login, agent: "agent", agentName: "Agent",
+                project: "", program: nil, secrets: [AgentGrantSecret(item: mail, field: ["password"], delivery: .env, name: nil)],
+                labels: ["Mail › password"], site: "mail.example.com", submit: true
+            ))
+            grants.write(into: &vault.customData)
+            return true
+        }, then: { planted = $0 })
+        XCTAssertTrue(planted)
         let before = AgentGrants(customData: try personalFile().customData)
         let bankGrants = before.all.filter { $0.secrets.contains { $0.item == bank } }
         XCTAssertEqual(bankGrants.count, 1)
-        XCTAssertEqual(before.all.count, 2)
+        XCTAssertEqual(before.all.count, 3)
+        XCTAssertEqual(before.all.last?.submit, true)
 
         let outcome = await move(session, row, to: agents)
         guard case .moved = outcome else { return XCTFail("\(outcome)") }
         let after = AgentGrants(customData: try personalFile().customData)
         XCTAssertFalse(after.all.contains { $0.secrets.contains { $0.item == bank } })
         XCTAssertTrue(after.revoked.contains { $0.id == bankGrants[0].id }, "recorded as revoked")
-        XCTAssertEqual(after.all.count, 1, "Mail's grant stays")
+        XCTAssertEqual(after.all, before.all.filter { !bankGrants.contains($0) }, "Mail's grant stays, every field as it was")
         XCTAssertTrue(AgentGrants(customData: try agentsFile().customData).isEmpty, "none in the destination")
 
         let answer = await access.broker.handle(try use("pp://Personal/Bank"), from: caller)
