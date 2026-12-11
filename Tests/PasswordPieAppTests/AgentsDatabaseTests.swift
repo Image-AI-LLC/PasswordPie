@@ -807,6 +807,23 @@ final class AgentsDatabaseTests: XCTestCase {
         XCTAssertEqual(windows.prompts.last?.lasting, .offered)
     }
 
+    /// The pane lists the grants of the file the default database names: choosing another database reads them again.
+    func testChoosingAnotherDefaultDatabaseListsItsStandingPermissionsAgain() async throws {
+        let session = try await bothOpen()
+        session.chooseAgentDatabase(agents.path)
+        let (access, _) = try access(session) { $0.allow(for: .days7) }
+        _ = await access.broker.handle(try use("pp://Agents/Token"), from: caller)
+        await session.savesSettled()
+        XCTAssertEqual(access.standing.count, 1)
+        XCTAssertTrue(access.anyGrants)
+
+        session.chooseAgentDatabase(personal.path)
+        try await until({ access.standing.isEmpty && !access.anyGrants }, "the list is of the chosen database", seconds: 5)
+
+        session.chooseAgentDatabase(agents.path)
+        try await until({ access.standing.count == 1 && access.anyGrants }, "Agents.kdbx lists it again", seconds: 5)
+    }
+
     // MARK: The default database for agent saves
 
     /// Choosing the current database is no choice: new items follow a switch, as they always did.

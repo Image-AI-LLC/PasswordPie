@@ -186,7 +186,7 @@ final class AgentAccess: ObservableObject {
 
     /// The databases open to agents, and how many that may serve agents were closed, the last time anything changed.
     private var served: (open: Set<String>, closed: Int) = ([], 0)
-    /// The default database for agent saves the last time anything changed.
+    /// The default database for agent saves, which keeps the standing permissions, the last time anything changed.
     private var grantsKeptIn = ""
     /// A database that may serve agents needed its password the last time anything changed.
     private var neededUnlock = false
@@ -194,10 +194,11 @@ final class AgentAccess: ObservableObject {
     /// Something agents depend on changed: PasswordPie locked or unlocked, a database opened or closed, the list changed,
     /// the default database for agent saves was chosen, or a switch "Agents may use this database" turned. A database
     /// leaving the set open to agents (closing, leaving the list, its switch turning off) withdraws every open window:
-    /// what was asked may have been in it. One joining withdraws nothing. One leaving, or another default database for
-    /// agent saves, voids every approval of a command save: its output waits for the owner's Save. Requests waiting look
-    /// again at every change, and one waiting when a hinted database turns out not to open with this unlock asks for its
-    /// password (`onNeedsUnlock`).
+    /// what was asked may have been in it. One joining withdraws nothing, and nor does the default database for agent saves
+    /// changing: the standing permissions are those of the file it names, so they are read again as after a join. One
+    /// leaving, or another default database for agent saves, voids every approval of a command save: its output waits for
+    /// the owner's Save. Requests waiting look again at every change, and one waiting when a hinted database turns out not
+    /// to open with this unlock asks for its password (`onNeedsUnlock`).
     func agentStateChanged() {
         let needs = session.agentDatabaseNeedsUnlock
         defer { neededUnlock = needs }
@@ -207,8 +208,8 @@ final class AgentAccess: ObservableObject {
         guard now != served || keptIn != grantsKeptIn else { return }
         let left = !served.open.isSubset(of: now.open)
         // A database joined: the one that keeps the grants may be it, so what waited for it is written now (idempotent).
-        let joined = !now.open.isSubset(of: served.open)
         let moved = keptIn != grantsKeptIn
+        let joined = !now.open.isSubset(of: served.open) || moved
         served = now
         grantsKeptIn = keptIn
         if left { approver.withdrawAll() }
