@@ -33,16 +33,16 @@ when the listing changes, so the next update starts from what is live. The packa
 ```text
 PasswordPie fills the account you pick in PasswordPie, the KeePass password manager for Mac that lives in your menu bar, into the sign-in form of the page you're on.
 
-This extension needs the PasswordPie app for Mac. It can't fill anything without it. Get PasswordPie at https://passwordpie.com/
+This extension needs the direct download of PasswordPie for Mac. The Mac App Store edition supports Safari, not Chrome. Get the app at https://passwordpie.com/
 
 HOW IT WORKS
 • On a sign-in page, press ⌘\ or click the PasswordPie button in the toolbar. The PasswordPie panel opens with the accounts for that site at the top.
-• Press Return. The username and password appear in the form. PasswordPie never presses Sign In for you.
+• Press Return. The username and password appear in the form. You press Sign In.
 • A sign-in that asks for the username first and the password on the next page gets both.
-• Picked an account that does not list the sign-in page you are on? PasswordPie fills this page and adds its site to the account, with Undo. On a page with no sign-in form, it opens the account's website in a new tab and fills it when it loads.
+• With the direct download of PasswordPie 0.4.0 or later, you can manually pick an account on a sign-in page not yet listed for it. PasswordPie fills that page and adds the site to the account, with Undo.
 
 BUILT TO FILL THE RIGHT PAGE
-• It offers only the accounts of the site you are on. A look-alike domain is offered no account, because PasswordPie checks the domain itself, not what the page says. An account goes into another site's page only when you pick it yourself on a sign-in page, and PasswordPie then names the site it added, with Undo.
+• PasswordPie checks the site itself, not what the page says. A look-alike domain won't match your account. Only you can choose to fill an unlisted site.
 • It never fills a frame from another site, a plain http page with an account saved for https, or anything while PasswordPie is locked.
 • Each pick fills once, and is dropped if no matching page shows up within 30 seconds.
 
@@ -54,13 +54,17 @@ CHANGING A PASSWORD
 • Press Reset Password on an account in PasswordPie. It makes the new password, opens the site's change-password page and fills in the current password and the new one.
 • You press the site's own button. PasswordPie then asks whether the site accepted the new password, and saves it only when you say yes.
 
+OPTIONAL AGENT SIGN-IN (DIRECT DOWNLOAD 0.4.0 OR LATER)
+• A local agent can request a sign-in on a site listed for the account. You can approve once or grant ongoing permission. The extension can submit the sign-in form only if your approval includes submission. The agent gets the result, not your password.
+
 NO ACCOUNT, NO SIGN-IN
 • The extension has no account and nothing to sign in to. Click its toolbar button and PasswordPie opens.
 
 PRIVATE BY DESIGN
-• Your passwords stay in your KeePass file on your Mac. They go only to the PasswordPie app on the same Mac, through Chrome's native messaging, and never to us or to any server.
-• The extension has no account, stores nothing in the browser, and sends nothing to passwordpie.com or to us.
-• It tells the app only the site of the active tab (such as https://example.com), whether that page shows a sign-in field (yes or no, nothing about the field or what is typed in it) and whether a window of this Chrome profile is in front, never the page's full address, its contents or your history.
+• The extension gets credentials from the unlocked Mac app through Chrome's native messaging. The site can read the fields once filled, even before you submit.
+• The extension doesn't save credentials in browser storage or send them to us.
+• It tells the Mac app the active tab's origin (such as https://example.com), whether the page has a sign-in field (yes or no, not what you typed) and whether this Chrome profile is in front.
+• It reports agent sign-in results to the app. When a form doesn't qualify for ongoing permission, it also reports the reason and frame path, without the query or fragment, for you to review.
 • When PasswordPie has an account for that site but no icon for it, the extension sends the app the site's icon, which it fetches without cookies from the address the page gives for it.
 • No analytics, no tracking, no remote code.
 
@@ -97,7 +101,7 @@ anyone can open), not made for kids, then paste the link here and in the dashboa
 PasswordPie is a password manager for Mac that keeps your passwords in your own KeePass file. With its Chrome extension, press ⌘\ on a sign-in page and Return: the username and password are in the form in under half a second.
 
 What you see is a real screen recording at real speed, except the typing, which is marked as sped up:
-• ⌘\ opens PasswordPie with the accounts for the site you are on at the top. Return fills the form. PasswordPie never presses Sign in for you.
+• ⌘\ opens PasswordPie with the accounts for the site you are on at the top. Return fills the form. You press Sign In yourself.
 • From Return to both fields filled: under half a second in every one of 25 runs (median 448 ms, 90% within 464 ms, slowest 482 ms) on a MacBook Air (M2) with macOS 27 and Chrome 157. A heartbeat takes longer.
 • In the same take, after Sign in, the two-step code fills itself on the next page (with PasswordPie Premium).
 • The whole sign-in, typed by hand at about 40 words a minute (shown 7× faster), next to PasswordPie in real time.
@@ -113,7 +117,7 @@ Chrome extension: https://chromewebstore.google.com/detail/ebgkjnfglbkeckkknmeak
 ### Single purpose
 
 ```text
-Fill the username, password and two-step code that the user picks in the PasswordPie app for Mac into the sign-in form of the current page, and hand the app a two-step QR code the user chooses to scan there.
+Fill sign-in forms from PasswordPie for Mac, including two-step codes set up from QR codes you choose to scan. Only an agent sign-in you authorize for submission can also submit the form.
 ```
 
 ### Permission justifications
@@ -121,7 +125,7 @@ Fill the username, password and two-step code that the user picks in the Passwor
 **nativeMessaging**
 
 ```text
-The extension's only channel to the PasswordPie app on the same Mac, through the native messaging host the app installs (com.passwordpie). It sends the origin of the active tab (such as https://example.com), whether that page shows a sign-in field (yes or no) and whether a window of this Chrome profile has the focus (so the app never fills a tab of another profile), and receives the username and password the user picked in the app, and the two-step code when the app has Premium. When the app has an account for that site but no icon for it, it also sends a PNG of the site's icon. When the user chooses Scan, it sends the otpauth:// link of the two-step QR code on the page. After the user presses Reset Password in the app, it also receives the new password the app made for the change-password form, and tells the app the page's origin once that form is submitted. It is not used for anything else.
+The extension communicates with PasswordPie on this Mac through its native messaging host (com.passwordpie). It reports the active tab's origin, whether a sign-in field is present and whether the profile is in front, to match accounts and target fills. The app provides credentials, Premium two-step codes and new passwords for password changes. The extension reports the origin when the user submits a password change. For approved agent logins it receives fill and optional submit instructions and returns the result. If a form fails the checks for ongoing permission, it includes the reason and frame path without query or fragment for the owner's prompt. It sends the app a missing site icon as a PNG and, only on a user-requested scan, the QR code's otpauth:// link.
 ```
 
 **webNavigation**
@@ -139,13 +143,13 @@ One alarm a minute checks the native messaging connection to the PasswordPie app
 **contextMenus**
 
 ```text
-Adds two lines to the right-click menu of the extension's toolbar button (Scan QR code on this page, Open passwordpie.com) and one line to the right-click menu of web pages (Scan QR code with PasswordPie). A click on the toolbar button opens the PasswordPie app and the extension has no popup, so these menus are how the user starts a scan. Nothing is read from the page until the user chooses a Scan line.
+Adds two lines to the right-click menu of the extension's toolbar button (Scan QR code on this page, Open passwordpie.com) and one line to the right-click menu of web pages (Scan QR code with PasswordPie). A click on the toolbar button opens the PasswordPie app and the extension has no popup, so these menus are how the user starts a scan. No QR code is scanned until the user chooses a Scan line.
 ```
 
 **Host permissions (<all_urls>)**
 
 ```text
-Sign-in pages can be on any site; the user's database decides which. Host access lets the background read the active tab's URL (only its origin goes to the PasswordPie app, to find that site's accounts) and lets the content script say whether the page shows a sign-in field (yes or no, nothing more about it) and find and fill the sign-in fields of the page the user asked to fill. After Reset Password in the app, it fills the site's change-password form and notices when the user submits it. If the app has an account for the site but no icon, the background asks the top frame for the page's icon links and fetches the icon without cookies. When the user chooses Scan QR code, the top frame reads on-screen pictures that could be a QR code and, if none reads, the background takes one picture of the visible tab (tabs.captureVisibleTab); the code is decoded in the extension and only its otpauth:// link goes to the app. The content script reads nothing else, and it never submits a form.
+Sign-in pages can be on any site. The extension reads the active tab's URL to report its origin and checks for sign-in fields (yes/no) before a pick. It fills matching frames, detects when the user submits a password change, and may submit an agent sign-in only with permission covering submission. When a form fails the checks for ongoing permission, the extension reports the frame path without query or fragment to the local app for the owner's prompt. It reads icon links and fetches a missing site icon without cookies. On Scan QR code it checks visible images, falling back to one picture of the visible tab (tabs.captureVisibleTab). It decodes locally and sends only the otpauth:// link to the app.
 ```
 
 ### Remote code
@@ -158,18 +162,18 @@ All JavaScript is bundled in the package, including the jsQR decoder. The extens
 
 ### Data usage
 
-Collected and handled only on the user's Mac, never sent to the developer or a server:
+Handled locally by the extension; the destination site can read filled fields and process submitted forms:
 
-- **Authentication information:** the username and password the user picks in the PasswordPie app, put into the page;
+- **Authentication information:** the username, password and two-step code for manual or approved agent fills;
   and, after Reset Password in the app, the new password the app made, put into the site's change-password form.
 - **Web history:** the origin of the active tab, and whether that page shows a sign-in field (yes or no, nothing about
   the field or what is typed in it), sent to the PasswordPie app on the same Mac to list that site's accounts and to
-  fill the page the user is on.
+  fill the page the user is on. If an ongoing agent permission does not cover a form, the app receives the frame path without query or fragment.
 - **Website content:** the site's icon, sent to the PasswordPie app on the same Mac when it has an account for that
   site but no icon for it; and, only when the user chooses Scan, the two-step QR code shown on the page, decoded in the
   extension and sent as an otpauth:// link to the PasswordPie app on the same Mac. The pictures are not kept.
 
-Nothing is sent to passwordpie.com, to the developer or to any other server. The extension has no account, no
+No credentials or browsing history are sent to the developer. The extension has no account, no
 `storage` permission and no `identity` permission. Its one network request is the site icon above, fetched without
 cookies from the address the page gives for it.
 
