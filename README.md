@@ -8,11 +8,12 @@ A keyboard-first KeePass password manager for Mac that lives in the menu bar.
 
 ## Download
 
-[Download PasswordPie for Mac](https://github.com/Image-AI-LLC/PasswordPie/releases/latest/download/PasswordPie.dmg). Open the DMG and drag PasswordPie to Applications.
+- [Get PasswordPie on the Mac App Store](https://apps.apple.com/app/passwordpie-password-manager/id6834855606?mt=12). Updates come through the App Store.
+- [Download the DMG for Mac](https://github.com/Image-AI-LLC/PasswordPie/releases/latest/download/PasswordPie.dmg). Open the DMG and drag PasswordPie to Applications.
 
-Requires macOS 14 or later on an Apple Silicon Mac. The DMG and the app are signed with Developer ID (Image AI, LLC) and notarized by Apple. Release notes and checksums are on the [releases page](https://github.com/Image-AI-LLC/PasswordPie/releases).
+Requires macOS 14 or later on an Apple Silicon Mac. The DMG and the app inside it are signed with Developer ID (Image AI, LLC) and notarized by Apple. Release notes and checksums are on the [releases page](https://github.com/Image-AI-LLC/PasswordPie/releases).
 
-The downloaded app keeps itself up to date: once a week a separate updater inside it asks GitHub for a newer release, checks the same signature and notarization, and installs it while PasswordPie is locked. PasswordPie itself opens no network connection. Turn it off under Preferences > General.
+The DMG version keeps itself up to date: once a week a separate updater inside it asks GitHub for a newer release, checks the same signature and notarization, and installs it while PasswordPie is locked. PasswordPie itself opens no network connection. Turn it off under Preferences > General.
 
 ## What it does
 
@@ -24,7 +25,7 @@ The downloaded app keeps itself up to date: once a week a separate updater insid
 - Touch ID unlock, auto-lock, and a clipboard that clears itself
 - An optional key file that stays on this Mac, so a database copied from your cloud folder cannot be opened with the password alone
 - Imports KeePass 1, 1Password, Bitwarden, Proton Pass and CSV exports
-- In the downloaded app, AI agents on your Mac (Claude Code, Codex, Cursor) can run a command with a secret, or sign in on a website in your browser, after you approve with Touch ID: the secret goes to the command or the page, not into the agent's conversation ([docs/AGENTS.md](docs/AGENTS.md)). Moving a folder of `.env` files in: [docs/MIGRATING_DOTENV.md](docs/MIGRATING_DOTENV.md)
+- In the DMG version, AI agents on your Mac (Claude Code, Codex, Cursor) can run a command with a secret, or sign in on a website in your browser, after you approve with Touch ID: the secret goes to the command or the page, not into the agent's conversation ([docs/AGENTS.md](docs/AGENTS.md)). Moving a folder of `.env` files in: [docs/MIGRATING_DOTENV.md](docs/MIGRATING_DOTENV.md)
 
 More on [passwordpie.com](https://passwordpie.com/). Support: [support@passwordpie.com](mailto:support@passwordpie.com).
 
