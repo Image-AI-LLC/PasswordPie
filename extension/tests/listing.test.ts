@@ -23,6 +23,16 @@ function justifications(): string[] {
 }
 
 describe('store listing', () => {
+  it('distinguishes a manual fill from approved agent submission and discloses declined paths', () => {
+    const description = block('### Description');
+    expect(description).toContain('You press Sign In');
+    for (const field of [description, block('**nativeMessaging**'), block('**Host permissions (<all_urls>)**')]) {
+      expect(field).toMatch(/submit/i);
+      expect(field).toMatch(/path/i);
+      expect(field).not.toMatch(/never (presses Sign In|submits)/i);
+    }
+  });
+
   it('lists the justifications the dashboard asks for', () => {
     expect(justifications()).toEqual([
       '**nativeMessaging**',
