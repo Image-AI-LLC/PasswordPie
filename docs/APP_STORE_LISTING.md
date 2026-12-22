@@ -121,7 +121,11 @@ kdbx,totp,otp,authenticator,two-factor,generator,menubar,login,safari,autofill,l
 
 ### What's New
 
-Not shown for the first version.
+0.4.0 (8) candidate:
+
+```text
+Open two databases at once and search both from the menu bar. If another Mac changes the same file, PasswordPie merges the edits and keeps the earlier version of a conflicting item in its history. You can also merge a file by hand, import a folder of .env files, and see attachments in an item’s details.
+```
 
 ## Age rating
 
@@ -160,8 +164,9 @@ Answer **Data Not Collected**. Data handled only on the Mac is not collected, th
 
 The build's `Info.plist` has no `ITSAppUsesNonExemptEncryption`, so App Store Connect asks the questions for each build
 (under TestFlight it shows "Missing Compliance" until answered). YES would need an export compliance code from
-documentation Apple approved, and an upload without one is refused (seen 2026-11-15); NO would claim exempt encryption. The app implements standard, published algorithms itself (AES-256, ChaCha20 and Twofish for the KeePass file;
-Argon2 and AES-KDF to derive its key), in addition to Apple's. Choose **"Standard encryption algorithms instead of, or
+documentation Apple approved, and an upload without one is refused (seen 2026-11-15); NO would claim exempt encryption. The app uses Apple's CommonCrypto for AES and CryptoKit for hashes and HMAC.
+It also ships libargon2 for key derivation, a ChaCha20 stream for protected KDBX fields, and Twofish for importing
+older KeePass 1 files. These are published algorithms, but the app does not rely on Apple implementations alone. Choose **"Standard encryption algorithms instead of, or
 in addition to, using or accessing the encryption within Apple's operating system"**. The encryption only protects the
 user's own database on their Mac; the app sends nothing over a network. Answer any further question App Store Connect
 shows (documentation) at submission, and record the answers here.
