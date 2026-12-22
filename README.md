@@ -8,7 +8,7 @@ A keyboard-first KeePass password manager for Mac that lives in the menu bar.
 
 ## Download
 
-- [Get PasswordPie on the Mac App Store](https://apps.apple.com/app/id6834855606). Updates come through the App Store.
+- [Get PasswordPie on the Mac App Store](https://apps.apple.com/app/passwordpie-password-manager/id6834855606?mt=12). Updates come through the App Store.
 - [Download the DMG for Mac](https://github.com/Image-AI-LLC/PasswordPie/releases/latest/download/PasswordPie.dmg). Open the DMG and drag PasswordPie to Applications.
 
 Requires macOS 14 or later on an Apple Silicon Mac. The DMG and the app inside it are signed with Developer ID (Image AI, LLC) and notarized by Apple. Release notes and checksums are on the [releases page](https://github.com/Image-AI-LLC/PasswordPie/releases).
