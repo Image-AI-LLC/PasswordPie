@@ -1,18 +1,37 @@
 ---
 name: PasswordPie
-description: >-
-  A warm, flat password menu in the menu bar. The keyhole pie is the only brand
-  object. Locked, the panel is a compact cream or warm-dark form. Unlocked, the
-  same surfaces carry a native-feeling menu: 14 pt text in 21 pt rows, cascading submenu
-  windows and a details popover beside the selected item.
+description: Native Mac Quick Access uses periwinkle selection on cool daylight or twilight panels. The orange pie connects it to warm management windows.
 
 colors:
-  # Brand and selection. Same in both appearances.
+  # Shared identity and warm primary controls.
   brand-accent: '#EE8C32'
   on-accent: '#302315'
-  selection: '#EE8C32'
-  on-selection: '#302315'
-  # Roles with a light and a dark value.
+  # QuickPalette and the shared panel field editor.
+  selection: '#5B60D5'
+  on-selection: '#FFFFFF'
+  quick-surface: '#F5F7FF'
+  quick-surface-dark: '#201E40'
+  quick-field: '#FFFFFF'
+  quick-field-dark: '#302E53'
+  quick-text: '#171933'
+  quick-text-dark: '#F7F7FF'
+  quick-secondary: '#555978'
+  quick-secondary-dark: '#C5C6E6'
+  quick-border: '#8488A4'
+  quick-border-dark: '#898CB6'
+  quick-accent: '#4246BF'
+  quick-accent-dark: '#BCC4FF'
+  focused-row: '#E0E5FF'
+  focused-row-dark: '#383667'
+  text-disabled: '#656482'
+  text-disabled-dark: '#B1B3D2'
+  menu-arrow: '#676B8D'
+  menu-arrow-dark: '#B1B3D2'
+  caret: '#4246BF'
+  caret-dark: '#BCC4FF'
+  text-selection: '#C9D0FF'
+  text-selection-dark: '#4D508E'
+  # Palette: detached management windows and shared controls.
   surface: '#FFF6E7'
   surface-dark: '#28231F'
   field-surface: '#FFFFFF'
@@ -23,20 +42,16 @@ colors:
   text-secondary-dark: '#D4C4B2'
   text-tertiary: '#8F7F6E'
   text-tertiary-dark: '#A39585'
-  text-disabled: '#8F7F6E'
-  text-disabled-dark: '#8F8172'
   border: '#C8BBAA'
   border-dark: '#776858'
   focus: '#A65312'
   focus-dark: '#F6B469'
   accent-text: '#A65312'
   accent-text-dark: '#F6B469'
-  caret: '#A65312'
-  caret-dark: '#F6B469'
-  text-selection: '#F6C993'
-  text-selection-dark: '#7A4E22'
-  menu-arrow: '#A89A8A'
-  menu-arrow-dark: '#94877A'
+  editor-caret: '#A65312'
+  editor-caret-dark: '#F6B469'
+  editor-selection: '#F6C993'
+  editor-selection-dark: '#7A4E22'
   # Errors. Never use orange to mean failure.
   error: '#AA3027'
   error-dark: '#FFA396'
@@ -63,9 +78,11 @@ colors:
 
 typography:
   # One preview pixel represents one native point at 1x.
-  wordmark: { fontFamily: "SF Pro Rounded", fontSize: "22px", fontWeight: 700 }
+  wordmark: { fontFamily: "SF Pro", fontSize: "15px", fontWeight: 600 }
+  database-name: { fontFamily: "SF Pro", fontSize: "17px", fontWeight: 600 }
+  locked-title: { fontFamily: "SF Pro Rounded", fontSize: "19px", fontWeight: 700 }
   display-code: { fontFamily: "SF Mono", fontSize: "54px", fontWeight: 500 }
-  search: { fontFamily: "SF Pro", fontSize: "18px", fontWeight: 400 }
+  search: { fontFamily: "SF Pro", fontSize: "16px", fontWeight: 400 }
   code-lg: { fontFamily: "SF Mono", fontSize: "17px", fontWeight: 500 }
   title: { fontFamily: "SF Pro", fontSize: "16px", fontWeight: 600 }
   item-title: { fontFamily: "SF Pro", fontSize: "18px", fontWeight: 600 }
@@ -79,13 +96,18 @@ typography:
   body-code: { fontFamily: "SF Mono", fontSize: "13px", fontWeight: 400 }
   control: { fontFamily: "SF Pro", fontSize: "12px", fontWeight: 400 }
   caption: { fontFamily: "SF Pro", fontSize: "11px", fontWeight: 400 }
-  label: { fontFamily: "SF Pro", fontSize: "10px", fontWeight: 400 }
+  caption-medium: { fontFamily: "SF Pro", fontSize: "11px", fontWeight: 500 }
+  label: { fontFamily: "SF Pro", fontSize: "10px", fontWeight: 600 }
+  history-caption: { fontFamily: "SF Pro", fontSize: "10px", fontWeight: 400 }
   tile-letter: { fontFamily: "SF Pro", fontSize: "9.5px", fontWeight: 600 }
 
 rounded:
   panel-locked: "16px"
   control-locked: "9px"
   menu: "5px"
+  search-well: "8px"
+  selection: "6px"
+  focused-row: "7px"
   card: "12px"
   well: "5px"
   large-type: "14px"
@@ -124,18 +146,31 @@ spacing:
 
 components:
   lock-input:
-    backgroundColor: "{colors.field-surface}"
-    textColor: "{colors.text}"
+    backgroundColor: "{colors.quick-field}"
+    textColor: "{colors.quick-text}"
     typography: "{typography.body}"
     rounded: "{rounded.control-locked}"
     height: "38px"
     padding: "0px 11px"
   unlock:
-    backgroundColor: "{colors.brand-accent}"
-    textColor: "{colors.on-accent}"
+    backgroundColor: "{colors.selection}"
+    textColor: "{colors.on-selection}"
     typography: "{typography.unlock-label}"
     rounded: "{rounded.control-locked}"
     height: "36px"
+  search-field:
+    backgroundColor: "{colors.quick-field}"
+    textColor: "{colors.quick-text}"
+    typography: "{typography.search}"
+    rounded: "{rounded.search-well}"
+    height: "31px"
+    padding: "0px 7px 0px 25px"
+  detail-focused:
+    backgroundColor: "{colors.focused-row}"
+    textColor: "{colors.quick-text}"
+    typography: "{typography.body}"
+    rounded: "{rounded.focused-row}"
+    padding: "5px 14px"
   button-primary:
     backgroundColor: "{colors.brand-accent}"
     textColor: "{colors.on-accent}"
@@ -146,6 +181,7 @@ components:
     backgroundColor: "{colors.selection}"
     textColor: "{colors.on-selection}"
     typography: "{typography.menu-item}"
+    rounded: "{rounded.selection}"
     height: "{spacing.row-height}"
   split-quiet:
     backgroundColor: "{colors.field-surface}"
@@ -168,68 +204,73 @@ components:
 
 ## Overview
 
-**Creative North Star: "A menu, not a window"**
+**Creative North Star: "A menu at dusk"**
 
-PasswordPie opens over the app where you need a login. The search field holds keyboard focus
-while a single orange row shows where the next keystroke will act. Submenus and details open
-beside that row so the path back stays visible.
+PasswordPie opens over the app where you need a login. A small orange pie identifies the utility;
+the database filename gets the larger type. Once unlocked, the search field keeps the keyboard
+while a periwinkle row shows which account will respond. Its details open alongside it, with a
+softer tint on the current field.
 
-The keyhole pie carries the identity from the locked form into the menu. Cream and warm charcoal
-give the two appearances the same character. Let macOS handle window depth and input behavior;
-keep the contents flat enough to scan in one glance.
+Cool daylight and deep indigo keep this short interaction distinct from the cream and charcoal
+windows where people manage their data. Use the native desktop for depth. Inside each panel,
+spacing and a few thin outlines do the work.
 
 **Key Characteristics:**
 
-- **Warm, flat and compact.** Cream and warm charcoal surfaces, one orange accent,
-  hairlines. No metal, seams, bevels or vault-door metaphor.
-- **One brand object.** The keyhole pie: a flat orange scalloped pie with a
-  transparent keyhole. No baked-food texture, gradient or shadow.
-- **A menu, not a window.** Rows are 21 pt, text is 14 pt, selection is a flat
-  full-width fill, and the keyboard stays in the search field.
-- **Native behavior, brand colors.** Secure input, keyboard focus, dialogs,
-  biometrics and appearance changes stay platform-native. Layout and controls stay
-  native; only their colors change. PasswordPie follows light and dark.
+- **One mark.** The orange scalloped pie has a transparent keyhole. The menu bar uses its monochrome silhouette.
+- **Two levels of selection.** White on periwinkle identifies the account; a quieter tint locates the field.
+- **A menu, not a window.** Keep 14 pt text in 21 pt rows and the full hit area behind each inset highlight.
+- **Native behavior.** Keep secure input, focus, biometrics and system window placement intact in both appearances.
 
 ## Colors
 
-All palette values are sRGB. Component tokens show the light appearance; use the corresponding
-`-dark` roles in dark mode and keep shared tokens unchanged. Use `Palette` for SwiftUI and `MenuPalette` for AppKit in
-`Sources/PasswordPieApp/Palette.swift`. Mark geometry lives in `art/source/mark.svg`.
-Change these tokens and the code together. Dimensions in the preview tokens use one CSS pixel
-per macOS point at 1×; use points in native code, independent of display backing scale.
+The palettes share one pie, not one action color. Tokens are sRGB. Component tokens show light mode;
+substitute the matching `-dark` role where present. In [Palette.swift](Sources/PasswordPieApp/Palette.swift),
+`QuickPalette` supplies SwiftUI panel colors, `MenuPalette` resolves them for AppKit, and `Palette`
+supplies warm windows and shared controls. The mark lives in `art/source/mark.svg`.
+One preview pixel represents one macOS point at 1×, independent of the backing scale.
+
+### Quick Access
 
 | Role | Light | Dark | Use |
 |---|---|---|---|
-| `brand-accent` | `#EE8C32` | same | Pie mark, primary action, toggles and control tint. Not for text. |
-| `on-accent` | `#302315` | same | Label on the primary action. |
-| `selection` / `on-selection` | `#EE8C32` / `#302315` | same | Selected row, and its text, icon, arrow and favorite badge (an action row's line at 85 %). White fails contrast on this orange. |
-| `surface` | `#FFF6E7` | `#28231F` | Lock screen, panel, submenus, details, generator, Preferences, About, editor, pinned windows. |
-| `field-surface` | `#FFFFFF` | `#37302A` | Inputs, cards, generator well. |
-| `text` | `#302A24` | `#FFF6E7` | Headings, row titles, search text. |
-| `text-secondary` | `#70604F` | `#D4C4B2` | Placeholder, gear, " — username", guidance, group headers, the line under an action row's title. |
-| `text-tertiary` | `#8F7F6E` | `#A39585` | "Show N more" rows. |
-| `text-disabled` | `#8F7F6E` | `#8F8172` | "No items found". |
-| `border` | `#C8BBAA` | `#776858` | Quiet outlines on the lock screen. |
-| `focus` | `#A65312` | `#F6B469` | Active field outline, shortcut recorder outline. |
-| `accent-text` | `#A65312` | `#F6B469` | Links, website values, one-time codes, shortcut prompt. |
-| `caret` / `text-selection` | `#A65312` / `#F6C993` | `#F6B469` / `#7A4E22` | Search and master-password fields. |
-| `menu-arrow` | `#A89A8A` | `#94877A` | Submenu triangle. |
-| `error` | `#AA3027` | `#FFA396` | Lock-screen errors, Preferences status errors and the shortcut hint, and a one-time code in its last 5 s. |
+| `selection` / `on-selection` | `#5B60D5` / `#FFFFFF` | same | Periwinkle and white for Unlock, Create Database, selected menu rows and hovered app choices. |
+| `quick-surface` | `#F5F7FF` | `#201E40` | Daylight or twilight behind the lock form, menu, child panels, details and pinned accounts. |
+| `quick-field` | `#FFFFFF` | `#302E53` | Secure and search wells, active linked-app controls. |
+| `quick-text` | `#171933` | `#F7F7FF` | Database name, search, titles, ordinary values. |
+| `quick-secondary` | `#555978` | `#C5C6E6` | Guidance, placeholders, gear, group names, duplicate usernames, field labels and copy hints. |
+| `quick-border` | `#8488A4` | `#898CB6` | Resting field outlines and the divider between database links. |
+| `quick-accent` | `#4246BF` | `#BCC4FF` | Active outlines, database links, Show N more, Edit and website values. |
+| `focused-row` | `#E0E5FF` | `#383667` | Keyboard focus inside details. Keep the normal text colors. |
+| `caret` / `text-selection` | `#4246BF` / `#C9D0FF` | `#BCC4FF` / `#4D508E` | Shared panel field editor for search and master password. |
+| `text-disabled` | `#656482` | `#B1B3D2` | “No items found”. |
+| `menu-arrow` | `#676B8D` | `#B1B3D2` | Unselected submenu triangle. |
 
-Lines and fills use `ink` (`MenuPalette.ink`): `#302A24` on light, `#FFF6E7` on dark,
-at 3 % (group header fill), 20 % (group header lines) and 25 % (separators). The
-details views use `Color.primary` at 10 % (dividers), 12 % (strength track) and
-25 % (well stroke).
+**The Selection Rule.** Pair periwinkle with white in Quick Access and pie orange with dark ink on warm controls. Never switch the two foregrounds.
 
-**The Selection Rule.** Use dark ink on orange in both appearances. White on the selection fails text contrast.
+Menu separators use `menuInk` (the current `quick-text` at 16 %). The notice strip uses the same
+ink at 3 % and 25 %. Details use `Color.primary` at 10 % for dividers and 12 % for the strength track.
 
-- **Never use the system accent.** No `Color.accentColor` or system selection colors:
-  a Mac set to a blue accent would bring blue back. `ThemePaletteTests` enforces this.
-- **Tint system controls explicitly** with `.tint(Palette.brandAccent)`. A default-action
-  button ignores tint, so it uses `BrandPrimaryButtonStyle`: `on-accent` text on `brand-accent`.
-- **Orange is never a status.** Medium password strength is `strength-medium` yellow,
-  and failure is red.
-- **The menu-bar icon stays a monochrome template.** macOS owns its tints.
+### Warm windows and shared controls
+
+In warm windows, `Palette.windowSurface` and `Palette.card` are aliases for `surface` and `field-surface`.
+
+| Role | Light | Dark | Use |
+|---|---|---|---|
+| `brand-accent` / `on-accent` | `#EE8C32` / `#302315` | same | Pie orange and dark ink for warm primary actions. The mark and control tints use the orange alone. |
+| `surface` | `#FFF6E7` | `#28231F` | Cream or warm charcoal in Preferences, About and the editor, including transparent title bars. |
+| `field-surface` | `#FFFFFF` | `#37302A` | Warm inputs, cards, generator well and quiet split buttons. |
+| `text` | `#302A24` | `#FFF6E7` | Warm window text and `MenuPalette.ink` for type-tile edges and secret note spans. |
+| `text-secondary` | `#70604F` | `#D4C4B2` | Supporting copy and quiet split arrows. |
+| `text-tertiary` | `#8F7F6E` | `#A39585` | Item editor details. |
+| `border` | `#C8BBAA` | `#776858` | Warm control and notice outlines. |
+| `focus` / `accent-text` | `#A65312` | `#F6B469` | Shortcut recorder, warm links and one-time codes, including codes in Quick Access. |
+| `editor-caret` / `editor-selection` | `#A65312` / `#F6C993` | `#F6B469` / `#7A4E22` | Secret note editor, separate from the menu field editor. |
+| `error` | `#AA3027` | `#FFA396` | Both palettes: lock errors, Preferences errors and one-time codes in the last 5 s. |
+
+- Use explicit app colors instead of the user's system accent. Warm controls use `.tint(Palette.brandAccent)`
+  or `BrandPrimaryButtonStyle`; the lock form draws its own action.
+- Medium strength is yellow, failure is red. The monochrome menu bar template takes its tint from macOS.
 
 ### Item icons
 
@@ -242,9 +283,8 @@ Rows that open a submenu show a 13 pt SF Symbol; on a selected row it uses
 The empty database's action rows put a 14 pt medium symbol, centred at its own size, on a 28 × 28 pt tile, radius 7:
 `square.and.arrow.down` (Import Passwords…), `arrow.triangle.2.circlepath` (Sync Chrome Passwords…) and `plus` (New
 Item…). They are single-layer outlines: a filled square on the tile would read as a second tile. The
-tile is `brand-accent` at 20 % in both appearances (on the dark surface it stands out more than on cream, 1.4:1
-against 1.2:1, so it needs no dark value of its own) with an `accent-text` symbol; on a selected row it is
-`on-selection` at 14 % with an `on-selection` symbol. It is the only filled icon background in the menu.
+tile uses `selection` in light mode or `quick-accent-dark` in dark mode at 16 %, with a `quick-accent` symbol.
+On a selected row the tile is white at 10 % and the symbol is solid white.
 
 Entry rows show the site icon: bundled for the top 100 sites, otherwise the one the
 browser extension handed over (see "Site icons without telling anyone" in
@@ -263,7 +303,7 @@ An item that is not a login stands for itself with a type tile in place of the l
 in the kind's ink, medium weight. An identity shows its initials instead, two letters in bold at 39 % of the side
 ("EC" for Emily Chen). 16 pt in the menu, 32 pt in the details header, 34 pt beside the editor's title field. On a
 selected menu row the tile is dropped and the glyph (or initials) is drawn bare in `on-selection`, larger: a tinted
-square on the orange bar would read as a second selection.
+square on the periwinkle bar would read as a second selection.
 
 | Kind | Fill (light and dark) | Ink light | Ink dark | Glyph |
 |------|-----------------------|-----------|----------|-------|
@@ -272,12 +312,12 @@ square on the orange bar would read as a second selection.
 | Secure note, document | `#D9A520` 26 % | `#6A4C06` | `#EAC45A` | `doc.plaintext` |
 | Login, password | `#EE8C32` 18 % | `#A65312` | `#F6B469` | `key.horizontal`, `lock` |
 
-New Item's submenu lists the five kinds with the same glyphs at 13 pt in `text-secondary` (`on-selection` when
+New Item's submenu lists the five kinds with the same glyphs at 13 pt in `quick-secondary` (`on-selection` when
 selected), no tiles and no shortcuts.
 
 An icon carries at most one mark, in its bottom-right corner. An account with anything synced from Chrome (direct
 channel) shows a colour Chrome badge, 44 % of the 16 pt list icon and 38 % of the 32 pt details icon, with a 1 pt
-(list) or 1.5 pt (details) ring in the colour of the row behind it: `surface`, or `selection` on a selected row. A
+(list) or 1.5 pt (details) ring in the colour of the row behind it: `quick-surface`, or `selection` on a selected row. A
 favorite shows only its star, where it has always been, and no badge. The badge is drawn, because the app icon's
 padding leaves nothing readable at 7 pt. `[Chrome] updated …` on the `password` label and on previous passwords
 describes one change, so it stays on favorites too.
@@ -295,9 +335,11 @@ app. Size is the hierarchy.
 
 | Token | Family | Size | Weight | Use |
 |---|---|---|---|---|
-| `wordmark` | SF Pro Rounded | 22 | 700 | "Password Pie" on the lock screen |
+| `wordmark` | SF Pro | 15 | 600 | PasswordPie beside the lock mark |
+| `database-name` | SF Pro | 17 | 600 | Filename on the form and locked card |
+| `locked-title` | SF Pro Rounded | 19 | 700 | “Locked” during the ⌘L transition |
 | `display-code` | SF Mono | 54 | 500 | Large Type (starts at 54 pt, shrinks to fit) |
-| `search` | SF Pro | 18 | 400 | Header search field and placeholder |
+| `search` | SF Pro | 16 | 400 | Header search field and placeholder |
 | `code-lg` | SF Mono | 17 | 500 | Live one-time code |
 | `item-title` | SF Pro | 18 | 600 | Details title, non-login form title |
 | `title` | SF Pro | 16 | 600 | Login editor title, Preferences and Premium headings |
@@ -310,14 +352,16 @@ app. Size is the hierarchy.
 | `body` | SF Pro | 13 | 400 | Details values, editor and Preferences text |
 | `body-code` | SF Mono | 13 | 400 | Revealed secrets |
 | `control` | SF Pro | 12 | 400 | Generator labels and controls |
-| `caption` | SF Pro | 11 | 400 | Lock-screen guidance (medium for errors), group headers (upper case), the line under an action row's title |
-| `label` | SF Pro | 10 | 400 | Details field labels |
+| `caption` | SF Pro | 11 | 400 | Guidance, database links and action-row subtitles |
+| `caption-medium` | SF Pro | 11 | 500 | Group names, lock errors, Touch ID and copy hints |
+| `label` | SF Pro | 10 | 600 | Details field labels |
+| `history-caption` | SF Pro | 10 | 400 | Previous password timestamps |
 | `tile-letter` | SF Pro | 9.5 | 600 | Letter on a 16 pt tile |
 
 - Secrets (revealed passwords, one-time codes, generated strings) are SF Mono. Masked
   secrets use semibold monospaced masks at the value size (13 pt, or 15 pt for prominent fields).
 - Built-in details labels are lower case ("username", "one-time password"); menu labels
-  are title case. Group headers and form section headings use upper case. The line under an action row's
+  are title case. Menu groups keep their source casing. Form sections can use upper case. The line under an action row's
   title is a sentence fragment in sentence case, with no full stop.
 - Readable copy is at least 10 pt. The 9.5 pt tile letter is an icon label.
 - SF Symbols are 13 pt in rows, 14 pt on an action row's tile, 8 pt for the favorite badge, 13 pt (edit, pin) and 15 pt
@@ -328,28 +372,28 @@ app. Size is the hierarchy.
 
 The UI is English today. When strings are localized, CJK uses the system cascade with
 PingFang SC and no bundled font: same size as Latin, line height +0.1, no letter-spacing,
-no synthesized bold or italic, at least 10 pt. The wordmark stays Latin. Search group
-headers are upper-cased in code; CJK has no case, so they show as written.
+no synthesized bold or italic, at least 10 pt. The wordmark stays Latin. Menu groups render as written.
 
 ## Layout
 
-- **Locked panel**: 300 pt wide and as tall as its content (281 pt for one field, 307 pt with
-  Touch ID), corner radius 16, 20 pt horizontal inset. Stacked: 64 pt pie, wordmark, truncated
-  database name with full name in help, one line of guidance. Inputs are 38 pt tall and the
-  primary button 36 pt, both radius 9. Key-file and Touch ID actions have their own rows.
-  An error replaces the guidance line in `error`, up to three lines, with the full message in
-  help; no blank space is reserved for it. Open / New sit 14 pt under the last row.
-- **Locked card**: shown while ⌘L locks the open menu. The menu's width, 144 pt tall, corner
-  radius 16, hung from the menu's top-left corner. 46 pt pie 24 pt from the top, 14 pt gap,
-  "Locked" in the wordmark face at 19 pt, 4 pt gap, database name in `caption`.
-- **Unlocked panel**: corner radius 5. Header 45 pt (a 40 pt bar and a 5 pt band whose 1 pt
-  line sits at y = 40): 32 pt pie at (4, 4), search field at x 38, 24 pt tall, gear
-  30 × 30 pt at the right edge minus 34. Below it the menu list, at least 24 pt tall.
+- **Locked panel**: 300 pt wide, radius 16, with 20 pt side, 18 pt top and 14 pt bottom insets.
+  The plain one-field form is about 243 pt tall. Each optional Touch ID or key-file row adds 26 pt;
+  creating a database adds a confirmation field and gap (46 pt). Fit content rather than fixing the height.
+  Center a 32 pt pie and the wordmark 6 pt apart. Leave 16 pt before the database name, truncated
+  in the middle with its full name in help. Guidance follows 3 pt below the title group.
+  An error replaces that line in `error`, up to three lines, with the full message in help.
+  Leave 12 pt before the 38 pt secure fields and 8 pt between fields and the 36 pt action, all radius 9.
+  The Open / New links sit 14 pt below the last control.
+- **Locked card**: ⌘L folds the menu at its current width and 144 pt height, radius 16, anchored at the top left.
+  Center a stack of the 46 pt pie, a 14 pt gap, “Locked”, a 4 pt gap and the database name.
+- **Unlocked panel**: radius 5. The 45 pt header puts a 32 pt pie at (4, 4), a search well at (38, 5)
+  and a 30 × 30 pt gear button at (width − 34, 5). The well is 31 pt tall, radius 8, as wide as
+  the panel minus 76 pt (224 pt in the minimum panel). The menu below is at least 24 pt tall.
 - **Menu rows**: item 21 pt, separator 11 pt, group header 16 pt. Icon 16 pt at x 16, title
-  at x 38, arrow slot 16 pt, 26 pt from the right edge. Group header text at x 6; "Show N
+  at x 38, arrow slot 16 pt, 26 pt from the right edge. Plain group names start at x 12; "Show N
   more" at x 42. An empty database's action rows are 42 pt: tile at x 12, centred; title
   and the line under it at x 50, baselines 18.5 pt and 34 pt below the row top; 12 pt
-  clear on the right; no arrow.
+  clear on the right, reserving another 16 pt for a submenu arrow when needed.
 - **Width**: the widest row, at least 300 pt, at most a quarter of the screen. An action row
   counts the wider of its title and its line. It never
   shrinks while the panel is open.
@@ -362,10 +406,10 @@ headers are upper-cased in code; CJK has no case, so they show as written.
 - **Submenus**: child windows to the right of the parent (left when they do not fit), with
   5 pt above and below the rows so the first row lines up with its parent. Radius 5.
 - **Details popover**: a system popover on the right edge of the row, 400 pt wide, up to
-  500 pt tall (it scrolls). The warm surface fills the popover frame, arrow included. Header:
-  32 pt tile, title, edit, pin and star, 14 pt side padding, 10 pt vertical. Fields: 14 pt side
+  500 pt tall (it scrolls). The cool surface fills the popover frame, arrow included. Header:
+  32 pt tile, title, pin, star and Edit, 14 pt side padding, 10 pt vertical. Fields: 14 pt side
   padding, 5 pt vertical, at least 38 pt tall.
-- **Generator**: a 412 × 300 pt child window; the password well is 28 pt tall, radius 5, and fills the row beside the button.
+- **Generator**: a 412 × 300 pt child window. Its menu backdrop is cool; the controls retain warm tints. The password well is 28 pt tall, radius 5, and fills the row beside the button.
 - **Detached windows**: Preferences is 760 × 600 pt (minimum 700 × 460), About 440 pt wide,
   Editor 450 pt wide and as tall as its form, the Premium window 400 pt wide. The warm surface runs under a transparent title
   bar. About and the Premium window use radius 12 cards. Preferences has none.
@@ -397,13 +441,13 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   from the first field to confirmation, then submits. Never disable Unlock just because the
   password is empty: a key file may be sufficient.
 - **Key file row** — for a KeePass database (`.kdbx`, `.kdb`), under the Touch ID row: a 22 pt `caption`
-  `text-secondary` key symbol and the key file's name, middle-truncated, centered, with a 11 pt `xmark.circle.fill`
+  `quick-secondary` key symbol and the key file's name, middle-truncated, centered, with a 11 pt `xmark.circle.fill`
   after it that forgets the file (help: "Forget Key File"). With no file it reads "Choose Key File…", or "Add Key File…"
   on the New Database form, which asks first with the warning below. See "A key file that stays on this Mac" in
   [docs/UX.md](docs/UX.md).
 - **Unlock motion** — while a database opens, the form stays in place: the field, the Touch ID and
-  key-file rows and Open / New dim to 55 % and 40 % and stop taking input, the button reads
-  "Unlocking…", and the pie's rim spins (not with Reduce Motion). On success the pie pulses, then
+  key-file rows and Open / New stop taking input. Fields dim to 55 % and secondary actions to 40 %. The button reads
+  "Unlocking…" or "Creating…", and the pie's rim spins (not with Reduce Motion). On success the pie pulses, then
   0.4 s later the form fades and scales to 0.97 over 0.3 s and the menu takes over. A wrong password
   shakes the window (8 pt, three swings, 0.5 s), then shows the error and selects the password.
 - **Lock motion (⌘L)** — the locked card fades in over the menu while the panel folds to the card in
@@ -414,19 +458,23 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   seconds after a standing permission is used, or while a request from another Mac is unannounced.
   Acknowledging the notice clears only the request reason for the dot. The development build uses a
   separate lower-left square. Both marks have a transparent gap around them.
-- **Header** — pie (opens Open / New Database), search field without chrome, gear (search scope, New
-  Item, Lock, Preferences, databases, Quit). The separator shows only while the field is empty.
+- **Header** — pie (Open / New Database), “Search PasswordPie” and an outline gear (search scope, New
+  Item, Lock, Preferences, databases, Quit). The 13 pt magnifier at (45, 14) and the padding both focus
+  the field. Its single-line editor starts at (63, 10), 22 pt tall. Replace the 1 pt `quick-border`
+  with a 1.5 pt `quick-accent` stroke while editing. Draw a 1 pt separator at y 42, inset 10 pt, only
+  for an empty query when the first row is not a group header.
 - **Reopening** — within 10 seconds of closing, the menu comes back with its search (selected, so typing
   replaces it) and selected account. See "Pick up where you left off" in [docs/UX.md](docs/UX.md).
 - **Menu row** — icon, `menu-item` title (middle-truncated), optional " — username" for duplicate
-  titles, optional arrow. Selected is a flat `selection` fill. Activating an item flashes the selection
+  titles, optional arrow. Inset the `selection` fill 5 pt horizontally and 0.5 pt vertically, radius 6.
+  Keep the entire row clickable. Activating an item flashes the selection
   off for 50 ms, back on, and acts 150 ms later.
-- **Group header** — 16 pt band, ink 3 % fill, ink 20 % lines above and below, `caption` upper case.
+- **Group header** — 16 pt band without fill or rules. Use `caption-medium` in `quick-secondary` as written.
   Not selectable.
   The header of an app's group (the accounts linked to the app in front) puts the app's icon, 11 pt, at x 6 and
   the name 5 pt after it. A site's group has no icon. See "An account remembers its app" in [docs/UX.md](docs/UX.md).
-- **Separator** — 11 pt row with a 1 pt ink 25 % line at its middle.
-- **Show N more** — selectable; replaces itself with the hidden rows.
+- **Separator** — 11 pt row with a centered 1 pt line at 16 % of `quick-text`, inset 10 pt on both sides.
+- **Show N more** — selectable in `quick-accent` or white when selected; replaces itself with the hidden rows.
 - **Hover timing** — a submenu or the generator opens 0.2 s after the pointer rests on its row. The first
   details popover since launch waits 0.7 s and animates in; later ones open at once. Moving towards an
   open submenu delays the change of selection by 0.2 s. This holds for a row that is already selected (the first
@@ -442,32 +490,32 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   submenu of kinds, as the gear's New Item, with the arrow at its end.
   The first action is selected on open. Action rows are selectable, run on Return or click with the usual flash, hide
   the panel, have no arrow, and open nothing on hover; New Item opens its submenu like any submenu row. Selected, the row takes the `selection` fill with
-  `on-selection` title, symbol and tile (14 %) and its line at 85 % (78 % falls to 4.1:1). VoiceOver reads the title, then the line. The
+  `on-selection` title and symbol, tile at 10 % and subtitle at 94 %. VoiceOver reads the title, then the line. The
   group and the rows go with the first entry, and the generator returns to its usual place. Searching an empty
   database still shows "No items found", and the browser's site section stays above everything.
 - **Details popover** — header (the 32 pt site icon or type tile, the title in `item-title`, then pin, the star and
-  "Edit" in `accent-text` 12.5 pt medium at the trailing edge), then one field per value: username, password (+ strength
+  "Edit" in `quick-accent` 12.5 pt medium at the trailing edge), then one field per value: username, password (+ strength
   and previous passwords), one-time password, websites, custom fields, notes, tags. A card and an identity lay their
   fields out as their kind reads (docs/UX.md, "A form for each kind of item"):
   - Card: card number first, 15 pt SF Mono, hidden as "•••• •••• •••• 4242" (semibold dots) until Reveal; then
     expires, CVV and PIN in three equal columns; cardholder; short custom fields (24 characters or fewer, not hidden)
-    two to a line, a value of digits in SF Mono; notes in `text-secondary`.
+    two to a line, a value of digits in SF Mono; notes in `quick-secondary`.
   - Identity: email first at 15 pt; phone (SF Mono) and birthday side by side; the address on up to three lines;
     company and the rest.
   - Fields side by side share one hairline above the line, and a 0.5 pt `Color.primary` 10 % divider runs the full
     height between them. Hairlines are inset 14 pt from both sides. Up and down walk the same order. Pin opens that account in its own utility window and
   hides the menu.
-- **Linked apps line** — in the details header, under the title, always present so the header stays 60 pt and fields
+- **Linked apps line** — under login and password titles, always present so the header stays 60 pt and fields
   never shift. With no apps linked: a quiet `+ Add app` button (18 pt tall, radius 5, 1 pt ink 25 % outline, 8 pt side
-  padding, `caption` `text-secondary`; hover fills `field-surface` with ink 45 % outline and `text`; open shows an
-  `accent-text` 85 % outline). With apps linked: "Shown first in" in `caption` `text-secondary`, then one token per
+  padding, `caption` `quick-secondary`; hover fills `quick-field` with a 45 % outline and `quick-text`; open shows a
+  `quick-accent` 85 % outline). With apps linked: "Shown first in" in `caption` with secondary styling, then one token per
   app, 6 pt apart, then a chip-adjacent `+` pill (24 × 18 pt visual, ≥ 24 × 24 pt hit target). A token is 18 pt tall,
-  radius 5, a 1 pt ink 25 % outline and no fill: the app's icon at 12 pt, its name in `caption` `text` (capped at
+  radius 5, a 1 pt ink 25 % outline and no fill: the app's icon at 12 pt, its name in `caption` `quick-text` (capped at
   136 pt with tail truncation), and a 7 pt bold `xmark` at 60 %, 5 pt between them and 6 pt at the sides. The close
-  mark is always there, so nothing moves under the pointer. Hover: `field-surface` fill, outline at 45 %, mark at 100 %.
+  mark is always there, so nothing moves under the pointer. Hover: `quick-field` fill, outline at 45 %, mark at 100 %.
   A click anywhere on the token unlinks. Apps that do not fit collapse into an interactive `2 more ⌄` pill (no `+`
-  sign) that opens a warm-surface popover listing all linked apps with a dedicated `×` remove button per row. Clicking
-  `+ Add app` or `+` opens a warm-surface popover with the active app first (`Active app`), then `Running apps`
+  sign) that opens a `quick-surface` popover listing all linked apps with a dedicated `×` remove button per row. Clicking
+  `+ Add app` or `+` opens a `quick-surface` popover with the active app first (`Active app`), then `Running apps`
   (flagging apps previously removed from this account as `Removed earlier`), `Choose App…`, and a disabled browser note,
   while keeping the details open.
 - **Link bubble** — says that an account was linked to an app, was unlinked, automatic adding stopped for an app
@@ -481,7 +529,7 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   text never shifts on swap — one line in `body` medium, cut in the middle when long, and one compact quiet split action
   button: "Undo", or "Turn Back On". It fades in and out over 0.2 s, stays 6 seconds, and waits while the pointer is on
   it. Locking closes it. Orange is not used: the bubble is a notice, not the surface's main action.
-- **Pinned window** — one window per account; pinning again brings it forward and leaves it in place. A
+- **Pinned window** — one `quick-surface` window per account; pinning again brings it forward and leaves it in place. A
   new window starts at the top-right of the screen; each further one steps 28 pt down and left. Its level
   is the main-menu level minus 2, so it stays above normal windows and under PasswordPie's menu, also after
   PasswordPie deactivates. It never takes focus, so the app underneath keeps the caret while a field is
@@ -491,15 +539,20 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   vault or trashing the account does.
 - **Primary button** — `BrandPrimaryButtonStyle` sets a 13 pt medium label on flat orange, 12 pt horizontal
   and 3 pt vertical padding, radius 6. Pressing reduces fill opacity to 80 %. The lock form has its own
-  semibold, full-width action. Its secure field has an 11 pt inset and a 1 pt border, replaced by a
-  1.5 pt `focus` outline while editing.
+  semibold, full-width action with white text on periwinkle. Its secure field has an 11 pt inset and a 1 pt border, replaced by a
+  1.5 pt `quick-accent` outline while editing.
 - **Split action button** — `SplitActionButton`, the one control for an action with an optional menu. The
   word runs the action; the arrow, present only when there is more, opens a menu that never repeats the word.
   Radius 5. Quiet: `field-surface`, `text` label, `text-secondary` arrow, ink 25 % hairline and divider. Primary:
   `brand-accent`, `on-accent` label and arrow, `on-accent` 28 % divider, no outline. Hover adds ink 10 %, pressed
   ink 18 %. Compact is 20 pt tall in `caption` with a 20 pt arrow; regular is 28 pt in `control` with a 24 pt arrow.
-- **Detail field** — `label` over the value, with a hairline on top. States: normal; focused (keyboard,
-  `brand-accent` 20 % fill); hover (a 1 pt dashed outline, dash 3 gap 2, radius 6, in `text-secondary` 70 %, inset
+- **Copy hints** — only the popover’s built-in username and password show ⌃⌘C and ⇧⌘C. Omit a hint
+  if its shortcut conflicts with the menu hotkey. Align it right in `caption-medium` and `quick-secondary`,
+  leaving 8 pt after the value and at least 48 pt for the hint (72 pt with a menu). Hide it in place
+  when the action appears. These are labels, not new bindings. Pinned windows show the actions instead.
+  Plain ⌘C stays text copy; never preview a password in search or in an accessibility label.
+- **Detail field** — `label` above the value, with a hairline on top. States: normal; focused (keyboard,
+  `focused-row` inset 5 pt horizontally, radius 7); hover (a 1 pt dashed outline, dash 3 gap 2, radius 6, in `quick-secondary` 70 %, inset
   4 pt from the row's sides and 3 pt from its top and bottom, so it surrounds the whole row that takes the click; and
   inside it a compact quiet split action button at the right: "Copy" for most fields,
   "Open" for a website; a password's arrow adds Reveal / Conceal and Large Type, a website's adds Copy and
@@ -510,7 +563,8 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   Option or Reveal shows them in `body-code`. The pinned window does not inherit a held Option, and that
   reveal clears when PasswordPie resigns active. An explicit reveal stays until conceal. Notes wrap to 8 lines.
 - **Previous passwords** — direct channel. Below strength: a 28 pt row, `▸ previous passwords (2)`, in `caption`
-  `text-secondary`, keeping its count when open, with `⋯` at the right once open. A row is two lines: `label` for the time
+  with secondary styling. When open it keeps the count and adds `⋯` on the right. History focus uses
+  `focused-row` across the width. A row is two lines: `history-caption` for the time
   (`updated Oct 20`, `date unknown`, then `· not used yet` for a value never saved; `new · not used yet` alone for the password Reset Password generated, and the Chrome mark for a value from
   Chrome), and the value below. Two compact quiet split action buttons sit at the right and are always visible: Restore
   (Use for a value never saved) and Copy. Focused, they read `Restore ⌘↩` and `Copy ↩`, and neither is styled as the
@@ -519,13 +573,13 @@ headers are upper-cased in code; CJK has no case, so they show as written.
 - **Notice row** — one shared slot under search. Show the Chrome question first, then an unreadable
   database warning, then unannounced requests from other Macs, then other database notices.
   For requests, Review opens Preferences → Agents. The × acknowledges the notice without rejecting the request.
-- **Chrome batch row** — 26 pt, under the search field, ink 3 % fill and an ink 25 % line under it: `caption`-sized `text`
-  summary, `accent-text` Review and a `text-secondary` ×. It never takes the keyboard.
+- **Chrome batch row** — 26 pt, under the search field, ink 3 % fill and an ink 25 % line under it: `caption`-sized `quick-text`
+  summary, `quick-accent` Review and a `quick-secondary` ×. It never takes the keyboard.
 - **One-time code** — grouped code in `code-lg` `accent-text` with a 14 pt countdown pie; both turn `error`
   in the last 5 s.
 - **Locked one-time code** — no Premium, on both channels. In the details the row keeps the unlocked row's height (45
   pt), so it does not jump when Premium arrives, and takes a `field-surface` 55 % tint across its width (the focused
-  `brand-accent` 20 % fill wins). A `lock.fill` about 8 pt tall (9 pt font) in `accent-text` 85 % follows the label.
+  `focused-row` fill wins). A `lock.fill` about 8 pt tall (9 pt font) in `accent-text` 85 % follows the label.
   Where the code would be: six 7 pt dots in `accent-text` 50 %, 4.7 pt apart in two groups of three with one empty slot
   between them (centres 11.7 pt apart, 23.4 pt across the gap), the first centre 17.5 pt from the row's leading edge,
   and their centre halfway between the label's baseline and the row's bottom edge (29.5 pt down a 45 pt row). No
@@ -585,7 +639,7 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   or image file, and ⌘V of an image in the field scans it. A failure is one `caption` line in `error` under the field; a
   code that reads shows under it as the **One-time code**, or the **Locked one-time code**'s dots with Upgrade to unlock (no
   tint).
-- **Add Two-Step Code window** — 380 pt, `window-surface`, 16 pt padding, floating level so it stays over the browser.
+- **Add Two-Step Code window** — 380 pt, `surface`, 16 pt padding, floating level so it stays over the browser.
   Choosing: a 22 pt `qrcode` symbol in `brand-accent`, the issuer in `body` semibold, the account in `body`, "Scanned on
   host" in `caption` `text-secondary`; "Add to" in `caption` semibold `text-secondary`; then a 220 pt list of radio rows
   (title, and username · "has a code" in `caption` `text-secondary`), the page's site first, a plain search field with an ink 20 % radius 5
@@ -595,7 +649,7 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   Upgrade to unlock, which is primary, and Done a
   plain system button. Expired: one `body` line and a primary Close. Never the system's blue default button. Locking
   closes it.
-- **New password question window** — direct channel only. 380 pt, `window-surface`, 16 pt padding, floating level so it
+- **New password question window** — direct channel only. 380 pt, `surface`, 16 pt padding, floating level so it
   stays over the browser, where the website's own answer is. The window's title is the account's title. A 22 pt
   `key.horizontal` symbol in `brand-accent`; "Did <host> accept the new password?" in `body` semibold; one `caption`
   `text-secondary` line saying what Use New Password does. Not Yet (Escape) is a plain system button and Use New
@@ -603,7 +657,7 @@ headers are upper-cased in code; CJK has no case, so they show as written.
   `caption` `error` and the window stays. The close button is Not Yet. Never the system's blue default button. Locking
   closes it.
 - **Browser question window** — direct channel only: "Allow “<browser>” to fill passwords?", asked once per browser
-  built on Chromium (docs/UX.md, "Other browsers built on Chrome"). 480 pt, `window-surface`, 20 pt padding, the
+  built on Chromium (docs/UX.md, "Other browsers built on Chrome"). 480 pt, `surface`, 20 pt padding, the
   approval window's panel (no title, no close button), in front of everything. Two icon rows share one text edge 44 pt
   in: the pie at 30 pt with "PasswordPie" in `caption` medium `text-secondary` over the question in `title` (16 pt
   semibold), then the browser's own icon at 32 pt with its name in 14 pt medium and "Signed by <organization>" in
@@ -711,13 +765,14 @@ headers are upper-cased in code; CJK has no case, so they show as written.
 
 - **Do** add a token here and in `Palette.swift` before using a new color.
 - **Do** check contrast: at least 4.5:1 for text.
-- **Do** keep secrets in SF Mono and labels small.
+- **Do** keep revealed secrets in SF Mono and mask them by default.
+- **Do** keep search focused as selection moves, and label only the shortcuts available for the current field.
 
 ### Don't:
 
 - **Don't** bring back the silver shield, metal seams, door or dial.
-- **Don't** use blue as an accent, or look like 1Password (circle with keyhole, blue).
-- **Don't** add a second accent color. Don't use `brand-accent` as text on cream.
+- **Don't** use the system accent in place of the Quick Access selection or warm primary action.
+- **Don't** use `brand-accent` as text on cream or put white text on orange.
 - **Don't** add shadows, blurs or gradients beyond the ones listed.
 - **Don't** use a web font, emoji or illustrations in the panel.
 
