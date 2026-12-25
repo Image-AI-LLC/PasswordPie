@@ -10,6 +10,18 @@ final class QuickAccessShortcutTests: XCTestCase {
         XCTAssertNil(quickAccessShortcut(press("c", command: true, shift: true, control: true)))
     }
 
+    func testDetailHintsNameOnlyAvailableAccountShortcuts() throws {
+        let username = DetailField(id: "username", kind: .username, label: "username", value: "alex", secret: false)
+        let password = DetailField(id: "password", kind: .password, label: "password", value: "example", secret: true)
+        let custom = DetailField(id: "custom:pin", kind: .custom("pin"), label: "password", value: "123", secret: true)
+        XCTAssertEqual(fieldCopyHint(username, menuShortcut: .default), "⌃⌘C")
+        XCTAssertEqual(fieldCopyHint(password, menuShortcut: .default), "⇧⌘C")
+        XCTAssertNil(fieldCopyHint(custom, menuShortcut: .default))
+        let claimed = try XCTUnwrap(pinnedItemHotKeys(excluding: .default).first { $0.shortcut == .copyPassword })
+        XCTAssertNil(fieldCopyHint(password, menuShortcut: claimed.config))
+        XCTAssertEqual(fieldCopyHint(username, menuShortcut: claimed.config), "⌃⌘C")
+    }
+
     func testPlainCommandCStaysATextCopy() {
         XCTAssertNil(quickAccessShortcut(press("c", command: true)))
         XCTAssertNil(quickAccessShortcut(press("c")))

@@ -33,8 +33,6 @@ enum Palette {
 
     // MARK: Selection and accents. The system accent colour is never used: a blue Mac would bring blue back.
 
-    static let selectionFill = brandAccent
-    static let selectionInk = onAccent
     /// Orange that is dark or light enough to read as text. Links, one-time codes, the shortcut prompt.
     static func accentText(dark: Bool) -> Color { focus(dark: dark) }
 
@@ -72,17 +70,46 @@ extension NSColor {
     }
 }
 
-/// The same tokens for AppKit drawing.
+/// Quick Access has its own surfaces, separate from the warm preferences, editor and import windows.
+enum QuickPalette {
+    static let selectionFill = Color(hex: 0x5B60D5)
+    static let selectionInk = Color.white
+    static func surface(dark: Bool) -> Color { Color(hex: dark ? 0x201E40 : 0xF5F7FF) }
+    static func fieldSurface(dark: Bool) -> Color { Color(hex: dark ? 0x302E53 : 0xFFFFFF) }
+    static func text(dark: Bool) -> Color { Color(hex: dark ? 0xF7F7FF : 0x171933) }
+    static func secondaryText(dark: Bool) -> Color { Color(hex: dark ? 0xC5C6E6 : 0x555978) }
+    static func border(dark: Bool) -> Color { Color(hex: dark ? 0x898CB6 : 0x8488A4) }
+    static func accentText(dark: Bool) -> Color { Color(hex: dark ? 0xBCC4FF : 0x4246BF) }
+    static func focusedRow(dark: Bool) -> Color { Color(hex: dark ? 0x383667 : 0xE0E5FF) }
+}
+
+/// The same quick-access tokens, resolved when AppKit draws the menu.
 enum MenuPalette {
-    static let text = NSColor.palette(light: 0x302A24, dark: 0xFFF6E7)
-    static let secondaryText = NSColor.palette(light: 0x70604F, dark: 0xD4C4B2)
+    private static func adaptive(_ token: @escaping (Bool) -> Color) -> NSColor {
+        NSColor(name: nil) { appearance in
+            NSColor(token(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua))
+        }
+    }
+
+    static let backdrop = adaptive(QuickPalette.surface)
+    static let text = adaptive(QuickPalette.text)
+    static let secondaryText = adaptive(QuickPalette.secondaryText)
+    static let searchSurface = adaptive(QuickPalette.fieldSurface)
+    static let searchBorder = adaptive(QuickPalette.border)
+    static let accent = adaptive(QuickPalette.accentText)
+    static let disabledText = NSColor.palette(light: 0x656482, dark: 0xB1B3D2)
+    static let arrow = NSColor.palette(light: 0x676B8D, dark: 0xB1B3D2)
+    static let selectionFill = NSColor(QuickPalette.selectionFill)
+    static let selectionInk = NSColor(QuickPalette.selectionInk)
+    static let caret = accent
+    static let textSelection = NSColor.palette(light: 0xC9D0FF, dark: 0x4D508E)
+
+    // The editor is a separate window, not part of Quick Access.
+    static let editorText = adaptive(Palette.text)
     static let tertiaryText = NSColor.palette(light: 0x8F7F6E, dark: 0xA39585)
-    static let disabledText = NSColor.palette(light: 0x8F7F6E, dark: 0x8F8172)
-    static let arrow = NSColor.palette(light: 0xA89A8A, dark: 0x94877A)
-    static let selectionFill = NSColor.palette(light: 0xEE8C32, dark: 0xEE8C32)
-    static let selectionInk = NSColor.palette(light: 0x302315, dark: 0x302315)
-    static let caret = NSColor.palette(light: 0xA65312, dark: 0xF6B469)
-    static let textSelection = NSColor.palette(light: 0xF6C993, dark: 0x7A4E22)
+    static let editorCaret = adaptive(Palette.focus)
+    static let editorSelection = NSColor.palette(light: 0xF6C993, dark: 0x7A4E22)
+    static let windowSurface = adaptive(Palette.surface)
 
     /// Letter tiles stand in for site icons, so they vary, but only across hues that sit with the brand.
     static let tileHues: [CGFloat] = [14, 28, 42, 95, 168, 345].map { $0 / 360 }
@@ -95,20 +122,15 @@ enum MenuPalette {
     static let note = NSColor.palette(light: 0xD9A520, dark: 0xE8BC4C)
     static let identity = NSColor.palette(light: 0xB8694A, dark: 0xD48A6B)
 
-    /// An empty database's action rows: an orange tile behind an `accent-text` symbol. 20 % reads as a tile on both
-    /// surfaces (checked by eye on the dark one).
-    static let actionTile = NSColor.palette(light: 0xEE8C32, dark: 0xEE8C32, alpha: 0.2)
-    static let actionSymbol = NSColor.palette(light: 0xA65312, dark: 0xF6B469)
-    static let selectedActionTile = NSColor.palette(light: 0x302315, dark: 0x302315, alpha: 0.14)
-    static let selectedActionDetail = NSColor.palette(light: 0x302315, dark: 0x302315, alpha: 0.85)
+    static let actionTile = NSColor.palette(light: 0x5B60D5, dark: 0xBCC4FF, alpha: 0.16)
+    static let actionSymbol = accent
+    static let selectedActionTile = selectionInk.withAlphaComponent(0.1)
+    static let selectedActionDetail = selectionInk.withAlphaComponent(0.94)
 
     /// Warm lines and fills: brown on a light surface, cream on a dark one.
     static func ink(_ alpha: CGFloat) -> NSColor {
         NSColor.palette(light: 0x302A24, dark: 0xFFF6E7, alpha: alpha)
     }
-
-    /// Opaque warm fill behind panel, submenu and details, the same surface as the lock screen.
-    static let backdrop = NSColor.palette(light: 0xFFF6E7, dark: 0x28231F)
 }
 
 /// Dark text on flat orange. The system's default-action button would be blue, or white on orange when tinted.
@@ -148,12 +170,12 @@ extension NSWindow {
     /// Lets the warm content colour run under the title bar instead of leaving a grey strip on top.
     func applyWarmTitlebar() {
         titlebarAppearsTransparent = true
-        backgroundColor = MenuPalette.backdrop
+        backgroundColor = MenuPalette.windowSurface
     }
 }
 
 extension NSVisualEffectView {
-    /// Covers the material with the warm surface, behind every other subview.
+    /// Covers the material with the quick-access surface, behind every other subview.
     func applyMenuBackdrop() {
         let backdrop = BackdropView(color: MenuPalette.backdrop)
         backdrop.frame = bounds

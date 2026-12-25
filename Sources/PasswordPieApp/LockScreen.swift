@@ -115,8 +115,8 @@ struct LockScreenContent: View {
     @State private var focusedField: LockFieldFocus?
 
     private var dark: Bool { colorScheme == .dark }
-    private var foreground: Color { Palette.text(dark: dark) }
-    private var secondary: Color { Palette.secondaryText(dark: dark) }
+    private var foreground: Color { QuickPalette.text(dark: dark) }
+    private var secondary: Color { QuickPalette.secondaryText(dark: dark) }
 
     private var databaseTitle: some View {
         VStack(spacing: 2) {
@@ -136,8 +136,9 @@ struct LockScreenContent: View {
 
     private var databaseNameLabel: some View {
         Text(presentation.databaseName)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(secondary)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(foreground)
+            .accessibilityIdentifier("lock.databaseName")
             .lineLimit(1)
             .truncationMode(.middle)
             .help(presentation.databaseName)
@@ -160,7 +161,7 @@ struct LockScreenContent: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Palette.surface(dark: dark))
+        .background(QuickPalette.surface(dark: dark))
         .animation(.easeInOut(duration: 0.2), value: presentation.locking)
     }
 
@@ -183,26 +184,28 @@ struct LockScreenContent: View {
 
     private var form: some View {
         VStack(spacing: 0) {
-            PasswordPieMark(size: 64, turn: turned ? 1 : 0, spinning: presentation.unlocking)
-            Text("Password Pie")
-                .font(.system(size: 22, weight: .bold, design: .rounded))
-                .foregroundStyle(foreground)
-                .padding(.top, 4)
+            HStack(spacing: 6) {
+                PasswordPieMark(size: 32, turn: turned ? 1 : 0, spinning: presentation.unlocking)
+                Text("PasswordPie")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(foreground)
+            }
+            .padding(.bottom, 12)
             databaseTitle
             guidance
                 .padding(.top, 3)
             controls
         }
         .padding(.horizontal, 20)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
     }
 
     /// One line of guidance. An error takes its place, so no blank space is kept for one.
     @ViewBuilder
     private var guidance: some View {
         if presentation.message.isEmpty {
-            Text(presentation.creating ? "Choose a password for your new database." : "Your passwords, kept safe.")
+            Text(presentation.creating ? "Choose a password for your new database." : "Enter your master password to unlock.")
                 .font(.system(size: 11))
                 .foregroundStyle(secondary)
                 .lineLimit(1)
@@ -244,10 +247,10 @@ struct LockScreenContent: View {
                 Button(action: actions.unlock) {
                     Text(buttonTitle)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Palette.onAccent)
+                        .foregroundStyle(QuickPalette.selectionInk)
                         .frame(maxWidth: .infinity)
                         .frame(height: 36)
-                        .background(Palette.brandAccent, in: RoundedRectangle(cornerRadius: 9))
+                        .background(QuickPalette.selectionFill, in: RoundedRectangle(cornerRadius: 9))
                         .contentShape(RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
@@ -276,13 +279,13 @@ struct LockScreenContent: View {
                 HStack(spacing: 12) {
                     Button("Open Database…", action: actions.open)
                         .accessibilityIdentifier("lock.open")
-                    Rectangle().fill(Palette.border(dark: dark)).frame(width: 1, height: 12)
+                    Rectangle().fill(QuickPalette.border(dark: dark)).frame(width: 1, height: 12)
                     Button("New Database…", action: actions.create)
                         .accessibilityIdentifier("lock.new")
                 }
                 .font(.system(size: 11))
                 .buttonStyle(.plain)
-                .foregroundStyle(secondary)
+                .foregroundStyle(QuickPalette.accentText(dark: dark))
                 .frame(height: 18)
                 .padding(.top, 14)
             }
@@ -344,9 +347,9 @@ struct LockScreenContent: View {
             .padding(.horizontal, 11)
             .frame(maxWidth: .infinity)
             .frame(height: 38)
-            .background(Palette.fieldSurface(dark: dark), in: RoundedRectangle(cornerRadius: 9))
+            .background(QuickPalette.fieldSurface(dark: dark), in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9)
-                .stroke(focused ? Palette.focus(dark: dark) : Palette.border(dark: dark),
+                .stroke(focused ? QuickPalette.accentText(dark: dark) : QuickPalette.border(dark: dark),
                         lineWidth: focused ? 1.5 : 1))
     }
 }
@@ -397,6 +400,7 @@ struct PasswordField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> FocusAwareSecureTextField {
         let field = FocusAwareSecureTextField()
+        field.setAccessibilityLabel(placeholder)
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -422,9 +426,9 @@ struct PasswordField: NSViewRepresentable {
 
     private func applyColors(to field: NSSecureTextField, scheme: ColorScheme) {
         let dark = scheme == .dark
-        field.textColor = NSColor(Palette.text(dark: dark))
+        field.textColor = NSColor(QuickPalette.text(dark: dark))
         field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
-            .foregroundColor: NSColor(Palette.secondaryText(dark: dark)),
+            .foregroundColor: NSColor(QuickPalette.secondaryText(dark: dark)),
             .font: NSFont.systemFont(ofSize: 13)
         ])
     }

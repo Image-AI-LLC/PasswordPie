@@ -145,8 +145,8 @@ struct SecretNoteEditor: NSViewRepresentable {
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
         if #available(macOS 15.0, *) { textView.writingToolsBehavior = .none }
-        textView.insertionPointColor = MenuPalette.caret
-        textView.selectedTextAttributes = [.backgroundColor: MenuPalette.textSelection]
+        textView.insertionPointColor = MenuPalette.editorCaret
+        textView.selectedTextAttributes = [.backgroundColor: MenuPalette.editorSelection]
         textView.setAccessibilityLabel("Note")
         textView.delegate = textView
         textView.load(text: model.text, spans: model.spans)
@@ -177,7 +177,7 @@ final class SecretNoteTextView: NSTextView, NSTextViewDelegate, NSLayoutManagerD
     private var bodyAttributes: [NSAttributedString.Key: Any] {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 7
-        return [.font: Self.bodyFont, .foregroundColor: MenuPalette.text, .paragraphStyle: style]
+        return [.font: Self.bodyFont, .foregroundColor: MenuPalette.editorText, .paragraphStyle: style]
     }
 
     func load(text: String, spans: [NoteSecrets.Span]) {

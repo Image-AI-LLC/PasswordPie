@@ -451,7 +451,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .openNew(let index):
             let model = pinnedModel(for: entry, previous: nil)
             let panel = PinnedEntryPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 160))
-            panel.applyWarmTitlebar()
+            panel.titlebarAppearsTransparent = true
+            panel.backgroundColor = MenuPalette.backdrop
             panel.delegate = self
             panel.title = model.title
             panel.contentView = FirstMouseHostingView(rootView: pinnedRoot(model))

@@ -12,7 +12,7 @@ enum MenuMetrics {
     static let arrowInset: CGFloat = 26
     static let autoScrollZone: CGFloat = 30
     static let font = NSFont.menuFont(ofSize: 14)
-    static let headerFont = NSFont.menuFont(ofSize: 11)
+    static let headerFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     /// An empty database's action rows: a tile, a medium title and a line under it.
     static let actionRowHeight: CGFloat = 42
     static let actionTileX: CGFloat = 12
@@ -26,8 +26,7 @@ enum MenuMetrics {
     static let detailFont = NSFont.menuFont(ofSize: 11)
 }
 
-/// Warm brown lines and fills on a light menu, cream on a dark one.
-func menuInk(_ alpha: CGFloat) -> NSColor { MenuPalette.ink(alpha) }
+func menuInk(_ alpha: CGFloat) -> NSColor { MenuPalette.text.withAlphaComponent(alpha) }
 
 @MainActor
 protocol MenuListDelegate: AnyObject {
@@ -39,7 +38,7 @@ protocol MenuListDelegate: AnyObject {
 }
 
 /// A flat list of menu rows drawn by hand: rows are 21 pt (42 pt with a second line), separators 11 pt, group headers 16 pt,
-/// and the selection is a flat full-width fill.
+/// and the inset selection leaves the full row available to the pointer.
 final class MenuListView: NSView {
     weak var delegate: MenuListDelegate?
     private(set) var rows: [MenuRow] = []
@@ -302,15 +301,15 @@ final class MenuListView: NSView {
         if Self.isTwoLine(row) { return drawActionRow(row, in: rect, selected: selected) }
         switch row.kind {
         case .separator:
-            menuInk(0.25).setFill()
-            NSRect(x: 0, y: rect.midY - 0.5, width: rect.width, height: 1).fill()
+            menuInk(0.16).setFill()
+            NSRect(x: 10, y: rect.midY - 0.5, width: rect.width - 20, height: 1).fill()
         case .header:
             drawHeader(row, in: rect)
         case .disabled:
             drawText(row.title, in: rect, x: MenuMetrics.titleX, color: MenuPalette.disabledText, width: rect.width - MenuMetrics.titleX - 10)
         case .showMore:
             if selected { fillSelection(rect) }
-            drawText(row.title, in: rect, x: 42, color: selected ? MenuPalette.selectionInk : MenuPalette.tertiaryText, width: rect.width - 52)
+            drawText(row.title, in: rect, x: 42, color: selected ? MenuPalette.selectionInk : MenuPalette.accent, width: rect.width - 52)
         case .entry, .submenu, .generator, .action:
             drawItem(row, in: rect, selected: selected)
         }
@@ -318,23 +317,18 @@ final class MenuListView: NSView {
 
     private func fillSelection(_ rect: NSRect) {
         MenuPalette.selectionFill.setFill()
-        rect.fill()
+        NSBezierPath(roundedRect: rect.insetBy(dx: 5, dy: 0.5), xRadius: 6, yRadius: 6).fill()
     }
 
     private func drawHeader(_ row: MenuRow, in rect: NSRect) {
-        menuInk(0.03).setFill()
-        rect.fill()
-        menuInk(0.2).setFill()
-        NSRect(x: 0, y: rect.minY, width: rect.width, height: 1).fill()
-        NSRect(x: 0, y: rect.maxY - 1, width: rect.width, height: 1).fill()
-        var x: CGFloat = 6
+        var x: CGFloat = 12
         if let bundleID = row.appBundleID {
             // An app's group: its icon before its name, so the group reads as "this app's accounts" at a glance.
             let icon = AppIdentity.icon(for: LinkedApp(bundleID: bundleID, name: row.title))
             icon.draw(in: Self.headerIconRect(in: rect), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             x = Self.headerIconRect(in: rect).maxX + 5
         }
-        drawText(row.title.uppercased(), in: rect, x: x, color: MenuPalette.secondaryText, width: rect.width - x - 6, font: MenuMetrics.headerFont)
+        drawText(row.title, in: rect, x: x, color: MenuPalette.secondaryText, width: rect.width - x - 6, font: MenuMetrics.headerFont)
     }
 
     /// The 11 pt app icon on an app group's header, centred in the 16 pt band.
@@ -543,7 +537,7 @@ enum MenuIcons {
     }
 
     static let favoriteBadge: NSImage? = symbol("star.fill", color: MenuPalette.favorite, size: 8)
-    /// The gold star disappears on the orange selection.
+    /// Use the selection ink for the star over the active row.
     static let selectedFavoriteBadge: NSImage? = symbol("star.fill", color: MenuPalette.selectionInk, size: 8)
 
     /// Letter tile tinted by a stable hash of the title. Shown until the extension hands over the site's icon, and kept when it does not.

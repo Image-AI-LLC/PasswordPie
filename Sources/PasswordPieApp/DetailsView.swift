@@ -64,6 +64,18 @@ func fieldActionShortcut(_ action: FieldAction, on field: DetailField, menuShort
     return available ? KeyboardShortcut("o", modifiers: [.command, .shift]) : nil
 }
 
+/// A hint, not a key binding. Only label the account fields these shortcuts actually copy.
+func fieldCopyHint(_ field: DetailField, menuShortcut: HotKeyConfig) -> String? {
+    let key: QuickAccessShortcut
+    switch field.kind {
+    case .username where field.id == "username": key = .copyPrimary
+    case .password where field.id == "password": key = .copyPassword
+    default: return nil
+    }
+    guard pinnedItemHotKeys(excluding: menuShortcut).contains(where: { $0.shortcut == key }) else { return nil }
+    return key == .copyPrimary ? "⌃⌘C" : "⇧⌘C"
+}
+
 struct FieldControl: Equatable {
     var primary: FieldAction
     var menu: [FieldAction]
@@ -835,6 +847,7 @@ struct DetailsView: View {
             .background(GeometryReader { Color.clear.preference(key: ContentHeightKey.self, value: $0.size.height) })
         }
         .frame(width: 400, height: min(contentHeight, 500))
+        .foregroundStyle(QuickPalette.text(dark: colorScheme == .dark))
         .onPreferenceChange(ContentHeightKey.self) { height in
             contentHeight = height
             let fitted = min(height, 500)
@@ -863,7 +876,7 @@ struct DetailsView: View {
             let side = 32 * ChromeBadge.detailsRatio
             ChromeGlyph(side: side)
                 .padding(ChromeBadge.detailsRing)
-                .background(Circle().fill(Palette.surface(dark: colorScheme == .dark)))
+                .background(Circle().fill(QuickPalette.surface(dark: colorScheme == .dark)))
                 .offset(x: ChromeBadge.detailsRing * 2, y: ChromeBadge.detailsRing * 2)
                 .help(ChromeBadge.tooltip)
                 .accessibilityLabel(ChromeBadge.tooltip)
@@ -880,20 +893,22 @@ struct DetailsView: View {
                     Spacer(minLength: 0)
                     if showsPinButton(model.presentation) {
                         Button { model.pin() } label: {
-                            Image(systemName: "pin").font(.system(size: 13)).foregroundStyle(Color.secondary)
+                            Image(systemName: "pin").font(.system(size: 13)).foregroundStyle(QuickPalette.secondaryText(dark: colorScheme == .dark))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Pin window")
                         .help("Pin window (⌘O)")
                     }
                     Button { model.toggleFavorite() } label: {
                         Image(systemName: model.favorite ? "star.fill" : "star")
                             .font(.system(size: 15))
-                            .foregroundStyle(model.favorite ? Palette.favorite : Color.secondary)
+                            .foregroundStyle(model.favorite ? Palette.favorite : QuickPalette.secondaryText(dark: colorScheme == .dark))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(model.favorite ? "Remove from Favorites" : "Add to Favorites")
                     .help(model.favorite ? "Remove from Favorites" : "Add to Favorites")
                     Button { model.edit() } label: {
-                        Text("Edit").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Palette.accentText(dark: colorScheme == .dark))
+                        Text("Edit").font(.system(size: 12.5, weight: .medium)).foregroundStyle(QuickPalette.accentText(dark: colorScheme == .dark))
                     }
                     .buttonStyle(.plain)
                     .help("Edit (⌘E)")
@@ -979,12 +994,12 @@ private struct AddAppEmptyButton: View {
                 Image(systemName: "plus").font(.system(size: 9, weight: .semibold))
                 Text(linkedAppsEmptyLabel).font(.system(size: 11, weight: isOpen ? .medium : .regular)).fixedSize()
             }
-            .foregroundStyle(active ? Palette.text(dark: dark) : Palette.secondaryText(dark: dark))
+            .foregroundStyle(active ? QuickPalette.text(dark: dark) : QuickPalette.secondaryText(dark: dark))
             .padding(.horizontal, 8)
             .frame(height: 18)
-            .background(RoundedRectangle(cornerRadius: 5).fill(active ? Palette.fieldSurface(dark: dark) : Color.clear))
+            .background(RoundedRectangle(cornerRadius: 5).fill(active ? QuickPalette.fieldSurface(dark: dark) : Color.clear))
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(
-                isOpen ? Palette.accentText(dark: dark).opacity(0.85) : Color.primary.opacity(hovered ? 0.45 : 0.25),
+                isOpen ? QuickPalette.accentText(dark: dark).opacity(0.85) : Color.primary.opacity(hovered ? 0.45 : 0.25),
                 lineWidth: isOpen ? 1.2 : 1
             ))
             .contentShape(Rectangle())
@@ -1009,11 +1024,11 @@ private struct AddAppPlusButton: View {
         Button(action: action) {
             Image(systemName: "plus")
                 .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(active ? Palette.text(dark: dark) : Palette.secondaryText(dark: dark))
+                .foregroundStyle(active ? QuickPalette.text(dark: dark) : QuickPalette.secondaryText(dark: dark))
                 .frame(width: 24, height: 18)
-                .background(RoundedRectangle(cornerRadius: 5).fill(active ? Palette.fieldSurface(dark: dark) : Color.clear))
+                .background(RoundedRectangle(cornerRadius: 5).fill(active ? QuickPalette.fieldSurface(dark: dark) : Color.clear))
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(
-                    isOpen ? Palette.accentText(dark: dark).opacity(0.85) : Color.primary.opacity(hovered ? 0.45 : 0.25),
+                    isOpen ? QuickPalette.accentText(dark: dark).opacity(0.85) : Color.primary.opacity(hovered ? 0.45 : 0.25),
                     lineWidth: isOpen ? 1.2 : 1
                 ))
                 .padding(.vertical, 3)
@@ -1046,12 +1061,12 @@ private struct OverflowAppsButton: View {
                     .font(.system(size: 7.5, weight: .semibold))
                     .opacity(active ? 0.9 : 0.7)
             }
-            .foregroundStyle(active ? Palette.text(dark: dark) : Palette.secondaryText(dark: dark))
+            .foregroundStyle(active ? QuickPalette.text(dark: dark) : QuickPalette.secondaryText(dark: dark))
             .padding(.horizontal, 7)
             .frame(height: 18)
-            .background(RoundedRectangle(cornerRadius: 5).fill(active ? Palette.fieldSurface(dark: dark) : Color.clear))
+            .background(RoundedRectangle(cornerRadius: 5).fill(active ? QuickPalette.fieldSurface(dark: dark) : Color.clear))
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(
-                isOpen ? Palette.accentText(dark: dark).opacity(0.85) : Color.primary.opacity(hovered ? 0.45 : 0.25),
+                isOpen ? QuickPalette.accentText(dark: dark).opacity(0.85) : Color.primary.opacity(hovered ? 0.45 : 0.25),
                 lineWidth: isOpen ? 1.2 : 1
             ))
             .contentShape(Rectangle())
@@ -1089,7 +1104,7 @@ private struct AppPickerPopover: View {
             if !options.running.isEmpty {
                 Text("Running apps")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Palette.secondaryText(dark: dark))
+                    .foregroundStyle(QuickPalette.secondaryText(dark: dark))
                     .padding(.horizontal, 12)
                     .padding(.top, options.active == nil ? 6 : 4)
                     .padding(.bottom, 4)
@@ -1115,14 +1130,14 @@ private struct AppPickerPopover: View {
             chooseRow(dark: dark)
             Text("Browsers aren’t listed — they match by site")
                 .font(.system(size: 10.5))
-                .foregroundStyle(Palette.secondaryText(dark: dark).opacity(0.8))
+                .foregroundStyle(QuickPalette.secondaryText(dark: dark))
                 .padding(.horizontal, 12)
                 .padding(.top, 2)
                 .padding(.bottom, 6)
         }
         .padding(.vertical, 4)
         .frame(width: 260)
-        .background(Palette.surface(dark: dark))
+        .background(QuickPalette.surface(dark: dark))
     }
 
     private var divider: some View {
@@ -1142,20 +1157,20 @@ private struct AppPickerPopover: View {
                     .frame(width: 16, height: 16)
                 Text(app.name)
                     .font(.system(size: 13, weight: hovered ? .medium : .regular))
-                    .foregroundStyle(hovered ? Palette.selectionInk : Palette.text(dark: dark))
+                    .foregroundStyle(hovered ? QuickPalette.selectionInk : QuickPalette.text(dark: dark))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 6)
                 if let trailing {
                     Text(trailing)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(hovered ? Palette.selectionInk.opacity(0.88) : Palette.secondaryText(dark: dark))
+                        .foregroundStyle(hovered ? QuickPalette.selectionInk : QuickPalette.secondaryText(dark: dark))
                         .fixedSize()
                 }
             }
             .padding(.horizontal, 8)
             .frame(height: 26)
-            .background(RoundedRectangle(cornerRadius: 5).fill(hovered ? Palette.selectionFill : Color.clear))
+            .background(RoundedRectangle(cornerRadius: 5).fill(hovered ? QuickPalette.selectionFill : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1176,12 +1191,12 @@ private struct AppPickerPopover: View {
                 Color.clear.frame(width: 16, height: 16)
                 Text("Choose App…")
                     .font(.system(size: 13, weight: hovered ? .medium : .regular))
-                    .foregroundStyle(hovered ? Palette.selectionInk : Palette.text(dark: dark))
+                    .foregroundStyle(hovered ? QuickPalette.selectionInk : QuickPalette.text(dark: dark))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
             .frame(height: 26)
-            .background(RoundedRectangle(cornerRadius: 5).fill(hovered ? Palette.selectionFill : Color.clear))
+            .background(RoundedRectangle(cornerRadius: 5).fill(hovered ? QuickPalette.selectionFill : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1204,7 +1219,7 @@ private struct LinkedAppsOverflowPopover: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(linkedAppsLabel)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(Palette.secondaryText(dark: dark))
+                .foregroundStyle(QuickPalette.secondaryText(dark: dark))
                 .padding(.horizontal, 12)
                 .padding(.top, 6)
                 .padding(.bottom, 2)
@@ -1217,7 +1232,7 @@ private struct LinkedAppsOverflowPopover: View {
                         .frame(width: 16, height: 16)
                     Text(app.name)
                         .font(.system(size: 12.5))
-                        .foregroundStyle(Palette.text(dark: dark))
+                        .foregroundStyle(QuickPalette.text(dark: dark))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 8)
@@ -1227,9 +1242,9 @@ private struct LinkedAppsOverflowPopover: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(Palette.text(dark: dark).opacity(hovered ? 1 : 0.5))
+                            .foregroundStyle(QuickPalette.text(dark: dark).opacity(hovered ? 1 : 0.5))
                             .frame(width: 20, height: 20)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(hovered ? Palette.fieldSurface(dark: dark) : Color.clear))
+                            .background(RoundedRectangle(cornerRadius: 4).fill(hovered ? QuickPalette.fieldSurface(dark: dark) : Color.clear))
                             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.primary.opacity(hovered ? 0.28 : 0), lineWidth: 1))
                             .contentShape(Rectangle())
                     }
@@ -1246,7 +1261,7 @@ private struct LinkedAppsOverflowPopover: View {
         }
         .padding(.bottom, 6)
         .frame(width: 220)
-        .background(Palette.surface(dark: dark))
+        .background(QuickPalette.surface(dark: dark))
     }
 }
 
@@ -1273,7 +1288,7 @@ private struct LinkedAppToken: View {
             }
             .padding(.horizontal, 6)
             .frame(height: 18)
-            .background(RoundedRectangle(cornerRadius: 5).fill(hovered ? Palette.fieldSurface(dark: dark) : Color.clear))
+            .background(RoundedRectangle(cornerRadius: 5).fill(hovered ? QuickPalette.fieldSurface(dark: dark) : Color.clear))
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(hovered ? 0.45 : 0.25), lineWidth: 1))
             .contentShape(Rectangle())
         }
@@ -1286,6 +1301,7 @@ private struct LinkedAppToken: View {
 
 /// Label above a value with a hairline under it; the shell shared by every details row.
 private struct DetailChrome<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
     var label: String
     var highlighted = false
     /// A fill under the row when it has no keyboard focus: the locked one-time code's.
@@ -1299,7 +1315,8 @@ private struct DetailChrome<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
-                Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(label).font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(QuickPalette.secondaryText(dark: colorScheme == .dark))
                 if let labelDetail { labelDetail }
             }
             content
@@ -1308,7 +1325,15 @@ private struct DetailChrome<Content: View>: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 5)
         .frame(minHeight: 38)
-        .background(highlighted ? Palette.brandAccent.opacity(0.2) : tint ?? Color.clear)
+        .background {
+            if highlighted {
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(QuickPalette.focusedRow(dark: colorScheme == .dark))
+                    .padding(.horizontal, 5)
+            } else {
+                tint
+            }
+        }
         .overlay(alignment: .top) { if rule { DetailRule() } }
     }
 }
@@ -1353,7 +1378,23 @@ private struct DetailRow: View {
             tint: locked ? Palette.fieldSurface(dark: colorScheme == .dark).opacity(0.55) : nil,
             labelDetail: locked ? lockMark : updateLabel,
             rule: rule
-        ) { value }
+        ) {
+            if model.presentation == .popover, let shortcut = fieldCopyHint(field, menuShortcut: model.session.hotKey) {
+                HStack(spacing: 8) {
+                    value
+                    Spacer(minLength: 0)
+                    Text(shortcut)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(QuickPalette.secondaryText(dark: colorScheme == .dark))
+                        .fixedSize()
+                        .frame(minWidth: control.menu.isEmpty ? 48 : 72, alignment: .trailing)
+                        .opacity(actionShown ? 0 : 1)
+                        .accessibilityLabel("Copy: " + shortcut)
+                }
+            } else {
+                value
+            }
+        }
             .contentShape(Rectangle())
             .onTapGesture { model.perform(control.primary, on: field) }
             .takesTheClickThatActivates()
@@ -1394,10 +1435,10 @@ private struct DetailRow: View {
         case .oneTimePassword:
             OneTimePasswordValue(entryID: model.entryID, session: model.session, premium: premium)
         case .url, .otherWebsite:
-            Text(field.value).font(.system(size: 13)).foregroundStyle(Palette.accentText(dark: colorScheme == .dark)).lineLimit(1).truncationMode(.middle)
+            Text(field.value).font(.system(size: 13)).foregroundStyle(QuickPalette.accentText(dark: colorScheme == .dark)).lineLimit(1).truncationMode(.middle)
         case .notes:
             Text(field.value).font(.system(size: 13)).lineLimit(8)
-                .foregroundStyle(field.quiet ? Palette.secondaryText(dark: colorScheme == .dark) : Palette.text(dark: colorScheme == .dark))
+                .foregroundStyle(field.quiet ? QuickPalette.secondaryText(dark: colorScheme == .dark) : QuickPalette.text(dark: colorScheme == .dark))
         default:
             let size: CGFloat = field.prominent ? 15 : 13
             let mono = field.secret || field.mono
@@ -1441,7 +1482,7 @@ private struct FieldHoverOutline: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 6)
             .strokeBorder(
-                Palette.secondaryText(dark: colorScheme == .dark).opacity(0.7),
+                QuickPalette.secondaryText(dark: colorScheme == .dark).opacity(0.7),
                 style: StrokeStyle(lineWidth: 1, dash: [3, 2])
             )
             .padding(.horizontal, 4)
@@ -1475,6 +1516,7 @@ private struct UpdateFailedRow: View {
 
 /// `▸ previous passwords (2)` and, when open, one two-line row per value.
 private struct PreviousPasswordsSection: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: DetailsModel
 
     var body: some View {
@@ -1517,7 +1559,7 @@ private struct PreviousPasswordsSection: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .onTapGesture { model.togglePrevious() }
-        .background(model.isFocused(.previousHeader) ? Palette.brandAccent.opacity(0.2) : Color.clear)
+        .background(model.isFocused(.previousHeader) ? QuickPalette.focusedRow(dark: colorScheme == .dark) : Color.clear)
         .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 0.5) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Previous passwords, \(model.previous.count)")
@@ -1572,7 +1614,7 @@ private struct PreviousPasswordRow: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 5)
         .frame(minHeight: 38)
-        .background(focused ? Palette.brandAccent.opacity(0.2) : Color.clear)
+        .background(focused ? QuickPalette.focusedRow(dark: colorScheme == .dark) : Color.clear)
         .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 0.5) }
         .overlay(alignment: .trailing) {
             HStack(spacing: 6) {

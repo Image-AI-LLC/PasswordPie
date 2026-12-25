@@ -12,7 +12,7 @@ final class LockScreenTests: XCTestCase {
         let plain = LockScreenContent.fittedHeight(LockScreenPresentation(databaseName: "Passwords.kdbx"))
         let touch = LockScreenContent.fittedHeight(LockScreenPresentation(databaseName: "Passwords.kdbx", touchIDAvailable: true))
         let create = LockScreenContent.fittedHeight(LockScreenPresentation(databaseName: "Passwords.kdbx", creating: true))
-        XCTAssertEqual(plain, 281, accuracy: 2, "the old panel was 360 pt with a blank band above Open / New")
+        XCTAssertEqual(plain, 242, accuracy: 2, "the compact heading leaves the current file and unlock action in focus")
         XCTAssertEqual(touch - plain, 26, accuracy: 1, "the Touch ID row and its gap")
         XCTAssertEqual(create - plain, 46, accuracy: 1, "the confirmation field and its gap")
     }
@@ -199,15 +199,15 @@ final class LockScreenTests: XCTestCase {
         host.frame = CGRect(x: 0, y: 0, width: 260, height: 38)
         host.layoutSubtreeIfNeeded()
         let native = try XCTUnwrap(fields.primary)
-        XCTAssertEqual(native.textColor, NSColor(Palette.text(dark: false)))
+        XCTAssertEqual(native.textColor, NSColor(QuickPalette.text(dark: false)))
         host.rootView = field.environment(\.colorScheme, .dark)
         host.layoutSubtreeIfNeeded()
         await nextMainQueueTurn()
         host.layoutSubtreeIfNeeded()
         XCTAssertTrue(fields.primary === native)
-        XCTAssertEqual(native.textColor, NSColor(Palette.text(dark: true)))
+        XCTAssertEqual(native.textColor, NSColor(QuickPalette.text(dark: true)))
         let placeholder = try XCTUnwrap(native.placeholderAttributedString?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
-        XCTAssertEqual(placeholder, NSColor(Palette.secondaryText(dark: true)))
+        XCTAssertEqual(placeholder, NSColor(QuickPalette.secondaryText(dark: true)))
     }
 
     func testLightDarkAndLongErrorLayoutsFitAndRenderNativeFields() throws {
@@ -231,8 +231,9 @@ final class LockScreenTests: XCTestCase {
                 host.layoutSubtreeIfNeeded()
                 let primary = try XCTUnwrap(fields.primary)
                 let placeholderColor = try XCTUnwrap(primary.placeholderAttributedString?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
-                XCTAssertEqual(placeholderColor, NSColor(Palette.secondaryText(dark: dark)))
-                XCTAssertEqual(primary.textColor, NSColor(Palette.text(dark: dark)))
+                XCTAssertEqual(placeholderColor, NSColor(QuickPalette.secondaryText(dark: dark)))
+                XCTAssertEqual(primary.accessibilityLabel(), "Master password")
+                XCTAssertEqual(primary.textColor, NSColor(QuickPalette.text(dark: dark)))
                 XCTAssertTrue(host.bounds.contains(host.convert(primary.bounds, from: primary)))
                 XCTAssertEqual(fields.confirm != nil, creating)
                 if let confirm = fields.confirm {

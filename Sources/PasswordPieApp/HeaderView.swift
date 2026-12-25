@@ -14,9 +14,19 @@ protocol HeaderDelegate: AnyObject {
 /// The search field that owns the keyboard. Arrow keys, Tab, Return and Escape go to the menu; everything else is text.
 final class SearchField: NSTextField {
     override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        defer { superview?.needsDisplay = true }
+        return super.becomeFirstResponder()
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        superview?.needsDisplay = true
+    }
 }
 
-/// 40 pt of header plus a 5 pt separator band: logo, an 18 pt search field with no chrome, and the gear.
+/// The button hit areas flank an inset search field. The bottom band separates browsing groups.
 final class HeaderView: NSView, NSTextFieldDelegate {
     static let height: CGFloat = 45
     weak var delegate: HeaderDelegate?
@@ -43,15 +53,16 @@ final class HeaderView: NSView, NSTextFieldDelegate {
         logo.refusesFirstResponder = true
         addSubview(logo)
 
+        searchField.setAccessibilityLabel("Search PasswordPie")
         searchField.isBordered = false
         searchField.isBezeled = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
-        searchField.font = .systemFont(ofSize: 18)
+        searchField.font = .systemFont(ofSize: 16)
         searchField.textColor = MenuPalette.text
         searchField.placeholderAttributedString = NSAttributedString(
             string: "Search PasswordPie",
-            attributes: [.font: NSFont.systemFont(ofSize: 18), .foregroundColor: MenuPalette.secondaryText]
+            attributes: [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: MenuPalette.secondaryText]
         )
         searchField.cell?.usesSingleLineMode = true
         searchField.cell?.isScrollable = true
@@ -60,7 +71,7 @@ final class HeaderView: NSView, NSTextFieldDelegate {
 
         gear.setAccessibilityLabel("Settings")
         gear.isBordered = false
-        gear.image = MenuIcons.symbol("gearshape.fill", color: MenuPalette.secondaryText, size: 16)
+        gear.image = MenuIcons.symbol("gearshape", color: MenuPalette.secondaryText, size: 16)
         gear.imageScaling = .scaleProportionallyDown
         gear.target = self
         gear.action = #selector(gearClicked)
@@ -81,18 +92,41 @@ final class HeaderView: NSView, NSTextFieldDelegate {
         return image
     }()
 
+    private var searchWell: NSRect {
+        NSRect(x: 38, y: 5, width: max(bounds.width - 76, 72), height: 31)
+    }
+
     override func layout() {
         super.layout()
         let width = bounds.width
         logo.frame = NSRect(x: 4, y: 4, width: 32, height: 32)
-        searchField.frame = NSRect(x: 38, y: 8, width: max(width - 74, 40), height: 24)
+        searchField.frame = NSRect(x: searchWell.minX + 25, y: 10, width: searchWell.width - 32, height: 22)
         gear.frame = NSRect(x: width - 34, y: 5, width: 30, height: 30)
     }
 
+    override func mouseDown(with event: NSEvent) {
+        // The magnifier and padding are also part of the search field.
+        if searchWell.contains(convert(event.locationInWindow, from: nil)) {
+            window?.makeFirstResponder(searchField)
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        let editing = searchField.currentEditor() != nil
+        let outline = NSBezierPath(roundedRect: searchWell, xRadius: 8, yRadius: 8)
+        MenuPalette.searchSurface.setFill()
+        outline.fill()
+        (editing ? MenuPalette.caret : MenuPalette.searchBorder).setStroke()
+        outline.lineWidth = editing ? 1.5 : 1
+        outline.stroke()
+        let icon = MenuIcons.symbol("magnifyingglass", color: MenuPalette.secondaryText, size: 13)
+        icon?.draw(in: NSRect(x: 45, y: 14, width: 13, height: 13), from: .zero, operation: .sourceOver,
+                   fraction: 1, respectFlipped: true, hints: nil)
         guard showsSeparator else { return }
-        menuInk(0.25).setFill()
-        NSRect(x: 0, y: bounds.height - 4.5 - 0.5, width: bounds.width, height: 1).fill()
+        menuInk(0.16).setFill()
+        NSRect(x: 10, y: bounds.height - 3, width: bounds.width - 20, height: 1).fill()
     }
 
     @objc private func logoClicked() { delegate?.headerLogoClicked(logo) }

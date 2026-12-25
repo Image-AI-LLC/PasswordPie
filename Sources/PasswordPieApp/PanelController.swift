@@ -705,7 +705,7 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         setFrame(animated: panel.isVisible && !menu.isReopeningSubmenus, screen: screen)
     }
 
-    /// The line under the search field, while it is empty. A group header right below draws its own line, and two would sit 5 pt apart.
+    /// Only the ungrouped browsing list needs a line under the search field.
     private var headerSeparatorVisible: Bool {
         menu.query.isEmpty && menu.root.rows.first?.kind != .header
     }
