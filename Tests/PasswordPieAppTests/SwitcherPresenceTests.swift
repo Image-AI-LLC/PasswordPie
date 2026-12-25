@@ -20,7 +20,7 @@ final class SwitcherPresenceTests: XCTestCase {
     }
 
     func testClosingPreferencesWaitsForTheWindowOpenedBesideIt() {
-        // Leaving the switcher gives the keyboard to the app behind: an editor still open would drop behind that app.
+        // Leaving the switcher gives the keyboard to the app behind: an open editor would lose keyboard focus.
         XCTAssertEqual(SwitcherPresence.policy(preferencesOpen: false, otherWindowOpen: true, current: .regular), .regular)
     }
 

@@ -7,7 +7,7 @@ import AppKit
 final class SwitcherPresence {
     /// `otherWindowOpen`: the item editor, About, Premium or the Chrome review window. None of them puts the app in the
     /// switcher, but one still open when Preferences closes keeps it there: leaving the switcher gives the keyboard to
-    /// the app behind, and that window would drop behind it with no way back.
+    /// the app behind, interrupting typing in the editor or burying a normal window.
     static func policy(
         preferencesOpen: Bool,
         otherWindowOpen: Bool,

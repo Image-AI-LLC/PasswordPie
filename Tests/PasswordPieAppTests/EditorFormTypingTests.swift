@@ -1,6 +1,5 @@
 import AppKit
 import PasswordPieCore
-import SwiftUI
 import XCTest
 @testable import PasswordPie
 
@@ -34,6 +33,17 @@ final class EditorFormTypingTests: XCTestCase {
         view.subviews.flatMap { ($0 as? NSTextView).map { [$0] } ?? [] } + view.subviews.flatMap { textViews(in: $0) }
     }
 
+    func testEditorFloatsWithoutHidingItsUpgradeWindow() {
+        let window = AppDelegate.makeEditorWindow(session: VaultSession(writes: .inline))
+        defer { window.close() }
+        XCTAssertEqual(window.level, .floating)
+        XCTAssertFalse(window.hidesOnDeactivate)
+        XCTAssertTrue(window.canBecomeKey)
+        XCTAssertEqual(AppDelegate.paywallLevel(overApproval: false, editor: window), .floating)
+        XCTAssertEqual(AppDelegate.paywallLevel(overApproval: false, editor: nil), .normal)
+        XCTAssertEqual(AppDelegate.paywallLevel(overApproval: true, editor: window), .modalPanel)
+    }
+
     /// An existing note opens with its text, its secrets in place; saving it unchanged loses nothing.
     func testANoteOpensWithItsTextAndSecrets() throws {
         let session = VaultSession(writes: .inline)
@@ -48,9 +58,7 @@ final class EditorFormTypingTests: XCTestCase {
         session.entries = [note]
         session.edit(note.id)
         XCTAssertEqual(session.editingCategory, .secureNote)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 450, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: EditorView(session: session))
+        let window = AppDelegate.makeEditorWindow(session: session)
         window.makeKeyAndOrderFront(nil)
         spin()
         let text = try XCTUnwrap(textViews(in: window.contentView!).first { $0 is SecretNoteTextView })
@@ -67,9 +75,7 @@ final class EditorFormTypingTests: XCTestCase {
         session.confirmDraft = "pw"
         session.unlock()
         session.newEntry(.creditCard)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 450, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: EditorView(session: session))
+        let window = AppDelegate.makeEditorWindow(session: session)
         window.makeKeyAndOrderFront(nil)
         spin()
         let number = try XCTUnwrap(fields(in: window.contentView!).first { $0.placeholderString == "1234 5678 9012 3456" })

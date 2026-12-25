@@ -542,6 +542,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editorWindow?.title = editorWindowTitle(choosesKind: session.editingChoosesKind, category: session.editingCategory)
     }
 
+    static func makeEditorWindow(session: VaultSession) -> NSWindow {
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.applyWarmTitlebar()
+        // The editor alone has no Dock or ⌘Tab entry to bring it back.
+        window.level = .floating
+        window.contentView = NSHostingView(rootView: EditorView(session: session))
+        return window
+    }
+
     private func editingChanged(_ entry: VaultEntry?) {
         guard let entry else {
             editorWindow?.close()
@@ -549,10 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         if editorWindow == nil {
-            let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.applyWarmTitlebar()
-            window.contentView = NSHostingView(rootView: EditorView(session: session))
+            let window = Self.makeEditorWindow(session: session)
             window.delegate = self
             window.center()
             editorWindow = window
@@ -642,6 +649,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in self?.showPaywall() }
     }
 
+    static func paywallLevel(overApproval: Bool, editor: NSWindow?) -> NSWindow.Level {
+        // Upgrade from the one-time code row must open in front of the editor.
+        overApproval ? .modalPanel : (editor?.level ?? .normal)
+    }
+
     /// `overApproval`: opened from an agent's approval window (a length longer than the agent session, chosen without
     /// Premium), so it shows above that window, which stays open.
     func showPaywall(overApproval: Bool = false) {
@@ -658,7 +670,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             paywallWindow = window
         }
         panelController.hide(refocusPrevious: false)
-        paywallWindow?.level = overApproval ? .modalPanel : .normal
+        paywallWindow?.level = Self.paywallLevel(overApproval: overApproval, editor: editorWindow)
         NSApp.activate(ignoringOtherApps: true)
         paywallWindow?.makeKeyAndOrderFront(nil)
     }
