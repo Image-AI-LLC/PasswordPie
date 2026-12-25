@@ -139,6 +139,7 @@ final class ItemFormsTests: XCTestCase {
         XCTAssertEqual(fields.map(\.label), ["card number", "cvv", "cardholder"])
         XCTAssertEqual(fields[0].value, "4111111111111111")
         XCTAssertEqual(fields[1].kind, .password)
+        XCTAssertNil(fieldCopyHint(fields[1], menuShortcut: .default), "CVV must not reserve width for an account password shortcut")
     }
 
     /// DESIGN.md, "Details of an identity": the email, phone and birthday side by side, the address as an envelope has it.

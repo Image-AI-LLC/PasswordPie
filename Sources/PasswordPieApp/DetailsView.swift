@@ -69,7 +69,7 @@ func fieldCopyHint(_ field: DetailField, menuShortcut: HotKeyConfig) -> String? 
     let key: QuickAccessShortcut
     switch field.kind {
     case .username where field.id == "username": key = .copyPrimary
-    case .password where field.id == "password": key = .copyPassword
+    case .password where field.id == "password" && field.label == "password": key = .copyPassword
     default: return nil
     }
     guard pinnedItemHotKeys(excluding: menuShortcut).contains(where: { $0.shortcut == key }) else { return nil }
