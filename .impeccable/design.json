@@ -1,0 +1,919 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-25T11:50:48Z",
+  "title": "Design System: PasswordPie",
+  "extensions": {
+    "colorMeta": {
+      "brand-accent": {
+        "role": "primary",
+        "displayName": "Pie orange",
+        "canonical": "#EE8C32",
+        "tonalRamp": [
+          "oklch(15% 0.0278 58.3)",
+          "oklch(27% 0.0695 58.3)",
+          "oklch(38% 0.1081 58.3)",
+          "oklch(50% 0.1359 58.3)",
+          "oklch(62% 0.1545 58.3)",
+          "oklch(74% 0.1220 58.3)",
+          "oklch(85% 0.0695 58.3)",
+          "oklch(95% 0.0216 58.3)"
+        ]
+      },
+      "on-accent": {
+        "role": "neutral",
+        "displayName": "Dark action ink",
+        "canonical": "#302315",
+        "tonalRamp": [
+          "oklch(15% 0.0056 67.9)",
+          "oklch(27% 0.0140 67.9)",
+          "oklch(38% 0.0217 67.9)",
+          "oklch(50% 0.0273 67.9)",
+          "oklch(62% 0.0311 67.9)",
+          "oklch(74% 0.0245 67.9)",
+          "oklch(85% 0.0140 67.9)",
+          "oklch(95% 0.0043 67.9)"
+        ]
+      },
+      "selection": {
+        "role": "primary",
+        "displayName": "Orange selection",
+        "canonical": "#EE8C32",
+        "tonalRamp": [
+          "oklch(15% 0.0278 58.3)",
+          "oklch(27% 0.0695 58.3)",
+          "oklch(38% 0.1081 58.3)",
+          "oklch(50% 0.1359 58.3)",
+          "oklch(62% 0.1545 58.3)",
+          "oklch(74% 0.1220 58.3)",
+          "oklch(85% 0.0695 58.3)",
+          "oklch(95% 0.0216 58.3)"
+        ]
+      },
+      "on-selection": {
+        "role": "neutral",
+        "displayName": "Dark selection ink",
+        "canonical": "#302315",
+        "tonalRamp": [
+          "oklch(15% 0.0056 67.9)",
+          "oklch(27% 0.0140 67.9)",
+          "oklch(38% 0.0217 67.9)",
+          "oklch(50% 0.0273 67.9)",
+          "oklch(62% 0.0311 67.9)",
+          "oklch(74% 0.0245 67.9)",
+          "oklch(85% 0.0140 67.9)",
+          "oklch(95% 0.0043 67.9)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Cream",
+        "canonical": "#FFF6E7",
+        "tonalRamp": [
+          "oklch(15% 0.0040 80.7)",
+          "oklch(27% 0.0099 80.7)",
+          "oklch(38% 0.0154 80.7)",
+          "oklch(50% 0.0194 80.7)",
+          "oklch(62% 0.0220 80.7)",
+          "oklch(74% 0.0174 80.7)",
+          "oklch(85% 0.0099 80.7)",
+          "oklch(95% 0.0031 80.7)"
+        ]
+      },
+      "surface-dark": {
+        "role": "neutral",
+        "displayName": "Warm charcoal",
+        "canonical": "#28231F",
+        "tonalRamp": [
+          "oklch(15% 0.0019 61.0)",
+          "oklch(27% 0.0047 61.0)",
+          "oklch(38% 0.0074 61.0)",
+          "oklch(50% 0.0093 61.0)",
+          "oklch(62% 0.0105 61.0)",
+          "oklch(74% 0.0083 61.0)",
+          "oklch(85% 0.0047 61.0)",
+          "oklch(95% 0.0015 61.0)"
+        ]
+      },
+      "field-surface": {
+        "role": "neutral",
+        "displayName": "Field surface",
+        "canonical": "#FFFFFF",
+        "tonalRamp": [
+          "oklch(15% 0.0000 0.0)",
+          "oklch(27% 0.0000 0.0)",
+          "oklch(38% 0.0000 0.0)",
+          "oklch(50% 0.0000 0.0)",
+          "oklch(62% 0.0000 0.0)",
+          "oklch(74% 0.0000 0.0)",
+          "oklch(85% 0.0000 0.0)",
+          "oklch(95% 0.0000 0.0)"
+        ]
+      },
+      "field-surface-dark": {
+        "role": "neutral",
+        "displayName": "Field surface dark",
+        "canonical": "#37302A",
+        "tonalRamp": [
+          "oklch(15% 0.0026 62.9)",
+          "oklch(27% 0.0065 62.9)",
+          "oklch(38% 0.0102 62.9)",
+          "oklch(50% 0.0128 62.9)",
+          "oklch(62% 0.0146 62.9)",
+          "oklch(74% 0.0115 62.9)",
+          "oklch(85% 0.0065 62.9)",
+          "oklch(95% 0.0020 62.9)"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Text",
+        "canonical": "#302A24",
+        "tonalRamp": [
+          "oklch(15% 0.0025 67.2)",
+          "oklch(27% 0.0062 67.2)",
+          "oklch(38% 0.0097 67.2)",
+          "oklch(50% 0.0122 67.2)",
+          "oklch(62% 0.0138 67.2)",
+          "oklch(74% 0.0109 67.2)",
+          "oklch(85% 0.0062 67.2)",
+          "oklch(95% 0.0019 67.2)"
+        ]
+      },
+      "text-dark": {
+        "role": "neutral",
+        "displayName": "Text dark",
+        "canonical": "#FFF6E7",
+        "tonalRamp": [
+          "oklch(15% 0.0040 80.7)",
+          "oklch(27% 0.0099 80.7)",
+          "oklch(38% 0.0154 80.7)",
+          "oklch(50% 0.0194 80.7)",
+          "oklch(62% 0.0220 80.7)",
+          "oklch(74% 0.0174 80.7)",
+          "oklch(85% 0.0099 80.7)",
+          "oklch(95% 0.0031 80.7)"
+        ]
+      },
+      "text-secondary": {
+        "role": "neutral",
+        "displayName": "Text secondary",
+        "canonical": "#70604F",
+        "tonalRamp": [
+          "oklch(15% 0.0060 68.7)",
+          "oklch(27% 0.0149 68.7)",
+          "oklch(38% 0.0232 68.7)",
+          "oklch(50% 0.0292 68.7)",
+          "oklch(62% 0.0332 68.7)",
+          "oklch(74% 0.0262 68.7)",
+          "oklch(85% 0.0149 68.7)",
+          "oklch(95% 0.0046 68.7)"
+        ]
+      },
+      "text-secondary-dark": {
+        "role": "neutral",
+        "displayName": "Text secondary dark",
+        "canonical": "#D4C4B2",
+        "tonalRamp": [
+          "oklch(15% 0.0055 70.7)",
+          "oklch(27% 0.0137 70.7)",
+          "oklch(38% 0.0214 70.7)",
+          "oklch(50% 0.0269 70.7)",
+          "oklch(62% 0.0305 70.7)",
+          "oklch(74% 0.0241 70.7)",
+          "oklch(85% 0.0137 70.7)",
+          "oklch(95% 0.0043 70.7)"
+        ]
+      },
+      "text-tertiary": {
+        "role": "neutral",
+        "displayName": "Text tertiary",
+        "canonical": "#8F7F6E",
+        "tonalRamp": [
+          "oklch(15% 0.0057 68.9)",
+          "oklch(27% 0.0143 68.9)",
+          "oklch(38% 0.0222 68.9)",
+          "oklch(50% 0.0279 68.9)",
+          "oklch(62% 0.0317 68.9)",
+          "oklch(74% 0.0251 68.9)",
+          "oklch(85% 0.0143 68.9)",
+          "oklch(95% 0.0044 68.9)"
+        ]
+      },
+      "text-tertiary-dark": {
+        "role": "neutral",
+        "displayName": "Text tertiary dark",
+        "canonical": "#A39585",
+        "tonalRamp": [
+          "oklch(15% 0.0051 71.0)",
+          "oklch(27% 0.0128 71.0)",
+          "oklch(38% 0.0198 71.0)",
+          "oklch(50% 0.0249 71.0)",
+          "oklch(62% 0.0283 71.0)",
+          "oklch(74% 0.0224 71.0)",
+          "oklch(85% 0.0128 71.0)",
+          "oklch(95% 0.0040 71.0)"
+        ]
+      },
+      "text-disabled": {
+        "role": "neutral",
+        "displayName": "Text disabled",
+        "canonical": "#8F7F6E",
+        "tonalRamp": [
+          "oklch(15% 0.0057 68.9)",
+          "oklch(27% 0.0143 68.9)",
+          "oklch(38% 0.0222 68.9)",
+          "oklch(50% 0.0279 68.9)",
+          "oklch(62% 0.0317 68.9)",
+          "oklch(74% 0.0251 68.9)",
+          "oklch(85% 0.0143 68.9)",
+          "oklch(95% 0.0044 68.9)"
+        ]
+      },
+      "text-disabled-dark": {
+        "role": "neutral",
+        "displayName": "Text disabled dark",
+        "canonical": "#8F8172",
+        "tonalRamp": [
+          "oklch(15% 0.0050 69.2)",
+          "oklch(27% 0.0126 69.2)",
+          "oklch(38% 0.0195 69.2)",
+          "oklch(50% 0.0245 69.2)",
+          "oklch(62% 0.0279 69.2)",
+          "oklch(74% 0.0220 69.2)",
+          "oklch(85% 0.0126 69.2)",
+          "oklch(95% 0.0039 69.2)"
+        ]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Border",
+        "canonical": "#C8BBAA",
+        "tonalRamp": [
+          "oklch(15% 0.0050 74.7)",
+          "oklch(27% 0.0125 74.7)",
+          "oklch(38% 0.0194 74.7)",
+          "oklch(50% 0.0244 74.7)",
+          "oklch(62% 0.0277 74.7)",
+          "oklch(74% 0.0219 74.7)",
+          "oklch(85% 0.0125 74.7)",
+          "oklch(95% 0.0039 74.7)"
+        ]
+      },
+      "border-dark": {
+        "role": "neutral",
+        "displayName": "Border dark",
+        "canonical": "#776858",
+        "tonalRamp": [
+          "oklch(15% 0.0056 68.9)",
+          "oklch(27% 0.0139 68.9)",
+          "oklch(38% 0.0216 68.9)",
+          "oklch(50% 0.0271 68.9)",
+          "oklch(62% 0.0308 68.9)",
+          "oklch(74% 0.0244 68.9)",
+          "oklch(85% 0.0139 68.9)",
+          "oklch(95% 0.0043 68.9)"
+        ]
+      },
+      "focus": {
+        "role": "primary",
+        "displayName": "Focus",
+        "canonical": "#A65312",
+        "tonalRamp": [
+          "oklch(15% 0.0234 51.8)",
+          "oklch(27% 0.0585 51.8)",
+          "oklch(38% 0.0910 51.8)",
+          "oklch(50% 0.1144 51.8)",
+          "oklch(62% 0.1300 51.8)",
+          "oklch(74% 0.1027 51.8)",
+          "oklch(85% 0.0585 51.8)",
+          "oklch(95% 0.0182 51.8)"
+        ]
+      },
+      "focus-dark": {
+        "role": "primary",
+        "displayName": "Focus dark",
+        "canonical": "#F6B469",
+        "tonalRamp": [
+          "oklch(15% 0.0216 68.3)",
+          "oklch(27% 0.0540 68.3)",
+          "oklch(38% 0.0839 68.3)",
+          "oklch(50% 0.1055 68.3)",
+          "oklch(62% 0.1199 68.3)",
+          "oklch(74% 0.0947 68.3)",
+          "oklch(85% 0.0540 68.3)",
+          "oklch(95% 0.0168 68.3)"
+        ]
+      },
+      "accent-text": {
+        "role": "primary",
+        "displayName": "Accent text",
+        "canonical": "#A65312",
+        "tonalRamp": [
+          "oklch(15% 0.0234 51.8)",
+          "oklch(27% 0.0585 51.8)",
+          "oklch(38% 0.0910 51.8)",
+          "oklch(50% 0.1144 51.8)",
+          "oklch(62% 0.1300 51.8)",
+          "oklch(74% 0.1027 51.8)",
+          "oklch(85% 0.0585 51.8)",
+          "oklch(95% 0.0182 51.8)"
+        ]
+      },
+      "accent-text-dark": {
+        "role": "primary",
+        "displayName": "Accent text dark",
+        "canonical": "#F6B469",
+        "tonalRamp": [
+          "oklch(15% 0.0216 68.3)",
+          "oklch(27% 0.0540 68.3)",
+          "oklch(38% 0.0839 68.3)",
+          "oklch(50% 0.1055 68.3)",
+          "oklch(62% 0.1199 68.3)",
+          "oklch(74% 0.0947 68.3)",
+          "oklch(85% 0.0540 68.3)",
+          "oklch(95% 0.0168 68.3)"
+        ]
+      },
+      "caret": {
+        "role": "primary",
+        "displayName": "Caret",
+        "canonical": "#A65312",
+        "tonalRamp": [
+          "oklch(15% 0.0234 51.8)",
+          "oklch(27% 0.0585 51.8)",
+          "oklch(38% 0.0910 51.8)",
+          "oklch(50% 0.1144 51.8)",
+          "oklch(62% 0.1300 51.8)",
+          "oklch(74% 0.1027 51.8)",
+          "oklch(85% 0.0585 51.8)",
+          "oklch(95% 0.0182 51.8)"
+        ]
+      },
+      "caret-dark": {
+        "role": "primary",
+        "displayName": "Caret dark",
+        "canonical": "#F6B469",
+        "tonalRamp": [
+          "oklch(15% 0.0216 68.3)",
+          "oklch(27% 0.0540 68.3)",
+          "oklch(38% 0.0839 68.3)",
+          "oklch(50% 0.1055 68.3)",
+          "oklch(62% 0.1199 68.3)",
+          "oklch(74% 0.0947 68.3)",
+          "oklch(85% 0.0540 68.3)",
+          "oklch(95% 0.0168 68.3)"
+        ]
+      },
+      "text-selection": {
+        "role": "neutral",
+        "displayName": "Text selection",
+        "canonical": "#F6C993",
+        "tonalRamp": [
+          "oklch(15% 0.0155 71.4)",
+          "oklch(27% 0.0389 71.4)",
+          "oklch(38% 0.0604 71.4)",
+          "oklch(50% 0.0760 71.4)",
+          "oklch(62% 0.0863 71.4)",
+          "oklch(74% 0.0682 71.4)",
+          "oklch(85% 0.0389 71.4)",
+          "oklch(95% 0.0121 71.4)"
+        ]
+      },
+      "text-selection-dark": {
+        "role": "neutral",
+        "displayName": "Text selection dark",
+        "canonical": "#7A4E22",
+        "tonalRamp": [
+          "oklch(15% 0.0150 63.0)",
+          "oklch(27% 0.0376 63.0)",
+          "oklch(38% 0.0585 63.0)",
+          "oklch(50% 0.0735 63.0)",
+          "oklch(62% 0.0835 63.0)",
+          "oklch(74% 0.0660 63.0)",
+          "oklch(85% 0.0376 63.0)",
+          "oklch(95% 0.0117 63.0)"
+        ]
+      },
+      "menu-arrow": {
+        "role": "neutral",
+        "displayName": "Menu arrow",
+        "canonical": "#A89A8A",
+        "tonalRamp": [
+          "oklch(15% 0.0051 71.0)",
+          "oklch(27% 0.0127 71.0)",
+          "oklch(38% 0.0197 71.0)",
+          "oklch(50% 0.0248 71.0)",
+          "oklch(62% 0.0282 71.0)",
+          "oklch(74% 0.0223 71.0)",
+          "oklch(85% 0.0127 71.0)",
+          "oklch(95% 0.0039 71.0)"
+        ]
+      },
+      "menu-arrow-dark": {
+        "role": "neutral",
+        "displayName": "Menu arrow dark",
+        "canonical": "#94877A",
+        "tonalRamp": [
+          "oklch(15% 0.0044 67.4)",
+          "oklch(27% 0.0111 67.4)",
+          "oklch(38% 0.0173 67.4)",
+          "oklch(50% 0.0217 67.4)",
+          "oklch(62% 0.0247 67.4)",
+          "oklch(74% 0.0195 67.4)",
+          "oklch(85% 0.0111 67.4)",
+          "oklch(95% 0.0035 67.4)"
+        ]
+      },
+      "error": {
+        "role": "semantic",
+        "displayName": "Error",
+        "canonical": "#AA3027",
+        "tonalRamp": [
+          "oklch(15% 0.0288 28.5)",
+          "oklch(27% 0.0720 28.5)",
+          "oklch(38% 0.1119 28.5)",
+          "oklch(50% 0.1407 28.5)",
+          "oklch(62% 0.1599 28.5)",
+          "oklch(74% 0.1263 28.5)",
+          "oklch(85% 0.0720 28.5)",
+          "oklch(95% 0.0224 28.5)"
+        ]
+      },
+      "error-dark": {
+        "role": "semantic",
+        "displayName": "Error dark",
+        "canonical": "#FFA396",
+        "tonalRamp": [
+          "oklch(15% 0.0201 28.5)",
+          "oklch(27% 0.0503 28.5)",
+          "oklch(38% 0.0782 28.5)",
+          "oklch(50% 0.0983 28.5)",
+          "oklch(62% 0.1117 28.5)",
+          "oklch(74% 0.0883 28.5)",
+          "oklch(85% 0.0503 28.5)",
+          "oklch(95% 0.0156 28.5)"
+        ]
+      },
+      "strength-weak": {
+        "role": "semantic",
+        "displayName": "Strength weak",
+        "canonical": "#D6453A",
+        "tonalRamp": [
+          "oklch(15% 0.0330 28.3)",
+          "oklch(27% 0.0825 28.3)",
+          "oklch(38% 0.1283 28.3)",
+          "oklch(50% 0.1613 28.3)",
+          "oklch(62% 0.1833 28.3)",
+          "oklch(74% 0.1448 28.3)",
+          "oklch(85% 0.0825 28.3)",
+          "oklch(95% 0.0257 28.3)"
+        ]
+      },
+      "strength-medium": {
+        "role": "semantic",
+        "displayName": "Strength medium",
+        "canonical": "#E3B505",
+        "tonalRamp": [
+          "oklch(15% 0.0290 90.1)",
+          "oklch(27% 0.0725 90.1)",
+          "oklch(38% 0.1128 90.1)",
+          "oklch(50% 0.1418 90.1)",
+          "oklch(62% 0.1611 90.1)",
+          "oklch(74% 0.1273 90.1)",
+          "oklch(85% 0.0725 90.1)",
+          "oklch(95% 0.0226 90.1)"
+        ]
+      },
+      "strength-strong": {
+        "role": "semantic",
+        "displayName": "Strength strong",
+        "canonical": "#4C9F5B",
+        "tonalRamp": [
+          "oklch(15% 0.0233 147.8)",
+          "oklch(27% 0.0582 147.8)",
+          "oklch(38% 0.0905 147.8)",
+          "oklch(50% 0.1138 147.8)",
+          "oklch(62% 0.1293 147.8)",
+          "oklch(74% 0.1022 147.8)",
+          "oklch(85% 0.0582 147.8)",
+          "oklch(95% 0.0181 147.8)"
+        ]
+      },
+      "favorite": {
+        "role": "semantic",
+        "displayName": "Favorite",
+        "canonical": "#F4B400",
+        "tonalRamp": [
+          "oklch(15% 0.0299 82.7)",
+          "oklch(27% 0.0748 82.7)",
+          "oklch(38% 0.1163 82.7)",
+          "oklch(50% 0.1462 82.7)",
+          "oklch(62% 0.1662 82.7)",
+          "oklch(74% 0.1313 82.7)",
+          "oklch(85% 0.0748 82.7)",
+          "oklch(95% 0.0233 82.7)"
+        ]
+      },
+      "tint-folder": {
+        "role": "semantic",
+        "displayName": "Tint folder",
+        "canonical": "#D18A32",
+        "tonalRamp": [
+          "oklch(15% 0.0238 67.6)",
+          "oklch(27% 0.0594 67.6)",
+          "oklch(38% 0.0924 67.6)",
+          "oklch(50% 0.1161 67.6)",
+          "oklch(62% 0.1320 67.6)",
+          "oklch(74% 0.1043 67.6)",
+          "oklch(85% 0.0594 67.6)",
+          "oklch(95% 0.0185 67.6)"
+        ]
+      },
+      "tint-folder-dark": {
+        "role": "semantic",
+        "displayName": "Tint folder dark",
+        "canonical": "#E2A052",
+        "tonalRamp": [
+          "oklch(15% 0.0221 68.6)",
+          "oklch(27% 0.0552 68.6)",
+          "oklch(38% 0.0859 68.6)",
+          "oklch(50% 0.1080 68.6)",
+          "oklch(62% 0.1227 68.6)",
+          "oklch(74% 0.0970 68.6)",
+          "oklch(85% 0.0552 68.6)",
+          "oklch(95% 0.0172 68.6)"
+        ]
+      },
+      "tint-tag": {
+        "role": "semantic",
+        "displayName": "Tint tag",
+        "canonical": "#6F9A58",
+        "tonalRamp": [
+          "oklch(15% 0.0188 135.4)",
+          "oklch(27% 0.0471 135.4)",
+          "oklch(38% 0.0733 135.4)",
+          "oklch(50% 0.0921 135.4)",
+          "oklch(62% 0.1047 135.4)",
+          "oklch(74% 0.0827 135.4)",
+          "oklch(85% 0.0471 135.4)",
+          "oklch(95% 0.0147 135.4)"
+        ]
+      },
+      "tint-tag-dark": {
+        "role": "semantic",
+        "displayName": "Tint tag dark",
+        "canonical": "#8DB877",
+        "tonalRamp": [
+          "oklch(15% 0.0182 135.5)",
+          "oklch(27% 0.0455 135.5)",
+          "oklch(38% 0.0708 135.5)",
+          "oklch(50% 0.0890 135.5)",
+          "oklch(62% 0.1012 135.5)",
+          "oklch(74% 0.0799 135.5)",
+          "oklch(85% 0.0455 135.5)",
+          "oklch(95% 0.0142 135.5)"
+        ]
+      },
+      "tint-neutral": {
+        "role": "semantic",
+        "displayName": "Tint neutral",
+        "canonical": "#8B7A69",
+        "tonalRamp": [
+          "oklch(15% 0.0059 67.1)",
+          "oklch(27% 0.0147 67.1)",
+          "oklch(38% 0.0229 67.1)",
+          "oklch(50% 0.0288 67.1)",
+          "oklch(62% 0.0327 67.1)",
+          "oklch(74% 0.0259 67.1)",
+          "oklch(85% 0.0147 67.1)",
+          "oklch(95% 0.0046 67.1)"
+        ]
+      },
+      "tint-neutral-dark": {
+        "role": "semantic",
+        "displayName": "Tint neutral dark",
+        "canonical": "#B3A493",
+        "tonalRamp": [
+          "oklch(15% 0.0053 70.8)",
+          "oklch(27% 0.0134 70.8)",
+          "oklch(38% 0.0208 70.8)",
+          "oklch(50% 0.0261 70.8)",
+          "oklch(62% 0.0297 70.8)",
+          "oklch(74% 0.0234 70.8)",
+          "oklch(85% 0.0134 70.8)",
+          "oklch(95% 0.0042 70.8)"
+        ]
+      },
+      "tint-note": {
+        "role": "semantic",
+        "displayName": "Tint note",
+        "canonical": "#D9A520",
+        "tonalRamp": [
+          "oklch(15% 0.0264 84.4)",
+          "oklch(27% 0.0660 84.4)",
+          "oklch(38% 0.1026 84.4)",
+          "oklch(50% 0.1290 84.4)",
+          "oklch(62% 0.1466 84.4)",
+          "oklch(74% 0.1158 84.4)",
+          "oklch(85% 0.0660 84.4)",
+          "oklch(95% 0.0205 84.4)"
+        ]
+      },
+      "tint-note-dark": {
+        "role": "semantic",
+        "displayName": "Tint note dark",
+        "canonical": "#E8BC4C",
+        "tonalRamp": [
+          "oklch(15% 0.0246 87.2)",
+          "oklch(27% 0.0616 87.2)",
+          "oklch(38% 0.0958 87.2)",
+          "oklch(50% 0.1204 87.2)",
+          "oklch(62% 0.1369 87.2)",
+          "oklch(74% 0.1081 87.2)",
+          "oklch(85% 0.0616 87.2)",
+          "oklch(95% 0.0192 87.2)"
+        ]
+      },
+      "tint-identity": {
+        "role": "semantic",
+        "displayName": "Tint identity",
+        "canonical": "#B8694A",
+        "tonalRamp": [
+          "oklch(15% 0.0199 41.9)",
+          "oklch(27% 0.0498 41.9)",
+          "oklch(38% 0.0775 41.9)",
+          "oklch(50% 0.0974 41.9)",
+          "oklch(62% 0.1107 41.9)",
+          "oklch(74% 0.0875 41.9)",
+          "oklch(85% 0.0498 41.9)",
+          "oklch(95% 0.0155 41.9)"
+        ]
+      },
+      "tint-identity-dark": {
+        "role": "semantic",
+        "displayName": "Tint identity dark",
+        "canonical": "#D48A6B",
+        "tonalRamp": [
+          "oklch(15% 0.0182 43.4)",
+          "oklch(27% 0.0454 43.4)",
+          "oklch(38% 0.0707 43.4)",
+          "oklch(50% 0.0888 43.4)",
+          "oklch(62% 0.1010 43.4)",
+          "oklch(74% 0.0798 43.4)",
+          "oklch(85% 0.0454 43.4)",
+          "oklch(95% 0.0141 43.4)"
+        ]
+      },
+      "large-type-letter": {
+        "role": "semantic",
+        "displayName": "Large type letter",
+        "canonical": "#FFF6E7",
+        "tonalRamp": [
+          "oklch(15% 0.0040 80.7)",
+          "oklch(27% 0.0099 80.7)",
+          "oklch(38% 0.0154 80.7)",
+          "oklch(50% 0.0194 80.7)",
+          "oklch(62% 0.0220 80.7)",
+          "oklch(74% 0.0174 80.7)",
+          "oklch(85% 0.0099 80.7)",
+          "oklch(95% 0.0031 80.7)"
+        ]
+      },
+      "large-type-digit": {
+        "role": "semantic",
+        "displayName": "Large type digit",
+        "canonical": "#FFAD5C",
+        "tonalRamp": [
+          "oklch(15% 0.0246 63.4)",
+          "oklch(27% 0.0614 63.4)",
+          "oklch(38% 0.0955 63.4)",
+          "oklch(50% 0.1200 63.4)",
+          "oklch(62% 0.1364 63.4)",
+          "oklch(74% 0.1078 63.4)",
+          "oklch(85% 0.0614 63.4)",
+          "oklch(95% 0.0191 63.4)"
+        ]
+      },
+      "large-type-symbol": {
+        "role": "semantic",
+        "displayName": "Large type symbol",
+        "canonical": "#8CD6C3",
+        "tonalRamp": [
+          "oklch(15% 0.0142 176.3)",
+          "oklch(27% 0.0355 176.3)",
+          "oklch(38% 0.0552 176.3)",
+          "oklch(50% 0.0694 176.3)",
+          "oklch(62% 0.0788 176.3)",
+          "oklch(74% 0.0623 176.3)",
+          "oklch(85% 0.0355 176.3)",
+          "oklch(95% 0.0110 176.3)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "wordmark": {
+        "displayName": "Wordmark",
+        "purpose": "\"Password Pie\" on the lock screen"
+      },
+      "display-code": {
+        "displayName": "Display code",
+        "purpose": "Large Type (starts at 54 pt, shrinks to fit)"
+      },
+      "search": {
+        "displayName": "Search",
+        "purpose": "Header search field and placeholder"
+      },
+      "code-lg": {
+        "displayName": "Code lg",
+        "purpose": "Live one-time code"
+      },
+      "item-title": {
+        "displayName": "Item title",
+        "purpose": "Details title, non-login form title"
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Login editor title, Preferences and Premium headings"
+      },
+      "review-title": {
+        "displayName": "Review title",
+        "purpose": "Request review heading"
+      },
+      "primary-label": {
+        "displayName": "Primary label",
+        "purpose": "BrandPrimaryButtonStyle"
+      },
+      "unlock-label": {
+        "displayName": "Unlock label",
+        "purpose": "Unlock and Create Database"
+      },
+      "menu-item": {
+        "displayName": "Menu item",
+        "purpose": "Menu rows, \" — username\""
+      },
+      "menu-action-title": {
+        "displayName": "Menu action title",
+        "purpose": "Title of an empty database's action row"
+      },
+      "code-md": {
+        "displayName": "Code md",
+        "purpose": "Generated password"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Details values, editor and Preferences text"
+      },
+      "body-code": {
+        "displayName": "Body code",
+        "purpose": "Revealed secrets"
+      },
+      "control": {
+        "displayName": "Control",
+        "purpose": "Generator labels and controls"
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Lock-screen guidance (medium for errors), group headers (upper case), the line under an action row's title"
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Details field labels"
+      },
+      "tile-letter": {
+        "displayName": "Tile letter",
+        "purpose": "Letter on a 16 pt tile"
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "resize",
+        "value": "0.075s",
+        "purpose": "Fit the menu to its content."
+      },
+      {
+        "name": "submenu-delay",
+        "value": "0.2s",
+        "purpose": "Pointer dwell before opening a submenu."
+      },
+      {
+        "name": "lock-fold",
+        "value": "0.2s",
+        "purpose": "Fold the menu into the locked card."
+      },
+      {
+        "name": "lock-settle",
+        "value": "0.22s",
+        "purpose": "Time from lock to mark settling."
+      },
+      {
+        "name": "lock-lift-delay",
+        "value": "0.9s",
+        "purpose": "Time from lock to lift."
+      },
+      {
+        "name": "lock-fade",
+        "value": "0.3s",
+        "purpose": "Fade the rising card."
+      },
+      {
+        "name": "silent-use",
+        "value": "5s",
+        "purpose": "Temporary menu bar dot after silent use."
+      }
+    ],
+    "breakpoints": []
+  },
+  "components": [
+    {
+      "name": "Master password",
+      "kind": "input",
+      "refersTo": "lock-input",
+      "description": "LockScreen · secure field with a native focus outline.",
+      "html": "<input class=\"ds-field\" aria-label=\"Master password\" type=\"password\" placeholder=\"Master password\" readonly>",
+      "css": ".ds-field{color-scheme:light dark;box-sizing:border-box;appearance:none;border:0;margin:0;background:light-dark(#FFFFFF,#37302A);color:light-dark(#302A24,#FFF6E7);width:min(260px,100%);height:38px;padding:0 11px;border-radius:9px;border:1px solid light-dark(#C8BBAA,#776858);font:13px -apple-system,system-ui,sans-serif;caret-color:light-dark(#A65312,#F6B469)}.ds-field::placeholder{color:light-dark(#70604F,#D4C4B2)}.ds-field:hover{cursor:text}.ds-field:focus,.ds-field:focus-visible,.ds-field:active{outline:1.5px solid light-dark(#A65312,#F6B469);outline-offset:-1.5px}"
+    },
+    {
+      "name": "Unlock",
+      "kind": "button",
+      "refersTo": "unlock",
+      "description": "Lock form · full-width action.",
+      "html": "<button type=\"button\" class=\"ds-unlock\">Unlock</button>",
+      "css": ".ds-unlock{color-scheme:light dark;box-sizing:border-box;appearance:none;border:0;margin:0;font:13px -apple-system,system-ui,sans-serif;background:#EE8C32;color:#302315;width:min(260px,100%);height:36px;border-radius:9px;font-weight:600}.ds-unlock:hover{cursor:pointer}.ds-unlock:focus-visible{outline:1.5px solid light-dark(#A65312,#F6B469);outline-offset:2px}.ds-unlock:active{background:rgb(238 140 50 / 80%)}"
+    },
+    {
+      "name": "Move",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "BrandPrimaryButtonStyle · detached window action.",
+      "html": "<button type=\"button\" class=\"ds-button-primary\">Move</button>",
+      "css": ".ds-button-primary{color-scheme:light dark;box-sizing:border-box;appearance:none;border:0;margin:0;font:13px -apple-system,system-ui,sans-serif;background:#EE8C32;color:#302315;padding:3px 12px;border-radius:6px;font-weight:500}.ds-button-primary:hover{cursor:pointer}.ds-button-primary:focus-visible{outline:1.5px solid light-dark(#A65312,#F6B469);outline-offset:2px}.ds-button-primary:active{background:rgb(238 140 50 / 80%)}"
+    },
+    {
+      "name": "Selected menu row",
+      "kind": "nav",
+      "refersTo": "menu-selected",
+      "description": "MenuListView · the whole row, star and arrow share the selection.",
+      "html": "<button type=\"button\" class=\"ds-row\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M8 1l2 4.4 4.8.5-3.5 3.3.9 4.8L8 11.6 3.8 14l.9-4.8L1.2 5.9 6 5.4Z\"/></svg>Favorites<svg class=\"ds-arrow\" width=\"9\" height=\"10\" viewBox=\"0 0 9 10\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M0 0L8.5 5 0 10Z\"/></svg></button>",
+      "css": ".ds-row{color-scheme:light dark;box-sizing:border-box;appearance:none;border:0;margin:0;display:flex;align-items:center;gap:6px;text-align:left;font:14px -apple-system,system-ui,sans-serif;background:#EE8C32;color:#302315;height:21px;width:min(300px,100%);padding:0 26px 0 16px}.ds-arrow{margin-left:auto}.ds-row:hover,.ds-row:active{background:#EE8C32}.ds-row:focus-visible{outline:1px solid #302315;outline-offset:-1px}"
+    },
+    {
+      "name": "Copy · quiet",
+      "kind": "button",
+      "refersTo": "split-quiet",
+      "description": "SplitActionButton · password detail.",
+      "html": "<span class=\"ds-split-quiet\"><button type=\"button\">Copy</button><button type=\"button\" aria-label=\"More actions\"><svg width=\"8\" height=\"6\" viewBox=\"0 0 9 6\" aria-hidden=\"true\"><path d=\"M1 1l3.5 3.5L8 1\" stroke=\"currentColor\" stroke-width=\"1.4\" fill=\"none\"/></svg></button></span>",
+      "css": ".ds-split-quiet{color-scheme:light dark;display:inline-flex;background:light-dark(#FFFFFF,#37302A);border-radius:5px;overflow:hidden;outline:.5px solid color-mix(in srgb,light-dark(#302A24,#FFF6E7) 25%,transparent);outline-offset:-.5px;}.ds-split-quiet button{color-scheme:light dark;box-sizing:border-box;appearance:none;border:0;margin:0;height:20px;background:transparent;color:light-dark(#302A24,#FFF6E7);font:11px -apple-system,system-ui,sans-serif;padding:0 7px}.ds-split-quiet button+button{width:20px;color:light-dark(#70604F,#D4C4B2);border-left:.5px solid color-mix(in srgb,light-dark(#302A24,#FFF6E7) 25%,transparent);padding:0}.ds-split-quiet button:hover{background:color-mix(in srgb,light-dark(#302A24,#FFF6E7) 10%,transparent)}.ds-split-quiet button:focus-visible{outline:1px solid light-dark(#302A24,#FFF6E7);outline-offset:-2px}.ds-split-quiet button:active{background:color-mix(in srgb,light-dark(#302A24,#FFF6E7) 18%,transparent)}"
+    },
+    {
+      "name": "Copy · primary",
+      "kind": "button",
+      "refersTo": "split-primary",
+      "description": "SplitActionButton · generator.",
+      "html": "<span class=\"ds-split-primary\"><button type=\"button\">Copy</button><button type=\"button\" aria-label=\"More actions\"><svg width=\"9\" height=\"6\" viewBox=\"0 0 9 6\" aria-hidden=\"true\"><path d=\"M1 1l3.5 3.5L8 1\" stroke=\"currentColor\" stroke-width=\"1.4\" fill=\"none\"/></svg></button></span>",
+      "css": ".ds-split-primary{color-scheme:light dark;display:inline-flex;background:#EE8C32;border-radius:5px;overflow:hidden;}.ds-split-primary button{color-scheme:light dark;box-sizing:border-box;appearance:none;border:0;margin:0;height:28px;background:transparent;color:#302315;font:12px -apple-system,system-ui,sans-serif;padding:0 10px}.ds-split-primary button+button{width:24px;color:#302315;border-left:.5px solid color-mix(in srgb,#302315 28%,transparent);padding:0}.ds-split-primary button:hover{background:color-mix(in srgb,#302315 10%,transparent)}.ds-split-primary button:focus-visible{outline:1px solid #302315;outline-offset:-2px}.ds-split-primary button:active{background:color-mix(in srgb,#302315 18%,transparent)}"
+    },
+    {
+      "name": "One-time code",
+      "kind": "custom",
+      "refersTo": "one-time-code",
+      "description": "DetailsView · static example of the code and remaining time.",
+      "html": "<button type=\"button\" class=\"ds-code\" aria-label=\"Copy one-time code\">000 000<svg width=\"14\" height=\"14\" viewBox=\"0 0 14 14\" aria-hidden=\"true\"><path d=\"M7 1A6 6 0 1 1 1 7L7 7Z\" fill=\"currentColor\"/></svg></button>",
+      "css": ".ds-code{color-scheme:light dark;box-sizing:border-box;appearance:none;border:0;margin:0;display:inline-flex;align-items:center;gap:8px;padding:5px 14px;min-height:38px;background:light-dark(#FFF6E7,#28231F);color:light-dark(#A65312,#F6B469);font:500 17px \"SF Mono\",ui-monospace,monospace}.ds-code:hover{outline:1px dashed light-dark(#70604F,#D4C4B2);outline-offset:-4px}.ds-code:focus-visible,.ds-code:active{background:rgb(238 140 50 / 20%);outline:1px solid light-dark(#A65312,#F6B469)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "A menu, not a window",
+    "overview": "PasswordPie opens over the app where you need a login. The search field holds keyboard focus\nwhile a single orange row shows where the next keystroke will act. Submenus and details open\nbeside that row so the path back stays visible.\n\nThe keyhole pie carries the identity from the locked form into the menu. Cream and warm charcoal\ngive the two appearances the same character. Let macOS handle window depth and input behavior;\nkeep the contents flat enough to scan in one glance.",
+    "keyCharacteristics": [
+      "**Warm, flat and compact.** Cream and warm charcoal surfaces, one orange accent,\n  hairlines. No metal, seams, bevels or vault-door metaphor.",
+      "**One brand object.** The keyhole pie: a flat orange scalloped pie with a\n  transparent keyhole. No baked-food texture, gradient or shadow.",
+      "**A menu, not a window.** Rows are 21 pt, text is 14 pt, selection is a flat\n  full-width fill, and the keyboard stays in the search field.",
+      "**Native behavior, brand colors.** Secure input, keyboard focus, dialogs,\n  biometrics and appearance changes stay platform-native. Layout and controls stay\n  native; only their colors change. PasswordPie follows light and dark."
+    ],
+    "rules": [
+      {
+        "name": "The Selection Rule",
+        "body": "Use dark ink on orange in both appearances. White on the selection fails text contrast.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "**Do** add a token here and in `Palette.swift` before using a new color.",
+      "**Do** check contrast: at least 4.5:1 for text.",
+      "**Do** keep secrets in SF Mono and labels small."
+    ],
+    "donts": [
+      "**Don't** bring back the silver shield, metal seams, door or dial.",
+      "**Don't** use blue as an accent, or look like 1Password (circle with keyhole, blue).",
+      "**Don't** add a second accent color. Don't use `brand-accent` as text on cream.",
+      "**Don't** add shadows, blurs or gradients beyond the ones listed.",
+      "**Don't** use a web font, emoji or illustrations in the panel."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "f34ca3eba159d01e6de3f8a40f8d674a517dc92ccdeeaebb36332e8ed465aaaf"
+  }
+}
