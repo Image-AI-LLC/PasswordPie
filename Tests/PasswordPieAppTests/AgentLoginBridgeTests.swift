@@ -330,7 +330,7 @@ final class AgentLoginBridgeTests: XCTestCase {
         _ = await task.value
     }
 
-    /// Without Premium the code is not filled and the agent hears why; with Premium it goes in after the form was sent.
+    /// Tests the low-level `bridge.codeAllowed` seam directly (injected in setUp).
     func testTheTwoStepCodeFollowsPremium() async throws {
         try add("GitHub", url: "https://github.com/login", code: true)
         let without = await broker.handle(login("pp://Web/GitHub"), from: caller)
@@ -349,6 +349,20 @@ final class AgentLoginBridgeTests: XCTestCase {
         let answer = await task.value
         XCTAssertEqual(answer.login?.code, .filled)
         XCTAssertFalse(encoded(answer).contains("otp\":{"), "the code itself never goes to the agent")
+    }
+
+    /// With the real default `browserCodeAllowed()` check, agent login fills two-step codes even without Premium.
+    func testDefaultBrowserBridgeFillsTwoStepCodeWithoutPremium() async throws {
+        try add("GitHub", url: "https://github.com/login", code: true)
+        bridge.codeAllowed = { browserCodeAllowed(appPremium: { false }) }
+        reply = "submitted"
+        let task = Task { await self.broker.handle(self.login("pp://Web/GitHub"), from: self.caller) }
+        let filled = await eventually { self.tabAnswers.filter { $0.contains(#""fill""#) }.count == 1 && self.bridge.agentLogin?.result != nil }
+        XCTAssertTrue(filled)
+        let code = bridge.answer(Data(#"{"type":"code","id":4,"url":"https://github.com/"}"#.utf8), from: .chrome, link: 1)
+        XCTAssertTrue(String(decoding: code ?? Data(), as: UTF8.self).contains(#""otp""#))
+        let answer = await task.value
+        XCTAssertEqual(answer.login?.code, .filled)
     }
 
     func testWithoutSubmitTheCodeWaitsForTheSite() async throws {

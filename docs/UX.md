@@ -64,147 +64,105 @@ Use a database with two accounts on one site, so the video shows that the right 
 5. Press the menu shortcut, then press Esc twice to clear the search and close. Press the shortcut again: empty search.
 6. Search again, copy, and wait 10 seconds. Press the shortcut: empty search.
 
-## Premium: two-step codes
+## Premium: AI agent standing permissions
 
-**In one line:** PasswordPie is free to install and free to use. Only two-step codes need Premium (and, in the
-downloaded app, agents' standing permissions that outlast the agent session: see "Do not ask me every time"). You get it
-where you got the app, in the App Store or on passwordpie.com, and nothing ever asks you to sign in: not the app, and
-not the browser extension.
+**In one line:** Personal use of PasswordPie — including two-step codes (TOTP) in the app and browser extensions — is
+free in both channels. Only **AI agents' standing permissions that outlast the agent session** (`8h`, `7d`, `30d`, see
+"Do not ask me every time") in the downloaded app need Premium. You get it on passwordpie.com, and nothing ever asks you
+to sign in inside the app or the browser extension.
 
-### The problem
+### What is free, and what needs Premium
 
-A password manager that also makes your two-step codes saves a trip to your phone at every sign-in. That is the one
-thing worth paying for. Everything else, including storing the secret itself, stays yours for free.
-
-For a while the browser extension had an account of its own: you signed in to it, and it carried Premium to the app.
-That put a sign-in between a click on the toolbar button and your passwords. The extension is a bridge between the
-browser and the app, and nothing more. Whether you have Premium is the app's business alone: it knows, it shows Upgrade
-to unlock on the code's row when you do not, and it sends you to the right place to buy.
-
-### What happens now
-
-The free version does everything except make a code: search, copy, fill, edit, import, Touch ID, pinned windows.
-
-An item with a two-step code still says so. Its "one-time password" row sits under the password and its strength bar,
-with a small lock after its name, six dots where the code would be, and an **Upgrade to unlock** button. The row is as
-tall as a live code's, so nothing moves when Premium arrives. Clicking the row or the button opens a small Premium
-window. VoiceOver reads the row as locked and included with Premium.
-
-Where Premium comes from depends on where the app came from.
+- **Mac App Store app:** pure free app with **no in-app purchases**, no Premium pane in Preferences, and no paywall.
+  Because AI agent access is direct-download only, every feature in the Mac App Store edition — including two-step
+  codes (`⌥⌘C`, editor preview, QR scanning, and Safari auto-fill) — is free.
+- **Downloaded app (DMG):** every personal desktop feature (including two-step codes in the app, Safari, and Chrome),
+  one-time agent approvals (`Allow Once`), `"this agent session"` standing grants, and saving secrets (`passwordpie save`)
+  are free. **PasswordPie Premium** (`$29` lifetime or `$10/year`, bought on passwordpie.com) unlocks only AI agents'
+  standing permissions longer than a single session (`8 hours`, `7 days`, `30 days`), including cross-Mac approvals (`7d`,
+  `30d`).
 
 | | App Store app | Downloaded app |
 |---|---|---|
-| Premium comes from | A purchase on your Apple Account, or activation from passwordpie.com | Activation from passwordpie.com, where you buy it |
-| Upgrade to unlock, on a code's row, opens | The plans, bought through Apple | The Premium window, whose **Get Premium** opens passwordpie.com |
+| Two-step codes (TOTP) | Free (in app and Safari) | Free (in app, Safari, and Chrome) |
+| Premium | None on macOS (pure free app, no IAP) | Activation from passwordpie.com, for AI agent standing permissions (`8h`, `7d`, `30d`) |
 | Signing in | Never. There is no account in this version. | Only on passwordpie.com, to buy and to press Activate. Never in the app or the browser extension. |
 | What the app sends over the network | Nothing | Nothing. Its separate updater asks GitHub for a newer version once a week: see [Updates that install themselves](#updates-that-install-themselves) |
 
-| Plan | What you pay |
+| Plan (direct download) | What you pay |
 |---|---|
-| Lifetime | One payment, in your local currency. |
-| Yearly | A subscription that renews each year until you cancel it. |
+| Lifetime | One payment (US$29). |
+| Yearly | A subscription (US$10/year) that renews each year until you cancel it. |
 
-The downloaded app needs Premium for codes. This replaces the decision of 2026-11-05 that its codes were free for everyone
-(see "Premium" in [CHANNELS.md](CHANNELS.md) for the switch that brings that back). Neither app has a sign-in: the
-downloaded one gave it up on 2026-11-10, and the browser extension gave up its own on 2026-11-11, so the two differ only
-in how Premium is bought.
+Updated 2026-12-30: this replaces earlier decisions that required Premium for two-step codes. Neither app has a
+sign-in: the downloaded one gave it up on 2026-11-10, and the browser extension gave up its own on 2026-11-11.
 
-### The App Store app: no account
+### Activation from passwordpie.com (direct download)
 
-A password manager that keeps everything on your Mac should not need an account, so this version has none. It has no
-sign-in, it asks for no email, and it never talks to passwordpie.com.
+The downloaded app has no sign-in and cannot sell through Apple. Premium is bought on passwordpie.com and reaches this
+Mac by activation:
 
-1. Press a plan. Apple's purchase sheet opens. Confirm.
-2. The codes appear: the row in an open popover or pinned window turns into a live code. There is nothing to relaunch and
-   nothing to type in.
-
-Apple remembers the purchase. On another Mac with the same Apple Account, Premium is already there; Restore Purchases asks
-Apple again if it has not arrived. An Ask to Buy approval unlocks the codes by itself. All of it works offline once Apple
-has told this Mac about the purchase.
-
-### Activation from passwordpie.com, in either app
-
-If you already have Premium on passwordpie.com, you do not pay again. The website does the signing in, and the app only
-receives the result.
-
-1. On passwordpie.com, signed in, open Settings > Premium and press **Activate**.
-2. Your browser asks to open PasswordPie. Allow it.
-3. The Premium window opens and says Premium is on through November 9, 2027. The codes are unlocked. (The App Store app
-   says "Premium is on through November 9, 2027."; the downloaded app shows that date in its status and confirms "The
-   activation link worked.")
-
-The app checks the signature on what it received, without going online. Activation lasts a year, or until your Premium
-ends if that is sooner, for every plan, lifetime included. Press the button again to renew it; you never need to wait for
-it to run out.
-
-The App Store app never mentions the website, because App Store rules do not allow it to point elsewhere to buy. In it, a
-link that is damaged or out of date says "This activation link is not valid or has run out." and changes nothing. The
-downloaded app says which: "This activation link has run out." or "This activation link is not valid.", each followed by
-"Press Activate on passwordpie.com for a new one."
-
-### The downloaded app
-
-The downloaded app has no sign-in either, and it cannot sell through Apple. Premium is bought on passwordpie.com and
-reaches this Mac by activation, the same one as above:
-
-1. On a locked code's row, press **Upgrade to unlock**. The Premium window opens. **Get Premium** opens passwordpie.com to buy,
-   once or yearly; **Redeem a Key** opens passwordpie.com/redeem.
+1. In Preferences > Premium, or when picking a standing permission longer than `"this agent session"` (`8h`, `7d`,
+   `30d`), the Premium window opens. **Get Premium** opens passwordpie.com to buy, once or yearly; **Redeem a Key**
+   opens passwordpie.com/redeem.
 2. After the payment or the key, the page shows **Activate**. Press it and allow the browser to open PasswordPie.
-3. The Premium window says Premium is on, and until when. The codes are unlocked, in the app and in the browser.
+3. The Premium window says Premium is on, and until when. Standing permissions longer than a session (`8h`, `7d`,
+   `30d`) are unlocked.
 
-It lasts a year and needs no browser extension. To renew it, or to bring Premium to another Mac, press Activate in your
-account settings on passwordpie.com.
+The app checks the Ed25519 signature on what it received, without going online. Activation lasts a year, or until your
+Premium ends if that is sooner, for every plan, lifetime included. Press **Activate** again to renew it, or to bring
+Premium to another Mac; you never need to wait for it to run out.
+
+A link that is damaged or out of date says: "This activation link has run out." or "This activation link is not valid.",
+each followed by "Press Activate on passwordpie.com for a new one."
 
 The Premium window says what this Mac has and what to do next:
 
 | What this Mac has | The Premium window says |
 |---|---|
-| Nothing | "Free", what Premium gives, **Get Premium** and **Redeem a Key**, then "Already have Premium? Press Activate in your account settings on passwordpie.com." and **Open Account Settings** |
-| An activation | "Premium is on. Activated through November 9, 2027. To renew it, press Activate in your account settings on passwordpie.com again, at any time." and **Open Account Settings**. In its last 30 days, also: "Premium on this Mac ends on November 9, 2027. Renew it before then to keep your two-step codes." |
+| Nothing | "Free", what Premium gives (agents' standing permissions longer than the agent session), **Get Premium** and **Redeem a Key**, then "Already have Premium? Press Activate in your account settings on passwordpie.com." and **Open Account Settings** |
+| An activation | "Premium is on. Activated through November 9, 2027. To renew it, press Activate in your account settings on passwordpie.com again, at any time." and **Open Account Settings**. In its last 30 days, also: "Premium on this Mac ends on November 9, 2027. Renew it before then to keep your agents' standing permissions." |
 | The activation ran out | "Premium is off. The activation from passwordpie.com ended on November 9, 2027. Press Activate in your account settings to renew it." and the choices of "Nothing" |
 
 ### What the shortcuts do
 
 A shortcut for a code never does nothing, and it never empties your clipboard.
 
-| What you press | With Premium | Without Premium |
-|---|---|---|
-| ⌥⌘C in the menu, on an item with a code | Copies the code, closes the menu | Closes the menu, opens the Premium window. The clipboard is unchanged. |
-| ⌥⌘C with a pinned window, in any app | Copies the code | Opens the Premium window. The clipboard is unchanged. |
-| ⌥⌘C on an item with no code | Nothing to copy, same as before | Nothing to copy, same as before |
-| ⌥Return, ⇧Return (Open and Fill, Fill) | Types the username and password | Types the username and password |
+| What you press | Behavior (both channels, free) |
+|---|---|
+| ⌥⌘C in the menu, on an item with a code | Copies the code, closes the menu |
+| ⌥⌘C with a pinned window, in any app | Copies the code |
+| ⌥⌘C on an item with no code | Nothing to copy, same as before |
+| ⌥Return, ⇧Return (Open and Fill, Fill) | Types the username and password |
 
 Fill never types a code, on either version.
 
 ### Your data stays yours
 
-Going free or letting a subscription end never touches your database. The secret stays in the KeePass
-file exactly as it was, and saving keeps it. Import brings codes in too. You can still add or change a secret in the
-item editor, and other KeePass apps can still read it. Get Premium again and the codes come back.
+Letting a subscription end never touches your database. All secrets stay in the KeePass file exactly as they were,
+two-step codes keep working for free, and any agent standing permissions longer than a session stay listed until Premium
+is renewed.
 
 ### Offline
 
-**App Store app.** Nothing here needs a connection. Apple's record of a purchase is on this Mac, and an activation is
-checked by its signature.
+Both apps stay offline for Premium checks. In the direct download, an activation is signed by passwordpie.com and
+checked locally on the Mac, so it lasts its year with no connection at all.
 
-**Downloaded app.** The app never goes online either. An activation is signed by passwordpie.com; the app checks the
-signature itself, so it cannot be made up, and it lasts its year with no connection at all.
+### When Premium ends (direct download)
 
-### When Premium ends
+- **Yearly runs out or is cancelled.** Standing permissions longer than a session pause when the paid year ends;
+  two-step codes and `"this agent session"` keep working.
+- **An activation runs out.** Standing permissions longer than a session pause on that date until you press Activate
+  again.
+- **A refund on passwordpie.com.** An activation already in the app cannot be taken back, because the app never talks to
+  the site; it stops counting on the date it shows, and the site gives no new one.
 
-- **Yearly runs out or is cancelled.** Codes lock when the paid year ends.
-- **Apple refunds a purchase.** The App Store app locks the codes as soon as Apple tells this Mac.
-- **An activation runs out.** Codes lock on that date, unless a purchase through Apple is also there.
-- **A refund on passwordpie.com.** An activation already in either app cannot be taken back, because the app never talks
-  to the site; it stops counting on the date it shows, and the site gives no new one.
-
-The app keeps no Premium flag of its own. What can unlock codes is Apple's verified purchase, or a signed activation,
-and only while its signature checks and it has not run out.
+The app keeps no Premium flag of its own. What unlocks standing permissions longer than a session is a signed activation
+whose signature checks and that has not run out.
 
 ### Preferences
 
-**App Store app:** a Premium pane with what you have and until when, the plans you can still buy, Restore Purchases and
-Manage Subscription. If you hold both plans, it reminds you that the yearly one keeps renewing until you cancel it.
+**App Store app:** no Premium pane in Preferences (pure free app).
 
 **Downloaded app:** a Premium pane with the words and buttons of the Premium window. No sign-in, no email, no Sign Out.
 
@@ -212,36 +170,24 @@ Manage Subscription. If you hold both plans, it reminds you that the yearly one 
 
 | What happened | What you see |
 |---|---|
-| The App Store cannot be reached, or lists no plans | "The App Store did not return the plans", and Try Again |
-| A purchase needs approval, such as Ask to Buy | "Waiting for approval". Premium unlocks by itself when it is approved. |
-| You cancel the purchase | "Purchase cancelled." The plans stay. |
-| The purchase fails | The reason from the App Store. The plans stay. |
-| You already own the plan | The plan says "Owned" and cannot be bought twice. |
-| Restore finds nothing | "No purchases to restore on this Apple Account." |
-| An activation link is damaged or out of date (App Store app) | "This activation link is not valid or has run out." |
 | An activation link has run out (downloaded app) | "This activation link has run out. Press Activate on passwordpie.com for a new one." |
 | An activation link is damaged, or is not an activation (downloaded app) | "This activation link is not valid. Press Activate on passwordpie.com for a new one." |
 
+*(Existing StoreKit code and `AppStorePremiumStore` remain intact and unit-tested for future iOS / Universal Pro
+reconnection, but are inactive and hidden in the macOS App Store build.)*
+
 ### Demo script
-
-Use a database with one login that has a two-step code. For the App Store app, a sandbox Apple Account.
-
-1. Press the menu shortcut, search for the login, and press → to open its details. The row shows the lock, six dots and Upgrade to unlock.
-2. Copy something else to the clipboard. Press ⌥⌘C. The Premium window opens with the plans, and no sign-in anywhere.
-   Paste: your clipboard is unchanged.
-3. Pin the login with ⌘O. Buy Lifetime. The window closes, and the pinned window now shows a live code with its countdown.
-4. Press ⌥⌘C and paste the code.
-5. Turn Wi-Fi off and press ⌥⌘C again. The code still copies.
-6. Activation from the website: on a Mac with no purchase, press Activate on passwordpie.com and allow the browser to open
-   PasswordPie. The window says Premium is on, and the codes unlock.
 
 For the downloaded app (`make install`, or a debug build in a bundle signed the same way: only those trust the test key):
 
-1. Press ⌥⌘C on the login: the Premium window opens with Get Premium, Redeem a Key and Open Account Settings. No sign-in
-   anywhere.
-2. Open an activation link (`node Scripts/mint-activation-link.mjs`): the window says Premium is on through a date a year
-   away. Press ⌥⌘C: the code copies.
-3. Quit the browser and PasswordPie, open PasswordPie again: still on.
+1. Open an item with a two-step code: the live code and countdown show immediately, and `⌥⌘C` copies it — no Premium
+   needed.
+2. Trigger an agent `run` request and open the lasting-grant menu: `"This agent session"` is free, while `8 hours`,
+   `7 days`, and `30 days` say Premium and open the Premium window with Get Premium, Redeem a Key and Open Account
+   Settings.
+3. Open an activation link (`node Scripts/mint-activation-link.mjs`): the window says Premium is on through a date a year
+   away. Longer standing permissions now work.
+4. Quit the browser and PasswordPie, open PasswordPie again: still on.
 
 ## The newest password wins
 
@@ -786,10 +732,10 @@ extension in Chrome. Turn off Wi-Fi.
 2. Turn Wi-Fi back on and open the smaller site in Chrome. Press `⌘\`: its row now shows the site's logo.
 3. Quit PasswordPie and open it again: the logo is still there.
 
-## Premium in the browser
+## Two-step codes in the browser
 
-**In one line:** with Premium, the two-step code fills itself on the page after the password, so a sign-in with a code
-is one Return.
+**In one line:** the two-step code fills itself on the page after the password for free, so a sign-in with a code is one
+Return.
 
 ### The problem
 
@@ -806,8 +752,9 @@ again, find the item and copy its code.
 The code also fills when it is on the same page as the password. It fills once per Return; if the site rejects it, copy
 a fresh one from the panel.
 
-The extension has no account and no sign-in. It asks PasswordPie on this Mac for the code, and the app answers when it
-has Premium: a purchase in the App Store version, an activation in the downloaded one (see "Premium: two-step codes").
+The extension has no account and no sign-in. It asks PasswordPie on this Mac for the code, and current builds always
+return it for free when the vault is unlocked and the pending code matches the site (`browserCodeAllowed()` returns
+`true`).
 
 ### The toolbar button
 
@@ -824,17 +771,16 @@ Right-click the button for the rest. These lines are above the browser's own (Pi
 The same scan is in the page's own right-click menu, as **Scan QR code with PasswordPie**, so you can right-click the QR
 code itself.
 
-### Without Premium
+### Older Mac app versions
 
-The username and password still fill. On the code page, a small note appears in the corner for 8 seconds:
-"PasswordPie Premium fills two-step codes for you. Upgrade". It takes no focus and fills nothing. **Upgrade** opens the
-Premium window of PasswordPie on this Mac, the one a locked code's row opens: the plans in the App Store version, Get
-Premium on passwordpie.com in the downloaded one. The extension itself links to no shop, and is the same in both.
+To keep backward compatibility with older app versions (0.2.0 / 0.3.0), the extension still handles `"premium": false`
+by showing a small note in the corner for 8 seconds: "PasswordPie Premium fills two-step codes for you. Upgrade".
+Current builds never send `"premium": false`.
 
 ### Privacy
 
 - The code is made on your Mac when the page asks for it, goes only to that page, and is never saved or logged.
-- The extension knows nothing about Premium. It asks for the code, and gets one or does not.
+- The extension knows nothing about Premium. It asks for the code, and gets it.
 - The extension stores nothing in the browser: no account, no session, no token.
 
 ### Demo script
@@ -842,14 +788,12 @@ Premium on passwordpie.com in the downloaded one. The extension itself links to 
 Use the demo pages (`node extension/dev/mock-site.mjs`, then `pnpm build:chrome`) and a database item "Demo" with website
 `http://localhost:8787`, username `ada`, any password, and two-step code
 `otpauth://totp/Demo:ada?secret=JBSWY3DPEHPK3PXP&issuer=Demo`. Build the app with `make install` (or a debug build in a
-bundle signed the same way: the bridge checks signatures); only those trust the test key.
+bundle signed the same way: the bridge checks signatures).
 
 1. Click the toolbar button: the PasswordPie panel opens over the browser. No popup.
-2. Open `http://localhost:8787/demo/login`, press `⌘\`, Return on Demo, then Sign In. The code page shows six empty
-   boxes and the note in the corner. Click Upgrade in the note: the Premium window of PasswordPie opens.
-3. Open an activation link (`node Scripts/mint-activation-link.mjs`): the window says Premium is on.
-4. Repeat 2: the six boxes fill. Press Verify: "Welcome back, Sam".
-5. Right-click the toolbar button: Scan QR code on this page and Open passwordpie.com (Safari: the scan only).
+2. Open `http://localhost:8787/demo/login`, press `⌘\`, Return on Demo, then Sign In. The code page shows six boxes and
+   fills them automatically without needing Premium. Press Verify: "Welcome back, Sam".
+3. Right-click the toolbar button: Scan QR code on this page and Open passwordpie.com (Safari: the scan only).
 
 ## A new database says what to do next
 
@@ -927,17 +871,16 @@ editor. Most people gave up and used their phone.
 
 If PasswordPie is locked, it asks you to unlock first, then shows the window. Nothing is saved until you press Add.
 
-A scan that finds nothing to hand over says why in a small note in the corner of the page, for 8 seconds, like the note
-about Premium. When the page cannot show a note (a browser page, such as Settings), the toolbar button carries a "!" for
-a few seconds and its tooltip says why.
+A scan that finds nothing to hand over says why in a small note in the corner of the page, for 8 seconds. When the page
+cannot show a note (a browser page, such as Settings), the toolbar button carries a "!" for a few seconds and its tooltip
+says why.
 
 **From a screenshot or an image, in the item editor.** Press ⌃⇧⌘4 and drag over the QR code: macOS copies it to the
 clipboard. In the item's editor, click the QR button at the end of the **One-time password** row. The row fills in, and
 the current code shows under it. The button's menu also has **Choose Image…**. You can also drag an image (or its file)
 onto the row, or paste it into the field with ⌘V. A copied `otpauth://` link works the same way.
 
-Scanning and saving the secret is free. Seeing the code needs Premium: without it, the window and the editor show the
-code row locked, six dots and **Upgrade to unlock**, as an item's details do.
+Scanning, saving the secret, and viewing the live code are all free in both channels.
 
 ### Replacing a code
 
@@ -1637,7 +1580,6 @@ details the copy puts the menu away, as it always did; a pinned window stays.
 - **Previous passwords** have two buttons, Restore and Copy, and neither is the main one. A click on the row does
   nothing; press the button you mean.
 - **Strength, tags and the change-password row** hold nothing to copy and get no outline.
-- **A one-time password without Premium** gets the outline too; the click opens Premium, as its button does.
 - **macOS 14.** The outline is there, but while another app is in front the first click on a field's text is still
   dropped, as before; the button takes it. macOS 15 and later take the click anywhere in the field.
 
@@ -2129,12 +2071,12 @@ scrolling past everything else, and each new feature made the page longer.
 | Browsers | The Chrome and Safari extensions, and, in the downloaded app, reading Chrome's saved passwords |
 | Agents | In the downloaded app only: which database serves agents and whether it stays unlocked, what AI agents on this Mac may ask for, their standing permissions and what they did ("Agents use a secret without seeing it") |
 | Import | "Import with a guide" |
-| Premium | What you have, and the ways to get it |
+| Premium | In the downloaded app only: what you have, and the ways to get it (for AI agent standing permissions longer than a session) |
 
 - Preferences opens on General, or on the pane you were sent to: Import Passwords… opens Import, Browser Extensions…
   and Sync Chrome Passwords… open Browsers.
 - While the window stays open it keeps the pane you chose. A window opened again starts on General.
-- Premium is the last pane of the list, drawn as the others are.
+- In the downloaded app, Premium is the last pane of the list, drawn as the others are. The App Store build omits it.
 - The selected pane has a light orange wash and an orange symbol. The flat orange fill is kept for the menu's
   selected row and for the one main button of a page.
 - Settings sit on the window itself, under a section name and a thin line, with thin lines between them. There are
@@ -2147,7 +2089,8 @@ scrolling past everything else, and each new feature made the page longer.
 
 ### When it does not apply
 
-- **About** is still its own window, and so is the Premium window a locked code opens.
+- **About** is still its own window, and so is the Premium window opened from a standing-permission menu in the
+  downloaded app.
 - **The settings themselves** did not change: the same switches do the same things. Two texts are shorter: the
   line under the shortcut shows only while recording or when the shortcut is unavailable, and Updates says in two
   sentences what the updater does. A build that is not a release shows one small line instead of the Updates group.
@@ -2512,9 +2455,9 @@ to the model.
 4. The agent hears `submitted` (or `filled`) with the item's title, username and websites, and checks the page for
    whether the site accepted it. The password never leaves PasswordPie and the browser.
 
-Two-step code: if the account has one and this Mac has Premium, the code goes into the code field when the site shows it,
-exactly as when you fill it yourself. Without Premium the code is not filled; the page shows the usual note with Upgrade,
-and the agent hears "two-step code not filled: needs PasswordPie Premium".
+Two-step code: if the account has one, the code goes into the code field when the site shows it — for free, without
+needing Premium — exactly as when you fill it yourself. Only standing login permissions longer than `"this agent
+session"` (`8h`, `7d`, `30d`) require Premium.
 
 ### The approval window
 

@@ -25,7 +25,7 @@ nothing stretched. Each scene starts on a beat with a hard cut (on its first fra
 | Time | Beats | Scene |
 |---|---|---|
 | 0–0.55 s | 1 | The cover: <0.5 s, "From Return to a filled sign-in. A heartbeat takes longer.", the Return key and the two filled fields. It is the first frame, whole, so the video starts as the thumbnail that was clicked; the demo cuts in on the first beat. |
-| 0.55–4.4 s | 7 | "⌘\\, then Return." One stretch of real time: the page, ⌘\\, the panel with FERNWAY.EXAMPLE on top, Return, filled at 2.2 s, Return (Sign in), and the two-step code fills itself on the next page at 3.3 s (Premium; a label beside it says so) and stays for two beats. From the cut to the code: 2.75 s. Beside the headline a counter runs from Return and stops on the frame the fields fill in, on 0.45 s; the only words with it are "Return → both fields filled". |
+| 0.55–4.4 s | 7 | "⌘\\, then Return." One stretch of real time: the page, ⌘\\, the panel with FERNWAY.EXAMPLE on top, Return, filled at 2.2 s, Return (Sign in), and the two-step code fills itself on the next page at 3.3 s (a label beside it says so) and stays for two beats. From the cut to the code: 2.75 s. Beside the headline a counter runs from Return and stops on the frame the fields fill in, on 0.45 s; the only words with it are "Return → both fields filled". |
 | 4.4–6.6 s | 4 | The whole sign-in from the first key, side by side on the same page: typing it at about 40 words a minute (11.7 s; shown 7× faster, marked) and PasswordPie in real time (⌘\\, Return, filled at 5.5 s: 1.0 s), with bars on one scale. PasswordPie is done while the typing, seven times faster than it was, has a third still to go. |
 | 6.6–8.8 s | 4 | End card: on the left PasswordPie, Password Manager for Mac, with a Chrome extension, passwordpie.com; on the right <0.5 s, from Return to a filled sign-in, a heartbeat takes longer. |
 
@@ -156,11 +156,10 @@ defaults write $D panelTopLeft -string "{445, 716}"   # the panel right beside t
 
 # 3. Quit the installed PasswordPie and PasswordPie Dev (either holds ⌘\ and the extension's socket; with PasswordPie
 #    running, this one would ask to take over), start this one, and unlock it:
-#    ⌘\, type pie-demo-only, Return. Then Premium, with the test key that only make install builds trust:
+#    ⌘\, type pie-demo-only, Return.
 osascript -e 'tell application id "com.passwordpie" to quit'
 osascript -e 'tell application id "com.passwordpie.dev" to quit'    # an error here only says it is not installed
 open -a "$A"
-open -a "$A" "$(node ../../../Scripts/mint-activation-link.mjs 3)"
 
 # 4. The demo site on https://fernway.example (127.0.0.1:8443, a self-signed key that only this Chrome accepts).
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/key.pem" -out "$W/cert.pem" -days 30 \
@@ -179,10 +178,7 @@ for t in fill twostep typing quick; do node record.mjs take $t takes; done
 node build.mjs
 ```
 
-Afterwards: quit the promo app and Chrome, `defaults delete com.passwordpie.promo`, remove the test activation
-(`security delete-generic-password -s com.passwordpie.dev.account -a activation`: the build keeps it where an installed
-PasswordPie Dev does, so check before activating that no such item exists. Do not read it back with `security … -w`: that
-puts a keychain password prompt on the screen), and open the app you use again, which
+Afterwards: quit the promo app and Chrome, `defaults delete com.passwordpie.promo`, and open the app you use again, which
 writes its own Chrome host manifest back.
 
 Things that bit:

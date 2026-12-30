@@ -38,7 +38,7 @@ enum PreferencesPane: String, CaseIterable, Identifiable {
         case .browsers: return "Filling sign-in forms in your browser."
         case .agents: return "AI agents on this Mac using secrets you approve."
         case .importPasswords: return "Bring your passwords from a browser or another password manager."
-        case .premium: return "Two-step codes."
+        case .premium: return "Standing permissions for AI agents."
         }
     }
 
@@ -169,6 +169,12 @@ struct PreferencesView: View {
                 #else
                 return false
                 #endif
+            case .premium:
+                #if PP_DIRECT
+                return true
+                #else
+                return false
+                #endif
             default: return true
             }
         }
@@ -278,7 +284,9 @@ struct PreferencesView: View {
                 ImportPane(flow: importFlow, session: session)
             }
         case .premium:
+            #if PP_DIRECT
             section("Premium") { PremiumPreferencesSection(store: session.premium) }
+            #endif
         }
     }
 

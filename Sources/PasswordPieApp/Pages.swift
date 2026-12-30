@@ -933,7 +933,7 @@ struct OTPInputField: NSViewRepresentable {
     }
 }
 
-/// The code the editor's field would give, under it. Observes Premium, so it unlocks the moment Premium arrives.
+/// The code the editor's field would give, under it. Two-step codes are free in both channels.
 private struct OneTimeCodePreview: View {
     @ObservedObject var session: VaultSession
     @ObservedObject var premium: PremiumStore

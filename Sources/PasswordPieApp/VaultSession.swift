@@ -1645,8 +1645,9 @@ final class VaultSession: ObservableObject {
     }
 
     /// Whether this user can get `entry`'s one-time code. The only way to the code settings in the app.
+    /// Two-step codes are free in both distribution channels.
     func oneTimeCodeAccess(for entry: VaultEntry) -> OneTimeCodeAccess {
-        OneTimeCodes.access(for: entry, hasPremium: premium.hasPremium)
+        OneTimeCodes.access(for: entry, hasPremium: true)
     }
 
     /// Opens the plans, or if the store has not answered yet, waits for it and then runs `action` for someone who has Premium.

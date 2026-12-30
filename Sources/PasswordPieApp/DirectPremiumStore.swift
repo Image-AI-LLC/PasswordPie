@@ -25,9 +25,11 @@ enum DirectPremiumActivity: Equatable {
     }
 }
 
-/// Who has Premium in the direct channel: an activation link from the website, where Premium is bought. The app signs in
-/// to nothing and asks no site; it trusts the signature on what it holds, never the sender. The browser extension brings
-/// nothing. The rules are `DirectPremium` in PasswordPieCore. The App Store channel has `AppStorePremiumStore` instead.
+/// Who has Premium in the direct channel: an activation link from the website, where Premium is bought. In the direct
+/// channel, Premium gates AI agent standing permissions longer than a single session (`8h` / `7d` / `30d`). The app
+/// signs in to nothing and asks no site; it trusts the signature on what it holds, never the sender. The browser
+/// extension brings nothing. The rules are `DirectPremium` in PasswordPieCore. The App Store channel has
+/// `AppStorePremiumStore` instead.
 @MainActor
 final class DirectPremiumStore: ObservableObject {
     @Published private(set) var premium = DirectPremium()
@@ -40,8 +42,6 @@ final class DirectPremiumStore: ObservableObject {
     private let secrets: SecretStore
     private let verifyActivation: TokenCheck
     private let vault: ActivationVault
-    /// The direct channel's switch (`directChannelCodesAreFree`). Codes in the app only; never the browser.
-    private let freeCodes: Bool
     let now: () -> Date
     private var started = false
     private var loaded = false
@@ -52,13 +52,11 @@ final class DirectPremiumStore: ObservableObject {
     init(
         secrets: SecretStore,
         verifyActivation: @escaping TokenCheck,
-        now: @escaping () -> Date = Date.init,
-        freeCodes: Bool = false
+        now: @escaping () -> Date = Date.init
     ) {
         self.secrets = secrets
         self.verifyActivation = verifyActivation
         self.now = now
-        self.freeCodes = freeCodes
         vault = ActivationVault(secrets: secrets, verify: verifyActivation)
         // Nothing is read from the keychain until `start()` or a token arrives, so a store made and thrown away never
         // touches it.
@@ -69,9 +67,11 @@ final class DirectPremiumStore: ObservableObject {
     }
 
     /// Read at every use, so an activation stops counting the moment it ends, even with no event.
-    var hasPremium: Bool { freeCodes || ownPremium }
+    /// In the direct channel, Premium purely gates AI agent standing permissions longer than a single session
+    /// (`8h` / `7d` / `30d`). Personal desktop use, including two-step codes, is free.
+    var hasPremium: Bool { ownPremium }
 
-    /// What this Mac holds, whatever the direct channel's switch says. What the browser bridge uses.
+    /// What this Mac holds from an offline-signed activation link.
     var ownPremium: Bool { premium.grantsPremium(at: now()) }
 
     var status: DirectPremiumStatus { premium.status(at: now()) }

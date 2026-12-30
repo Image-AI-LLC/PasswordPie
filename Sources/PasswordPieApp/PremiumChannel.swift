@@ -2,13 +2,6 @@ import Foundation
 import PasswordPieCore
 
 #if PP_DIRECT
-/// **The direct channel's switch.** False: two-step codes need Premium, as in the App Store app (the user's decision of
-/// 2026-11-08, replacing "codes are free in the direct app" of 2026-11-05). Set it to true to make codes in the app free
-/// again for everyone; the browser extension still needs Premium (`appHasPremium()` ignores the switch).
-let directChannelCodesAreFree = false
-#endif
-
-#if PP_DIRECT
 typealias PremiumStore = DirectPremiumStore
 #else
 typealias PremiumStore = AppStorePremiumStore
@@ -33,8 +26,7 @@ enum PremiumChannel {
     static func makeStore(secrets: SecretStore? = nil) -> PremiumStore {
         let store = PremiumStore(
             secrets: secrets ?? KeychainSecrets(service: keychainService),
-            verifyActivation: { EntitlementToken.verifyActivation($0, now: $1) },
-            freeCodes: directChannelCodesAreFree
+            verifyActivation: { EntitlementToken.verifyActivation($0, now: $1) }
         )
         if live == nil { live = store }
         return store
@@ -57,8 +49,8 @@ enum PremiumChannel {
     #endif
 }
 
-/// **The seam the browser bridge asks:** true when this Mac has Premium of its own. App Store channel: a purchase or an
-/// activation. Direct channel: an activation; the free-codes switch does not count.
+/// **The seam that checks whether this Mac has Premium of its own** (used in the direct channel for AI agent standing
+/// permissions longer than a single session: `8h` / `7d` / `30d`).
 @MainActor
 func appHasPremium() -> Bool {
     #if PP_DIRECT
@@ -68,10 +60,10 @@ func appHasPremium() -> Bool {
     #endif
 }
 
-/// Whether a two-step code may go to the browser (docs/ACCOUNTS.md, "Who decides"): only when this Mac has Premium of its
-/// own. The browser extension has no account and carries no proof, so nothing it sends can change the answer.
-/// `directChannelCodesAreFree` does not count.
+/// Whether a two-step code may go to the browser: always true, because two-step codes are free in both channels
+/// (Safari and Chrome). Kept as a function so callers and tests preserve the boundary.
 @MainActor
 func browserCodeAllowed(appPremium: @MainActor () -> Bool = appHasPremium) -> Bool {
-    appPremium()
+    _ = appPremium
+    return true
 }

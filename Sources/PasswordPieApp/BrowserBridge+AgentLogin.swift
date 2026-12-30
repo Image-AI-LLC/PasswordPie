@@ -4,7 +4,7 @@ import PasswordPieAgent
 import PasswordPieCore
 
 /// One agent login between the owner's Allow and the agent's answer: the pending fill waits for a tab of its site, then
-/// for the tab to say how it went, then, when the account has a two-step code and this Mac has Premium and the form was
+/// for the tab to say how it went, then, when the account has a two-step code and the form was
 /// sent, for the code to go in. Holds no credential. See docs/AGENTS.md, "Website login".
 @MainActor
 final class AgentLoginWait {
@@ -311,7 +311,7 @@ final class AgentLoginBridge: AgentBrowserLogins {
 
     func loginCodePlan(_ item: AgentItem) -> AgentLoginCodePlan {
         guard let entry = session.agentEntry(item), OneTimeCodes.hasCode(entry) else { return .none }
-        // The bridge's own check, the one the page's code request meets: this Mac's Premium, as for people.
+        // The bridge's own check, the one the page's code request meets (always allowed for free TOTP).
         return bridge.codeAllowed() ? .fill : .needsPremium
     }
 

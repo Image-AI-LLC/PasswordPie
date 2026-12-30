@@ -12,26 +12,27 @@ no extension in the Chrome Web Store ever had it (the store has 0.1.0, from befo
 
 ## What is free and what is Premium
 
-| Free | Premium |
+| Free (both channels) | Premium (direct download only) |
 |---|---|
-| Fill the username and password from the panel, on this site or a new tab | Fill the two-step code (TOTP) into the page, including on the next step after the password |
-| The accounts for this site at the top of the panel | Later Premium features in the browser, such as saving new passwords |
+| Fill the username and password from the panel, on this site or a new tab | AI agents' standing permissions longer than a single session (`8h`, `7d`, `30d`), including cross-Mac approvals (`7d`, `30d`) — see [AGENTS.md](AGENTS.md) |
+| Fill the two-step code (TOTP) into the page, including on the next step after the password | |
+| The accounts for this site at the top of the panel | |
 | The toolbar button, its right-click menu, and scanning a two-step QR code | |
 
-Premium is bought where the app came from: through Apple in the App Store app, on passwordpie.com for the downloaded
-app, which then takes it as an activation (`passwordpie://activate`). Both are in [CHANNELS.md](CHANNELS.md).
+Two-step codes (TOTP) are free in both channels — in the app and in the browser extension. The Mac App Store build is a
+pure free app with no in-app purchases and no AI agent access. For the direct download, Premium is bought on
+passwordpie.com and activated on the Mac with `passwordpie://activate` ([CHANNELS.md](CHANNELS.md)).
 
 ## Who decides
 
-The extension's source is public, so anything it decided could be patched out. It decides nothing. The **app** decides
-whether a code may go to the browser, and it reads nothing from the request to do so (`browserCodeAllowed` in
-`PremiumChannel.swift`):
+The extension's source is public, so anything it decided could be patched out. It decides nothing about permissions or
+codes:
 
-- A code goes to the browser when this Mac has Premium of its own (`appHasPremium()`): a purchase or an activation in the
-  App Store channel, an activation in the direct channel.
-- Nothing else counts: not the direct channel's free-codes switch (`directChannelCodesAreFree`), and nothing an extension
-  sends. A `code` request has no field for a proof of Premium, and the app knows no message that hands one over
-  (`BridgeUpgradeTests`, `BridgePremiumTests`, `BrowserCodeAccessTests`).
+- **Two-step codes in the browser:** `browserCodeAllowed()` in `PremiumChannel.swift` always returns `true`. Every user
+  in both channels receives two-step codes when the vault is unlocked and the pending code matches the site.
+- **Agent standing permissions (direct download only):** checked by `appHasPremium()` (an offline-signed activation in
+  this Mac's keychain). Nothing an extension or agent request sends counts (`BridgeUpgradeTests`, `BridgePremiumTests`,
+  `BrowserCodeAccessTests`).
 
 ## Codes over the bridge
 
@@ -42,24 +43,24 @@ The full messages are in [BROWSER_EXTENSION.md](BROWSER_EXTENSION.md), "`code`".
    is computed yet.
 2. The extension watches that tab's frames of that origin for a code field, on this page and on the next one.
 3. When one appears, the extension sends `code` with the tab's origin, and nothing else.
-4. The app checks, in order: unlocked, a pending code for that browser and site, not expired, Premium ("Who
-   decides"). Then it computes the current code and answers it with the seconds left in its 30-second step, and drops the
-   pending code. Without Premium it answers `"premium": false`.
+4. The app checks, in order: unlocked, a pending code for that browser and site, not expired (`browserCodeAllowed()`
+   always returns `true`). Then it computes the current code and answers it with the seconds left in its 30-second
+   step, and drops the pending code.
 
 Codes are never logged and never written to disk, in the app, the host, the appex or the extension.
 
-## Without Premium: the note and Upgrade
+## Backward compatibility: `premium: false` and `upgrade`
 
-On `"premium": false` the extension shows a quiet note in the corner of the frame that has the code field, for 8
-seconds: "PasswordPie Premium fills two-step codes for you." and an **Upgrade** button. The button is not a link. A click
-sends the app `upgrade`, and the app opens its Premium window, the one a locked code's row opens: the plans through Apple
-in the App Store channel, Get Premium on passwordpie.com in the direct channel. So the extension links to no shop, knows
-nothing about prices or channels, and is the same build in both.
+Current builds always return the code when unlocked and matching. To stay compatible with older Mac app versions (0.2.0
+/ 0.3.0), the extension still handles `"premium": false` by showing a quiet note in the corner of the frame for 8
+seconds: "PasswordPie Premium fills two-step codes for you." and an **Upgrade** button. The button is not a link. A
+click sends the app `upgrade`. On current direct-download builds, `upgrade` opens the Premium window (for AI agent
+standing permissions); on current Mac App Store builds, `upgrade` is a no-op because there is no paywall or in-app
+purchase.
 
 The background sends `upgrade` only for a click that comes from the frame the note was sent to, within 10 seconds of
 sending it, and once per note (`FillController.upgrade`). A page cannot reach the button (a closed shadow root) or send
-the message (content scripts take runtime messages from the extension only). The worst a forged one could do is open the
-Premium window.
+the message (content scripts take runtime messages from the extension only).
 
 ## The activation token
 
@@ -106,10 +107,10 @@ signed in there. The page then offers Activate.
 
 The Safari extension ships inside the App Store app, so what it does counts as the app's on the App Privacy label, and it
 may not point anywhere else to buy (guideline 3.1.1). It does neither: it has no account, makes no request to any site,
-and its Upgrade opens the app's own Premium window, which sells through In-App Purchase. For the same reason the Safari
-build has no **Open passwordpie.com** line in the button's menu (`menuItems(false)` in `extension/src/lib/toolbar.ts`):
-that site sells Premium. The one address left in it is the download page, opened only when the app cannot be started.
-There is no separate App Store build of the extension any more: `make mas-dev` embeds the same Safari build as
+and the Mac App Store app has no IAP paywall or Premium pane. For the same reason the Safari build has no **Open
+passwordpie.com** line in the button's menu (`menuItems(false)` in `extension/src/lib/toolbar.ts`): that site sells
+Premium for the direct download. The one address left in it is the download page, opened only when the app cannot be
+started. There is no separate App Store build of the extension any more: `make mas-dev` embeds the same Safari build as
 `make install` (`extension/tests/store-build.test.ts` checks the bundle).
 
 ## Testing without the site

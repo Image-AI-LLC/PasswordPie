@@ -67,19 +67,21 @@ final class PremiumGateTests: XCTestCase {
 
     // MARK: Copy
 
-    func testAFreeCopyOpensThePlansAndLeavesTheClipboardAlone() async throws {
+    func testAFreeCopyWritesTheCodeAndLeavesPaywallClosed() async throws {
         let session = await session(premium: false)
         let id = try onlyID(session)
         session.copy(.oneTimePassword, of: id)
-        XCTAssertEqual(pasteboard.writes, [])
-        XCTAssertEqual(paywalls, 1)
+        XCTAssertEqual(pasteboard.writes.count, 1)
+        XCTAssertEqual(pasteboard.writes[0].count, 6)
+        XCTAssertNotNil(Int(pasteboard.writes[0]))
+        XCTAssertEqual(paywalls, 0)
     }
 
-    func testAFreeCopyIsNotCountedAsUsingTheAccount() async throws {
+    func testAFreeCopyCountsAsUsingTheAccount() async throws {
         let session = await session(premium: false)
         let id = try onlyID(session)
         session.copy(.oneTimePassword, of: id)
-        XCTAssertNil(session.lastUsedMap[id])
+        XCTAssertNotNil(session.lastUsedMap[id])
     }
 
     func testAPremiumCopyWritesTheCode() async throws {
@@ -91,10 +93,12 @@ final class PremiumGateTests: XCTestCase {
         XCTAssertEqual(paywalls, 0)
     }
 
-    func testTheValueOfALockedCodeIsEmpty() async throws {
+    func testTheValueOfACodeIsAvailableForAFreeUser() async throws {
         let session = await session(premium: false)
         let entry = try XCTUnwrap(session.entry(try onlyID(session)))
-        XCTAssertEqual(session.value(of: .oneTimePassword, in: entry), "")
+        let code = session.value(of: .oneTimePassword, in: entry)
+        XCTAssertEqual(code.count, 6)
+        XCTAssertNotNil(Int(code))
     }
 
     func testEverythingElseStillCopiesForAFreeUser() async throws {
@@ -109,11 +113,13 @@ final class PremiumGateTests: XCTestCase {
 
     // MARK: Shortcuts: ⌥⌘C in Quick Access and with a pinned window share this
 
-    func testTheCodeShortcutOpensThePlansForAFreeUser() async throws {
+    func testTheCodeShortcutCopiesForAFreeUser() async throws {
         let session = await session(premium: false)
-        XCTAssertEqual(session.runCopyShortcut(.copyOneTimePassword, of: try onlyID(session)), .premiumRequired)
-        XCTAssertEqual(pasteboard.writes, [])
-        XCTAssertEqual(paywalls, 1)
+        XCTAssertEqual(session.runCopyShortcut(.copyOneTimePassword, of: try onlyID(session)), .copied)
+        XCTAssertEqual(pasteboard.writes.count, 1)
+        XCTAssertEqual(pasteboard.writes[0].count, 6)
+        XCTAssertNotNil(Int(pasteboard.writes[0]))
+        XCTAssertEqual(paywalls, 0)
     }
 
     func testTheCodeShortcutCopiesForPremium() async throws {
@@ -138,7 +144,7 @@ final class PremiumGateTests: XCTestCase {
         XCTAssertEqual(paywalls, 0)
     }
 
-    func testTheShortcutInTheOpenMenuOpensThePlansAndClosesTheMenu() async throws {
+    func testTheShortcutInTheOpenMenuCopiesTheCodeForAFreeUser() async throws {
         let session = await session(premium: false)
         let panel = PanelController(session: session)
         session.hidePanel = { panel.hide() }
@@ -149,8 +155,10 @@ final class PremiumGateTests: XCTestCase {
         let selected = await waitUntil { panel.menu.currentEntryID == id }
         XCTAssertTrue(selected)
         XCTAssertTrue(panel.headerShortcut(.copyOneTimePassword))
-        XCTAssertEqual(paywalls, 1)
-        XCTAssertEqual(pasteboard.writes, [])
+        XCTAssertEqual(paywalls, 0)
+        XCTAssertEqual(pasteboard.writes.count, 1)
+        XCTAssertEqual(pasteboard.writes[0].count, 6)
+        XCTAssertNotNil(Int(pasteboard.writes[0]))
         XCTAssertFalse(panel.isVisible)
         panel.hide()
     }
@@ -177,16 +185,19 @@ final class PremiumGateTests: XCTestCase {
         XCTAssertEqual(paywalls, 0)
     }
 
-    /// An activation link unlocks a code in the app, and the code locks again the moment it runs out.
-    func testAnActivationUnlocksTheAppAndItsEndLocksIt() async throws {
+    /// Two-step codes stay available before, during, and after an activation; only `hasPremium` (standing permissions) changes.
+    func testCodesStayAvailableBeforeDuringAndAfterAnActivation() async throws {
         let session = await session(premium: false)
         let id = try onlyID(session)
-        XCTAssertEqual(session.runCopyShortcut(.copyOneTimePassword, of: id), .premiumRequired)
+        XCTAssertFalse(session.premium.hasPremium)
+        XCTAssertEqual(session.runCopyShortcut(.copyOneTimePassword, of: id), .copied)
         await grantPremium(session)
+        XCTAssertTrue(session.premium.hasPremium)
         XCTAssertEqual(session.runCopyShortcut(.copyOneTimePassword, of: id), .copied)
         clock = PremiumFixtures.now.addingTimeInterval(8 * 86400)
-        XCTAssertEqual(session.runCopyShortcut(.copyOneTimePassword, of: id), .premiumRequired)
-        XCTAssertEqual(paywalls, 2)
+        XCTAssertFalse(session.premium.hasPremium)
+        XCTAssertEqual(session.runCopyShortcut(.copyOneTimePassword, of: id), .copied)
+        XCTAssertEqual(paywalls, 0)
     }
     #endif
 
@@ -349,64 +360,15 @@ final class PremiumGateTests: XCTestCase {
         color.alphaComponent > 0.6 && color.redComponent - color.blueComponent > 0.2
     }
 
-    func testTheLockedRowIsAsTallAsTheUnlockedOne() async throws {
+    func testTheCodeRowHasNoLockedTintForFreeOrPremiumUsers() async throws {
         for dark in [true, false] {
-            let locked = try await drawDetails(premium: false, dark: dark)
-            let unlocked = try await drawDetails(premium: true, dark: dark)
-            XCTAssertGreaterThan(locked.height, 0)
-            XCTAssertEqual(locked.height, unlocked.height, accuracy: 0.5, "the row does not jump when Premium arrives")
-            let tint = try XCTUnwrap(tintedRows(locked), "the locked row is tinted across its width")
-            XCTAssertEqual(tint.upperBound - tint.lowerBound, 45, accuracy: 1.5)
-            XCTAssertNil(tintedRows(unlocked), "the unlocked row keeps its look")
+            let free = try await drawDetails(premium: false, dark: dark)
+            let premium = try await drawDetails(premium: true, dark: dark)
+            XCTAssertGreaterThan(free.height, 0)
+            XCTAssertEqual(free.height, premium.height, accuracy: 0.5)
+            XCTAssertNil(tintedRows(free), "a free user's code row is never tinted as locked")
+            XCTAssertNil(tintedRows(premium), "a premium user's code row is never tinted as locked")
         }
-    }
-
-    /// The owner's note: the dots sat too close to the label and too far from the bottom edge.
-    func testTheDotsSitWhereTheMockupPutsThem() async throws {
-        for dark in [true, false] {
-            let drawn = try await drawDetails(premium: false, dark: dark)
-            let row = try XCTUnwrap(tintedRows(drawn))
-            let below = CGRect(x: 0, y: row.lowerBound + 19, width: 120, height: row.upperBound - row.lowerBound - 19)
-            let dots = points(drawn, in: below, isOrange)
-            XCTAssertFalse(dots.isEmpty)
-            let xs = dots.map(\.x), ys = dots.map(\.y)
-            let top = try XCTUnwrap(ys.min()), bottom = try XCTUnwrap(ys.max())
-            XCTAssertEqual((top + bottom) / 2 - row.lowerBound, 29.5, accuracy: 0.5, "halfway between the label's baseline and the row's bottom")
-            XCTAssertEqual(bottom - top, 7, accuracy: 1.5, "7 pt dots")
-            // Columns with ink, grouped into dots.
-            let columns = Set(xs.map { ($0 * drawn.scale).rounded(.down) }).sorted()
-            var runs: [[CGFloat]] = []
-            for column in columns {
-                if let last = runs.last?.last, column - last <= 1 { runs[runs.count - 1].append(column) } else { runs.append([column]) }
-            }
-            let centres = runs.map { (($0.first! + $0.last! + 1) / 2) / drawn.scale }
-            XCTAssertEqual(centres.count, 6, "six dots: \(centres)")
-            guard centres.count == 6 else { continue }
-            for (centre, expected) in zip(centres, [17.5, 29.2, 40.9, 64.3, 76.0, 87.7]) {
-                XCTAssertEqual(centre, expected, accuracy: 1)
-            }
-        }
-    }
-
-    func testUpgradeToUnlockSitsAtTheRightCentredInTheRow() async throws {
-        let drawn = try await drawDetails(premium: false, dark: true)
-        let row = try XCTUnwrap(tintedRows(drawn))
-        let button = points(drawn, in: CGRect(x: 200, y: row.lowerBound, width: 200, height: row.upperBound - row.lowerBound)) { color in
-            abs(color.redComponent - 0xEE / 255.0) < 0.03 && abs(color.greenComponent - 0x8C / 255.0) < 0.03 && abs(color.blueComponent - 0x32 / 255.0) < 0.03
-        }
-        let right = try XCTUnwrap(button.map(\.x).max()), top = try XCTUnwrap(button.map(\.y).min()), bottom = try XCTUnwrap(button.map(\.y).max())
-        XCTAssertEqual(400 - right, 10, accuracy: 1.5)
-        XCTAssertEqual(bottom - top, 20, accuracy: 1.5)
-        XCTAssertEqual((top + bottom) / 2, (row.lowerBound + row.upperBound) / 2, accuracy: 1)
-    }
-
-    func testALockFollowsTheLabel() async throws {
-        let drawn = try await drawDetails(premium: false, dark: true)
-        let row = try XCTUnwrap(tintedRows(drawn))
-        let lock = points(drawn, in: CGRect(x: 80, y: row.lowerBound + 2, width: 60, height: 15), isOrange)
-        XCTAssertFalse(lock.isEmpty, "an orange lock after \"one-time password\"")
-        let height = (lock.map(\.y).max() ?? 0) - (lock.map(\.y).min() ?? 0)
-        XCTAssertLessThanOrEqual(height, 10, "a small lock")
     }
 
     func testBeingLockedOnlyChangesTheCodeRow() {
@@ -427,29 +389,31 @@ final class PremiumGateTests: XCTestCase {
         XCTAssertEqual(pasteboard.writes, [])
     }
 
-    func testAStaleCopyButtonOnALockedRowStillCopiesNothing() async throws {
+    func testCopyButtonCopiesTheCodeForAFreeUser() async throws {
         let session = await session(premium: false)
         let field = DetailField(id: "otp", kind: .oneTimePassword, label: "one-time password", value: "", secret: false)
         try model(session).perform(.copy, on: field)
-        XCTAssertEqual(pasteboard.writes, [])
-        XCTAssertEqual(paywalls, 1)
+        XCTAssertEqual(pasteboard.writes.count, 1)
+        XCTAssertEqual(pasteboard.writes[0].count, 6)
+        XCTAssertEqual(paywalls, 0)
     }
 
-    func testReturnOnALockedRowOpensThePlans() async throws {
+    func testReturnOnACodeRowCopiesForAFreeUser() async throws {
         let session = await session(premium: false)
         let model = try model(session)
         model.focused = try XCTUnwrap(model.fields.firstIndex { $0.kind == .oneTimePassword })
         model.activateFocused()
-        let opened = await waitUntil(timeout: 2) { self.paywalls == 1 }
-        XCTAssertTrue(opened)
-        XCTAssertEqual(pasteboard.writes, [])
+        let copied = await waitUntil(timeout: 2) { self.pasteboard.writes.count == 1 }
+        XCTAssertTrue(copied)
+        XCTAssertEqual(paywalls, 0)
     }
 
-    func testPremiumArrivingUnlocksAnOpenRowAndTheShortcut() async throws {
+    func testTheCodeRowAndShortcutAreNeverLocked() async throws {
         let session = await session(premium: false)
         let id = try onlyID(session)
         let model = try model(session, presentation: .pinned)
-        XCTAssertTrue(model.codeIsLocked)
+        XCTAssertFalse(model.codeIsLocked)
+        XCTAssertEqual(session.runCopyShortcut(.copyOneTimePassword, of: id), .copied)
         await grantPremium(session)
         XCTAssertFalse(model.codeIsLocked)
         XCTAssertEqual(session.runCopyShortcut(.copyOneTimePassword, of: id), .copied)
