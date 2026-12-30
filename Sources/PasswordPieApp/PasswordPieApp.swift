@@ -162,7 +162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             FocusedField.check(target, panelVisible: { self?.panelController.isVisible ?? true }, answer: answer)
         }
         bridge.onShowPanel = { [weak self] in self?.showFromExtension() }
+        #if PP_DIRECT
         bridge.onUpgrade = { [weak self] in self?.showPaywall() }
+        #endif
         otpScan = OTPScanModel(session: session)
         otpScan.present = { [weak self] in self?.presentScan() }
         otpScan.codeAdded = { [weak self] id, browser, origin in self?.bridge.expectScannedCode(entryID: id, browser: browser, origin: origin) }
@@ -611,8 +613,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         preferencesWindow?.makeKeyAndOrderFront(nil)
     }
 
-    /// Starts finding out who has Premium. A locked code opens the Premium window, and Premium arriving closes it.
+    /// Starts finding out who has Premium (Direct channel: AI agent standing permissions). The App Store build is
+    /// completely free with no in-app purchases, so StoreKit is never started and no paywall opens there.
     private func wirePremium() {
+        #if PP_DIRECT
         let premium = session.premium
         premium.presentPaywall = { [weak self] in self?.showPaywall() }
         premium.objectWillChange
@@ -629,34 +633,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let waiting = pendingOpenURLs
         pendingOpenURLs = []
         openActivationLinks(waiting)
+        #endif
     }
 
-    /// passwordpie.com opening `passwordpie://activate?…`, in both channels. Can arrive before launch has finished and
-    /// `session` exists. Any other `passwordpie://` URL, such as the old `auth` callback, does nothing.
+    /// passwordpie.com opening `passwordpie://activate?…` in the direct channel. Can arrive before launch has finished
+    /// and `session` exists. Ignored in the App Store channel (pure free build, zero hidden unlock path). Any other
+    /// `passwordpie://` URL, such as the old `auth` callback, does nothing.
     func application(_ application: NSApplication, open urls: [URL]) {
+        #if PP_DIRECT
         guard session != nil else {
             pendingOpenURLs += urls
             return
         }
         openActivationLinks(urls)
+        #endif
     }
 
     private func openActivationLinks(_ urls: [URL]) {
+        #if PP_DIRECT
         var handled = false
         for url in urls where session.premium.activate(url) { handled = true }
         guard handled else { return }
         // On the next turn of the run loop, so a link that launched the app finds launch finished.
         DispatchQueue.main.async { [weak self] in self?.showPaywall() }
+        #endif
     }
 
     static func paywallLevel(overApproval: Bool, editor: NSWindow?) -> NSWindow.Level {
-        // Upgrade from the one-time code row must open in front of the editor.
+        // Opening over an approval window puts Premium in front of that window.
         overApproval ? .modalPanel : (editor?.level ?? .normal)
     }
 
     /// `overApproval`: opened from an agent's approval window (a length longer than the agent session, chosen without
-    /// Premium), so it shows above that window, which stays open.
+    /// Premium), so it shows above that window, which stays open. No-op in the App Store channel.
     func showPaywall(overApproval: Bool = false) {
+        #if PP_DIRECT
         if paywallWindow == nil {
             let host = NSHostingController(rootView: PaywallView(store: session.premium))
             host.sizingOptions = [.preferredContentSize]
@@ -673,6 +684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         paywallWindow?.level = Self.paywallLevel(overApproval: overApproval, editor: editorWindow)
         NSApp.activate(ignoringOtherApps: true)
         paywallWindow?.makeKeyAndOrderFront(nil)
+        #endif
     }
 
     // MARK: Two-step QR codes from the extension

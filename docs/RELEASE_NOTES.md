@@ -51,7 +51,7 @@ SHA-256 of `PasswordPie-0.4.0.dmg` and `PasswordPie.dmg` (same file):
 - Over an app that is not a browser, with the caret in the app's password box, Return on an account types its password there: only the password, no username, Tab or Return, and nothing on the clipboard. An account not yet linked to the app is linked, as a copied password links it. With the caret anywhere else, or in an app that does not tell macOS where its caret is (a terminal's `sudo` prompt, an app that draws its own text boxes), Return copies the username or opens the website as before
 - A save no longer writes over a database file that changed on disk since PasswordPie read it: it merges into it, and keeps this Mac's file from before as `Passwords.kdbx.before-merge-…`
 - Preferences has an Agents pane, between Browsers and Import
-- Premium now covers agents' standing permissions for 8 hours and longer as well as two-step codes. An approval each time, a permission for this agent session, and everything else, stay free
+- Two-step codes (TOTP) are now free in both the Mac App Store and Direct DMG versions. In the Direct DMG download, Premium now covers only AI agents' standing permissions for 8 hours and longer (`8h`, `7d`, `30d`), while one-time approvals, `"this agent session"`, and everything else stay free
 
 ### Fixed
 - A browser that updated itself in the background and was not restarted (Chrome does this, sometimes for days) lost its connection to PasswordPie: the panel said **Add Chrome Extension…** although the extension was installed, and Return opened the site in a new tab. A browser PasswordPie has checked since it started now keeps filling after such an update. One it has not checked says **Restart Chrome to Reconnect** instead of asking you to add the extension

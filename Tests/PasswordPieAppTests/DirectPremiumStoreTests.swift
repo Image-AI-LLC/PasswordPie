@@ -24,8 +24,8 @@ final class DirectPremiumStoreTests: XCTestCase {
         store.stop()
     }
 
-    private func makeStore(freeCodes: Bool = false) -> DirectPremiumStore {
-        let store = DirectPremiumStore.testing(secrets: secrets, now: { [unowned self] in self.clock }, freeCodes: freeCodes)
+    private func makeStore() -> DirectPremiumStore {
+        let store = DirectPremiumStore.testing(secrets: secrets, now: { [unowned self] in self.clock })
         store.presentPaywall = { [unowned self] in self.paywalls += 1 }
         return store
     }
@@ -185,7 +185,7 @@ final class DirectPremiumStoreTests: XCTestCase {
 
     // MARK: The gate
 
-    func testAFreeUserAskingForACodeOpensTheWindow() {
+    func testAFreeUserNeedingStandingPermissionOpensTheWindow() {
         store.start()
         var ran = 0
         store.requestUnlock { ran += 1 }
@@ -193,12 +193,13 @@ final class DirectPremiumStoreTests: XCTestCase {
         XCTAssertEqual(paywalls, 1)
     }
 
-    func testTheFreeCodesSwitchUnlocksTheAppButNotTheBrowser() {
-        let free = makeStore(freeCodes: true)
-        free.start()
-        XCTAssertTrue(free.hasPremium)
-        XCTAssertFalse(free.ownPremium)
-        free.stop()
+    func testHasPremiumEqualsOwnPremium() {
+        store.start()
+        XCTAssertEqual(store.hasPremium, store.ownPremium)
+        XCTAssertFalse(store.hasPremium)
+        store.activate(PassKey.activationLink(expires: later(365)))
+        XCTAssertEqual(store.hasPremium, store.ownPremium)
+        XCTAssertTrue(store.hasPremium)
     }
 
     func testTheBridgeAsksOnlyWhatThisMacHolds() {
@@ -219,6 +220,8 @@ final class DirectPremiumStoreTests: XCTestCase {
     func testFreeOffersEverythingAndHowPremiumReachesThisMac() {
         let free = copy(.none)
         XCTAssertEqual(free.title, "Free")
+        XCTAssertTrue(free.detail.contains("standing permissions"))
+        XCTAssertFalse(free.detail.lowercased().contains("two-step codes, and agents"))
         XCTAssertTrue(free.offersPremium)
         XCTAssertTrue(free.showsActivate)
         XCTAssertNil(free.warning)
@@ -234,11 +237,11 @@ final class DirectPremiumStoreTests: XCTestCase {
         XCTAssertNil(active.warning)
     }
 
-    func testAnActivationEndingWithinThirtyDaysSaysSoBeforeTheCodesStop() {
+    func testAnActivationEndingWithinThirtyDaysSaysSoBeforeStandingPermissionsStop() {
         XCTAssertNil(copy(.activation(until: later(31))).warning)
         XCTAssertEqual(
             copy(.activation(until: later(30))).warning,
-            "Premium on this Mac ends on D. Renew it before then to keep your two-step codes."
+            "Premium on this Mac ends on D. Renew it before then to keep your agents' standing permissions."
         )
     }
 

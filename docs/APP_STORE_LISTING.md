@@ -5,8 +5,9 @@ What goes into each field of App Store Connect for the App Store build of Passwo
 `AppStoreListingTests` checks the store's length limits on every fenced value below, and that the description and
 promotional text name nothing the App Store build does not have.
 
-Everything here describes the App Store build only. It has no reader for Chrome's passwords, no Chrome extension, no
-updater, and nothing that sends people to passwordpie.com to buy. Do not add any of it to this listing.
+Everything here describes the App Store build only. It is a pure free app with no in-app purchases, no reader for
+Chrome's passwords, no updater, and nothing that sends people to passwordpie.com to buy. Do not add any of it to this
+listing.
 
 ## App information
 
@@ -45,14 +46,14 @@ All four answer 200 on passwordpie.com (checked 2026-11-15). The same addresses 
 - **Support URL:** https://passwordpie.com/support
 - **Marketing URL:** https://passwordpie.com/
 - **Privacy Policy URL:** https://passwordpie.com/privacy-policy
-- **Terms of use (EULA):** https://passwordpie.com/terms-of-service, also at the end of the description (guideline 3.1.2)
+- **Terms of use:** https://passwordpie.com/terms-of-service, also at the end of the description
 
 ## Version information
 
 ### Promotional text
 
 ```text
-Your passwords in your own KeePass file, one shortcut away in the menu bar. No account and no sign-in. Free to install and use; two-step codes need Premium.
+Your passwords and two-step codes in your own KeePass file, one shortcut away in the menu bar. Free, with no account and no sign-in.
 ```
 
 ### Description
@@ -60,7 +61,7 @@ Your passwords in your own KeePass file, one shortcut away in the menu bar. No a
 ```text
 PasswordPie is a password manager for Mac that lives in the menu bar. Your passwords stay in a standard KeePass file (.kdbx) on your Mac. There is no account and nothing to sign in to.
 
-Free to install and use. Two-step codes need PasswordPie Premium, an in-app purchase.
+Free to install and use, with no in-app purchases. Two-step codes (TOTP) are included for free.
 
 ONE SHORTCUT AWAY
 • Press ⌘\ in any app, or click the pie in the menu bar. You can change the shortcut.
@@ -91,12 +92,11 @@ MOVING IN
 • Import the CSV file your web browser or Apple's Passwords app exports. On macOS 26, Passwords can also hand its items to PasswordPie directly, with no file.
 • Open the export files of several other password managers and KeePass 1 databases. The original file is left untouched.
 
-TWO-STEP CODES (PREMIUM)
+TWO-STEP CODES
 • The six-digit code for each login, with its countdown, next to the password. Press ⌥⌘C to copy it.
 • In Safari, the code fills itself on the page after the password.
 • Add a code from a screenshot of the QR code, or by right-clicking the QR code in Safari.
-• Storing, importing and editing the secret is free. Without Premium, the code stays locked and your file keeps it as it is.
-• Premium Lifetime is one payment. Premium Yearly is a subscription that renews each year until you cancel it in your App Store account settings.
+• Stored inside your KeePass file, so other KeePass apps can read it too.
 
 PRIVATE BY DESIGN
 • No account, no email, no sign-in.
@@ -156,8 +156,8 @@ Every answer is None or No, so the rating is **4+**.
 
 ## App Privacy
 
-Answer **Data Not Collected**. Data handled only on the Mac is not collected, the app has no network code (no
-`network.client` entitlement), and Apple handles the purchase. Keep it true: see "App Store privacy label" in
+Answer **Data Not Collected**. Data handled only on the Mac is not collected, and the app has no network code (no
+`network.client` entitlement). Keep it true: see "App Store privacy label" in
 [CHANNELS.md](CHANNELS.md).
 
 ## Export compliance
@@ -180,17 +180,11 @@ Availability, so the French encryption declaration is not needed yet. Adding Fra
 
 ## App Review notes
 
-Paste into App Review Information > Notes, with a fresh activation link in place of the placeholder. Sign-in required:
-**No** (leave the demo account empty). The field takes 4000 characters and a link is about 380, so the notes stay under
-3500 with the placeholder (`AppStoreListingTests`).
-
-**0.2.0 (4), submitted 2026-11-15:** no activation link was at hand (making one needs a signed-in Premium account on
-passwordpie.com), so the two lines from "To try it, open this link" to the placeholder were replaced with "If you would
-like to try it, ask through App Review and we will send a test link. Opening it in Safari and allowing it to open
-PasswordPie turns Premium on, and the code shows." If App Review asks, send a fresh link from the account page.
+Paste into App Review Information > Notes. Sign-in required: **No** (leave the demo account empty). The field takes
+4000 characters (`AppStoreListingTests`).
 
 ```text
-PasswordPie is a KeePass password manager for Mac. It has no account and needs no sign-in, so no demo account is needed.
+PasswordPie is a KeePass password manager for Mac. It is completely free with no in-app purchases, no account, and no sign-in, so no demo account is needed.
 
 OPENING IT
 PasswordPie lives in the menu bar only (LSUIElement): no Dock icon, no window at launch. Click the pie icon in the menu bar, or press Command-Backslash (⌘\) in any app. Option-click the icon for Preferences… and Quit. While Preferences is open, PasswordPie also has a Dock icon and is in the Command-Tab switcher; both go when Preferences and any PasswordPie window opened beside it are closed.
@@ -202,74 +196,30 @@ The first time a database outside the app's container is opened or created (Open
 
 TRYING IT
 - New Item…: fill in a title, username, password and website, and Save. Search for it, then press ⌃⌘C (username) or ⇧⌘C (password).
+- Two-step codes (TOTP): paste this into an item's One-time password row in the editor and Save:
+  otpauth://totp/Demo:ada?secret=JBSWY3DPEHPK3PXP&issuer=Demo
+  The six-digit code and countdown appear immediately in the item's details and pinned window. Press ⌥⌘C to copy it. Two-step codes are free with no purchase required.
 - Import: Preferences > Import lists the browsers and password managers it reads, shows each one's export steps, and takes the file by drag and drop or Choose File…. To try it without another app, choose Another App and add any CSV with the columns name,url,username,password.
 - macOS 26: in Passwords, File > Export All Items to App > PasswordPie. If it is not listed, turn PasswordPie on in System Settings > General > AutoFill & Passwords. The AutoFill extension exists only for this hand-over (Credential Exchange); it fills nothing and cancels AutoFill requests.
-- Safari: turn on PasswordPie in Safari > Settings > Extensions (Preferences > Browsers > Enable Safari Extension… opens it) and allow it on the site. On a sign-in page, press ⌘\ or click its toolbar button; Return fills the username and password. It never submits the form.
-
-PREMIUM (IN-APP PURCHASE)
-Only two-step codes need Premium. To try it, paste this into an item's One-time password row in the editor and Save:
-otpauth://totp/Demo:ada?secret=JBSWY3DPEHPK3PXP&issuer=Demo
-Without Premium the row shows Upgrade to unlock, which opens the plans: Premium Lifetime (com.passwordpie.premium.lifetime) and Premium Yearly (com.passwordpie.premium.yearly). Preferences > Premium has them too, with Restore Purchases and Manage Subscription.
-
-ACTIVATION FROM THE WEBSITE (guideline 3.1.3(b))
-Customers who bought Premium on passwordpie.com can use it here through a passwordpie://activate?token=… link that the website opens. The token is signed by the website and checked in the app, offline. There is no field in the app to type a key, and the app neither mentions the website nor sends anyone to buy elsewhere. The same plans are sold in the app through In-App Purchase.
-To try it, open this link in Safari and allow it to open PasswordPie. The Premium window says Premium is on, and the code shows:
-<ACTIVATION LINK FOR REVIEW — coordinator pastes a fresh one>
+- Safari: turn on PasswordPie in Safari > Settings > Extensions (Preferences > Browsers > Enable Safari Extension… opens it) and allow it on the site. On a sign-in page, press ⌘\ or click its toolbar button; Return fills the username and password (and the two-step code on the next page when the item has one). It never submits the form.
 
 PRIVACY AND ENCRYPTION
-The app opens no network connection of its own and has no network.client entitlement; StoreKit runs in Apple's process. App Privacy: Data Not Collected. It uses standard encryption algorithms (AES-256, ChaCha20, Twofish, Argon2) to protect the user's own database file on their Mac.
+The app opens no network connection of its own and has no network.client entitlement. StoreKit is unused in this free build. App Privacy: Data Not Collected. It uses standard encryption algorithms (AES-256, ChaCha20, Twofish, Argon2) to protect the user's own database file on their Mac.
 ```
 
 ## In-app purchases
 
-Set up in App Store Connect as in "Before Premium can be sold" in [CHANNELS.md](CHANNELS.md). Product IDs and names
-match [../Configuration/PasswordPie.storekit](../Configuration/PasswordPie.storekit). Family Sharing off for both, as in
-that file. Attach both to the first version submitted for review. The descriptions in the `.storekit` file are longer
-than App Store Connect's 45 characters (48 and 50); use the ones below in App Store Connect.
+**Archived / paused on macOS (as of 2026-12-30).** Because two-step codes (TOTP) are free on both macOS channels and
+agent access is direct-download only, the Mac App Store build has no paid features today and ships as a pure free app
+with **no in-app purchases attached** and no Premium pane in Preferences.
 
-**Review screenshot (both products):** the Premium window with the two plans and their prices, from a `make mas-dev`
-build signed in to a sandbox tester (Upgrade to unlock on a code's row, or Preferences > Premium). One screenshot can
-serve both.
+The product IDs and StoreKit code (`../Configuration/PasswordPie.storekit`, `StoreKitPremiumBackend.swift`,
+`AppStorePremiumStore.swift`) remain archived and unit-tested so a future iOS / Universal Pro release (not shipped yet)
+can reconnect cleanly, and so any existing Mac App Store buyers retain Apple Account subscription management and
+cancellation. Do **not** attach these products to a Mac App Store version while MAS has no paid features.
 
-### Premium Lifetime
-
-- **Product ID:** `com.passwordpie.premium.lifetime`
-- **Type:** Non-consumable
-- **Reference name:** Premium Lifetime
-- **Price:** US$29 (United States base price)
-
-#### Lifetime display name
-
-```text
-Premium Lifetime
-```
-
-#### Lifetime description
-
-```text
-Two-step codes, with one payment.
-```
-
-### Premium Yearly
-
-- **Product ID:** `com.passwordpie.premium.yearly`
-- **Type:** Auto-renewable subscription, duration 1 year
-- **Subscription group:** PasswordPie Premium (group display name: `PasswordPie Premium`)
-- **Reference name:** Premium Yearly
-- **Price:** US$10 (United States base price)
-- **Billing Grace Period:** off (codes lock at the end of the paid year; see CHANNELS.md)
-
-#### Yearly display name
-
-```text
-Premium Yearly
-```
-
-#### Yearly description
-
-```text
-Two-step codes, renewing each year.
-```
+- **Archived product ID (non-consumable):** `com.passwordpie.premium.lifetime` (reference name: `Premium Lifetime`, US$29)
+- **Archived product ID (auto-renewable subscription, 1 year):** `com.passwordpie.premium.yearly` (group: `PasswordPie Premium`, reference name: `Premium Yearly`, US$10)
 
 ## Screenshots
 
@@ -282,9 +232,8 @@ App Store build on 2026-11-15:
 |---|---|---|---|
 | `01-cover.png` | The menu open from the menu bar: Favorites (Amazon, Google, Instagram, PayPal, Reddit, Spotify), Password Generator, the categories, Folders, Tags. Caption "Every password, one shortcut away. ⌘\" | OK. Nothing direct-only; the stars are favorites, not Chrome badges | None needed. Optional: other sites' logos are third-party marks (PRODUCT.md calls brand names on store posters a review risk) |
 | `02-search.png` | Search "go": Open Login group, Google (favorite), GoDaddy, Google. Caption "Favorites first. The logins you use most rise to the top." | OK. Minor wording: ranking boosts logins used **recently**, not most often (RANKING.md) | Only if the caption is redone: "…the logins you used recently rise to the top." |
-| `03-details.png` | A Microsoft login's details: username, password, strength, website, a live one-time password, tags. Shortcuts ⌃⌘C / ⇧⌘C / ⌥⌘C. "Two-step codes need PasswordPie Premium." | Mismatch (minor): the build shows the one-time password right under strength, **before** the website (`DetailsView.detailFields`); the screenshot has it after. The Premium note is present, as guideline 2.3.2 asks | Retake the details popover from the current build (with Premium on, so the code shows) |
+| `03-details.png` | A Microsoft login's details: username, password, strength, website, a live one-time password, tags. Shortcuts ⌃⌘C / ⇧⌘C / ⌥⌘C. Currently says "Two-step codes need PasswordPie Premium." | **Stale caption & layout mismatch:** the caption "Two-step codes need PasswordPie Premium." must be removed when reshot (two-step codes are now free). The build also shows the one-time password right under strength, **before** the website (`DetailsView.detailFields`); the screenshot has it after. | Retake the details popover from the current build without any Premium note |
 | `04-your-file.png` | Lock screen for Personal.kdbx with Unlock, Unlock with Touch ID, Choose Key File…, Open Database… / New Database…. "A standard KeePass .kdbx, kept where you choose. No account. Touch ID to open." | OK. All of it is in the App Store build; another folder asks once for access, which the caption does not contradict | None |
 | `05-generator.png` | The password generator (Characters / Words, length, digits, symbols, Avoid ambiguous characters, Regenerate Password, Copy) and Large Type | OK | None |
 
-None of the five shows Sync Chrome Passwords, a Chrome badge, the Chrome extension, Updates, or Get Premium on
-passwordpie.com. No screenshot shows the Safari fill; one could be added.
+None of the five shows Sync Chrome Passwords, a Chrome badge, Updates, or Get Premium on passwordpie.com. No screenshot shows the Safari fill; one could be added.

@@ -370,7 +370,7 @@ final class BrowserBridge: ObservableObject {
     /// host for the question. Only the person can say whether the site took it.
     var onPasswordChanged: ((UUID, String) -> Void)?
     var now: () -> Date = Date.init
-    /// Whether a two-step code may go to the browser: this Mac's own Premium (`browserCodeAllowed`). Tests stand in an answer.
+    /// Whether a two-step code may go to the browser: always true via `browserCodeAllowed()`. Tests stand in an answer.
     var codeAllowed: () -> Bool = { browserCodeAllowed() }
     #if PP_DIRECT
     /// The agent login waiting for its tab (docs/AGENTS.md, "Website login"). At most one, as there is one pending fill.

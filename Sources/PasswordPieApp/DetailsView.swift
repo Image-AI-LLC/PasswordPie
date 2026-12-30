@@ -635,8 +635,8 @@ final class DetailsModel: ObservableObject {
         }
     }
 
-    /// True while a one-time code here needs Premium. Read fresh, so an open row unlocks the moment Premium arrives.
-    var codeIsLocked: Bool { !session.premium.hasPremium }
+    /// Two-step codes are free in both channels, so a code row is never locked.
+    var codeIsLocked: Bool { false }
 
     func isShown(_ field: DetailField) -> Bool {
         !field.secret || revealed.contains(field.id) || optionHeld
@@ -1343,7 +1343,7 @@ private struct DetailRow: View {
 
     var body: some View {
         let hovering = model.hoveredField == field.id
-        let control = fieldControl(field, revealed: model.revealed.contains(field.id), codeLocked: !premium.hasPremium)
+        let control = fieldControl(field, revealed: model.revealed.contains(field.id), codeLocked: false)
         // Upgrade is how a locked row says what to do, so it does not wait for a hover.
         let locked = control.primary == .upgrade
         let actionShown = fieldActionsStayVisible(model.presentation) || locked || hovering || (focused && model.flashing)

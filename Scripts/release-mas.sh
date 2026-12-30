@@ -108,6 +108,7 @@ for plist in "$APP/Contents/PlugIns/PasswordPieAutoFill.appex/Contents/Info.plis
     "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist") ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist"))"
 done
 expect "App Store category" public.app-category.productivity "$(/usr/libexec/PlistBuddy -c 'Print :LSApplicationCategoryType' "$APP/Contents/Info.plist")"
+expect "no passwordpie:// URL scheme" 0 "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes' "$APP/Contents/Info.plist" >/dev/null 2>&1 && echo 1 || echo 0)"
 pkgutil --check-signature "$PKG" | tee "$WORK/pkgsig.txt"
 grep -q "$MAS_INSTALLER" "$WORK/pkgsig.txt" || fail "the package is not signed by \"$MAS_INSTALLER\""
 (cd "$OUT" && shasum -a 256 "$(basename "$PKG")" | tee "$(basename "$PKG").sha256")

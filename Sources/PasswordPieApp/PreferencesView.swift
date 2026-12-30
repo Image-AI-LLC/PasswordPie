@@ -38,7 +38,7 @@ enum PreferencesPane: String, CaseIterable, Identifiable {
         case .browsers: return "Filling sign-in forms in your browser."
         case .agents: return "AI agents on this Mac using secrets you approve."
         case .importPasswords: return "Bring your passwords from a browser or another password manager."
-        case .premium: return "Two-step codes."
+        case .premium: return "Standing permissions for AI agents."
         }
     }
 
@@ -169,6 +169,12 @@ struct PreferencesView: View {
                 #else
                 return false
                 #endif
+            case .premium:
+                #if PP_DIRECT
+                return true
+                #else
+                return false
+                #endif
             default: return true
             }
         }
@@ -254,6 +260,20 @@ struct PreferencesView: View {
                     section("Updates") { UpdatesSection(updates: updates) }
                 }
             }
+            #else
+            section("Subscriptions") {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("All features in the App Store version are now free. If you previously started an App Store subscription, you can cancel it in Apple Subscriptions.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Manage Subscription") {
+                        NSWorkspace.shared.open(PremiumLinks.manageSubscriptions)
+                    }
+                    .controlSize(.small)
+                }
+            }
             #endif
         case .security:
             section("Lock automatically") { security }
@@ -278,7 +298,9 @@ struct PreferencesView: View {
                 ImportPane(flow: importFlow, session: session)
             }
         case .premium:
+            #if PP_DIRECT
             section("Premium") { PremiumPreferencesSection(store: session.premium) }
+            #endif
         }
     }
 

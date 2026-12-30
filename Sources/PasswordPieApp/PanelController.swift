@@ -373,8 +373,10 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
     }
 
     func show(_ anchor: PanelAnchor) {
-        // The store does not always announce a refund, and a menu-bar app rarely comes forward. Opening the menu is the next chance to ask.
+        #if PP_DIRECT
+        // Opening the menu is the next chance to check whether an activation ran out while the Mac slept.
         Task { [session] in await session.premium.refresh() }
+        #endif
         let front = NSWorkspace.shared.frontmostApplication
         let another = front.map { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier } ?? false
         if another, let front { previousApp = front }

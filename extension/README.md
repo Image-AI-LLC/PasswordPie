@@ -1,11 +1,10 @@
 # PasswordPie browser extension
 
-Fills the account picked in the PasswordPie panel into the page, in Chrome and Safari, and the two-step code too when
-the app has Premium. It is a bridge between the browser and the PasswordPie app on the same Mac, and nothing more: it has
+Fills the account picked in the PasswordPie panel into the page, in Chrome and Safari, and the two-step code too. It is a bridge between the browser and the PasswordPie app on the same Mac, and nothing more: it has
 no account, signs in nowhere, asks passwordpie.com nothing and stores nothing. A click on its toolbar button opens
 PasswordPie; its right-click menus scan a two-step QR code. The design (messages, security rules) is in
 [docs/BROWSER_EXTENSION.md](../docs/BROWSER_EXTENSION.md), who decides about Premium in
-[docs/ACCOUNTS.md](../docs/ACCOUNTS.md); what the user sees is "Fill in the browser", "Premium in the browser" and "Scan
+[docs/ACCOUNTS.md](../docs/ACCOUNTS.md); what the user sees is "Fill in the browser" and "Scan
 a two-step QR code" in [docs/UX.md](../docs/UX.md).
 
 [WXT](https://wxt.dev) and plain TypeScript: a background service worker and a content script, with no extension pages
@@ -29,9 +28,10 @@ not installed.
     node dev/mock-site.mjs    # http://localhost:8787/login (or /demo/login): a sign-in, then a page with six code boxes
                               # http://localhost:8787/change-password: current, new and confirm boxes, for Reset Password
 
-For Premium in the app, open an activation link (`node ../Scripts/mint-activation-link.mjs`), signed with the test key in
-`dev/test-key.json`, which only debug and `make install` builds of the app trust. The demo script is in docs/UX.md,
-"Premium in the browser".
+Two-step code filling is free in the current app; the extension still keeps its backward-compatible handler for older
+app versions that answer `premium: false`. To test Premium for AI agent standing permissions in the direct app, open an
+activation link (`node ../Scripts/mint-activation-link.mjs`), signed with the test key in `dev/test-key.json`, which
+only debug and `make install` builds of the app trust.
 
 ## Chrome
 

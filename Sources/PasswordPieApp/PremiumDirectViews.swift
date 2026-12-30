@@ -20,7 +20,7 @@ enum DirectPremiumSite {
 struct DirectPremiumCopy: Equatable {
     var title: String
     var detail: String
-    /// An activation ends within `warningDays`: say so before the codes stop.
+    /// An activation ends within `warningDays`: say so before standing permissions stop.
     var warning: String?
     /// Get Premium, Redeem a Key, and how Premium bought already reaches this Mac.
     var offersPremium: Bool
@@ -41,7 +41,7 @@ struct DirectPremiumCopy: Equatable {
             return DirectPremiumCopy(
                 title: "Premium is on",
                 detail: "Activated through \(dateText(until)). To renew it, press Activate in your account settings on passwordpie.com again, at any time.",
-                warning: ending ? "Premium on this Mac ends on \(dateText(until)). Renew it before then to keep your two-step codes." : nil,
+                warning: ending ? "Premium on this Mac ends on \(dateText(until)). Renew it before then to keep your agents' standing permissions." : nil,
                 offersPremium: false, showsActivate: true
             )
         case .none:
@@ -49,7 +49,7 @@ struct DirectPremiumCopy: Equatable {
             let detail: (String, String)
             switch lapse {
             case nil:
-                detail = ("Free", "Two-step codes, and agents' standing permissions that outlast the agent session, need Premium. Everything else in PasswordPie is free.")
+                detail = ("Free", "Agents' standing permissions that outlast the agent session (8 hours, 7 days, 30 days) need Premium. Everything else in PasswordPie — including two-step codes — is free.")
             case .activationRanOut(let ended):
                 detail = (off, "The activation from passwordpie.com ended on \(dateText(ended)). Press Activate in your account settings to renew it.")
             }
@@ -64,8 +64,8 @@ extension DirectPremiumStore {
     }
 }
 
-/// The small window a locked two-step code or an activation link opens. It closes by itself when Premium arrives, unless
-/// it has something to say.
+/// The small window an agent standing permission or an activation link opens. It closes by itself when Premium arrives,
+/// unless it has something to say.
 struct PaywallView: View {
     @ObservedObject var store: PremiumStore
     @Environment(\.colorScheme) private var colorScheme

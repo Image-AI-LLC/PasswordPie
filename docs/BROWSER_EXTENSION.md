@@ -4,10 +4,9 @@ The PasswordPie extension fills the account chosen in the PasswordPie panel into
 does all the choosing and matching; the extension only reports the active tab, finds the sign-in form and fills it.
 What the user sees is in "Fill in the browser" in [UX.md](UX.md).
 
-Filling the username and password is free. Filling the two-step code (TOTP) is Premium, and Premium is the app's alone:
-the extension has no account, signs in nowhere, asks passwordpie.com nothing and stores nothing
-([ACCOUNTS.md](ACCOUNTS.md)). Not yet: an icon or menu inside page fields, saving new passwords,
-Firefox.
+Filling the username, password, and two-step code (TOTP) is all free in both channels. The extension has no account,
+signs in nowhere, asks passwordpie.com nothing and stores nothing ([ACCOUNTS.md](ACCOUNTS.md)). Not yet: an icon or menu
+inside page fields, saving new passwords, Firefox.
 
 ## Pieces
 
@@ -155,13 +154,13 @@ below). Every other fill leaves them out. The extension takes `standing` only wi
     ← {"type":"code","id":5}
 
 Sent when a frame of the fill's origin shows an empty code field, at most once per fill. `url` is that frame's origin,
-written as in `tab`. The app answers a code only when the vault is unlocked, the pending code is for this browser and
-the URL's site (same rules as a fill: eTLD+1, no downgrade), it is less than 30 s old, the account still has that site
-(a website or its reset link) and a code, and this Mac has Premium (ACCOUNTS.md, "Who decides"). The request carries nothing about Premium, and any
-other field in it is ignored.
+written as in `tab`. The app answers a code when the vault is unlocked, the pending code is for this browser and the
+URL's site (same rules as a fill: eTLD+1, no downgrade), it is less than 30 s old, and the account still has that site
+(a website or its reset link) and a code (`browserCodeAllowed()` always returns `true`; see ACCOUNTS.md, "Who decides").
+The request carries nothing about Premium, and any other field in it is ignored.
 `expiresIn` is the seconds left in the code's time step. The pending code is used up by the answer either way.
-`premium: false` means everything matched but there is no Premium: no code was computed, and the extension shows its
-note with Upgrade. An empty answer means nothing was waiting.
+`premium: false` is retained in the protocol only for backward compatibility with older app versions (0.2.0 / 0.3.0);
+current builds never send it. An empty answer means nothing was waiting.
 
     ← {"type":"tab","id":2,"wantIcon":true}
 
@@ -236,10 +235,11 @@ Without `focused` it is a `bad-request`.
     → {"type":"upgrade","id":6}
     ← {"type":"upgrade","id":6}
 
-**Upgrade** was clicked in the note the extension shows after `premium: false`. The app opens its Premium window, the one
-a locked code's row opens: the plans through Apple in the App Store channel, Get Premium on passwordpie.com in the direct
-channel. Carries nothing. The answer only acknowledges it, the same locked or not and whatever this Mac has. The
-extension sends it only for a click in the frame it sent the note to, within 10 seconds, once per note.
+**Upgrade** was clicked in the note the extension shows if an older app version (0.2.0 / 0.3.0) sends `premium: false`.
+On current direct-download builds, the app opens its Premium window (for AI agent standing permissions); on current Mac
+App Store builds, `upgrade` is a no-op because there is no paywall or in-app purchase. Carries nothing. The answer only
+acknowledges it, the same locked or not and whatever this Mac has. The extension sends it only for a click in the frame
+it sent the note to, within 10 seconds, once per note.
 
 The extension has no message that hands the app a proof of Premium. An extension from before 2026-11-11 sends
 `{"type":"premium","pass":…}`; the app answers `{"type":"error","code":"bad-request"}`, keeps nothing and unlocks nothing.
@@ -271,8 +271,8 @@ that browser and site, for 30 seconds, and pokes. The next `tab` report from tha
     ← {"type":"tab","id":9,"expectCode":{"origin":"https://example.com","expiresIn":28}}
 
 once. It carries no code. The extension watches that tab's frames of `origin` for a code field, exactly as after a fill
-with `otp: true`, and the `code` request that follows is answered under the same rules (Premium included: without it the
-answer is `premium: false` and the page gets the note).
+with `otp: true`, and the `code` request that follows is answered for free under the same matching rules (current builds
+never send `premium: false`).
 
 ### `icon`
 
@@ -396,12 +396,12 @@ Content script → background, never leaving the browser: `{"type":"ready"}` whe
 loads after the answer still gets the fill, if its origin matches), `{"type":"focus"}` from a top frame that regains focus
 (report now), `{"type":"filled","password":true}` when a password filled late (drop the copy), `{"type":"code-field"}`
 when an empty code field showed up while the frame was watching, and `{"type":"upgrade"}` when Upgrade was clicked in the
-note about Premium. Background → content script:
+legacy note from an older app version. Background → content script:
 `{"type":"fill","origin","username","password"}`, `{"type":"sign-in","origin"}` (answered with true or false: does this
 frame show a sign-in form; carries nothing secret), `{"type":"watch-code","origin","waitMs"}` (look for a code field until
-then; carries nothing secret), `{"type":"code","origin","code"}` and `{"type":"code-hint","origin"}` (no
-Premium: a small note in the page's corner for 8 seconds, in a closed shadow root, taking no focus, with an Upgrade
-button that is not a link). All are sent only to
+then; carries nothing secret), `{"type":"code","origin","code"}` and `{"type":"code-hint","origin"}` (backward
+compatibility for older app versions sending `premium: false`: a small note in the page's corner for 8 seconds, in a
+closed shadow root, taking no focus, with an Upgrade button that is not a link). All are sent only to
 frames whose origin equals `origin`; the content script checks `location.origin` again and that it is the top frame or
 same-origin with it. The background accepts a `code-field` only from a frame of the waiting origin.
 

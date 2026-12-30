@@ -957,10 +957,10 @@ The browser side (`BrowserBridge+AgentLogin.swift`) ends the wait:
 | Agent access is turned off | a fill no tab has taken is withdrawn; the socket closes, so the tool says PasswordPie did not answer, and Activity records `agent access turned off`. A tab that already took the fill finishes its page, two-step code included, and Activity records what is known of it. Turning it off while the window is up fills nothing; the window closes and Activity records `timed out` |
 
 **Two-step code.** The fill carries `otp: true` when the item has a code, as for people, and the page's `code` request is
-answered under the same rule: this Mac's Premium (`browserCodeAllowed`), nothing in a request. The answer's `code`:
-`none` (no code), `premium-required` (not filled), `filled`, `not-filled` (the form was sent and no code field asked
-within 30 seconds), or `waiting` (the form was not sent, or the request ended first; the code goes in if the site asks within 30 seconds). The code
-itself never reaches the agent.
+answered for free under the same matching rules (`browserCodeAllowed()` always returns `true`). The answer's `code`:
+`none` (no code), `filled`, `not-filled` (the form was sent and no code field asked within 30 seconds), or `waiting`
+(the form was not sent, or the request ended first; the code goes in if the site asks within 30 seconds). `premium-required`
+is retained only as a legacy value. The code itself never reaches the agent.
 
 Decision: the outcome of a login that ran is an answer, not an error, so it can carry the item's overview; the tool maps
 it to exit codes 74 to 77. `timed-out` (no tab took the fill) is not `timeout` (nobody answered the prompt).
@@ -1437,9 +1437,9 @@ kernel's own answer, and `MCPServerTests.testEnvFilesAreReadInsideTheProjectOnly
 Website login: `AgentLoginTests` (the broker: which item and website, what is refused before a prompt, the code line, no
 password in any answer or log line), `CommandLineToolTests/testLogin…` (the real tool's output and exit codes),
 `BridgeAgentLoginTests` in PasswordPieCoreTests (a fill for site A is never answered on site B, the fill's keys, the
-result counted once from the connection and site that took it, the code with and without Premium),
+result counted once from the connection and site that took it, the code flow with the injected `codeAllowed` seam),
 `AgentLoginBridgeTests` in PasswordPieAppTests (the app's session and bridge with a scripted extension: submitted, another
-tab, the 30-second expiry, locking, hanging up, Premium, a standing fill an older extension never gets, a password-only
+tab, the 30-second expiry, locking, hanging up, the `codeAllowed` seam, a standing fill an older extension never gets, a password-only
 page that asks with its path, `no-sign-in-button`), and `extension/tests/agent-login.test.ts` (pressing only a sign-in
 button, the username-only step, a standing fill declined on a password-only page or another username, `login-result`).
 The grant's `--submit`: `AgentLoginTests/testALoginGrantBindsSubmit` and

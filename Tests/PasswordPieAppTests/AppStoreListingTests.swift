@@ -63,13 +63,6 @@ final class AppStoreListingTests: XCTestCase {
         }
     }
 
-    func testInAppPurchaseNamesAndDescriptionsFit() throws {
-        try assertFits("Lifetime display name", 30)
-        try assertFits("Yearly display name", 30)
-        try assertFits("Lifetime description", 45)
-        try assertFits("Yearly description", 45)
-    }
-
     func testStoreCopyNamesNothingTheAppStoreBuildLacks() throws {
         let banned = ["chrome extension", "automatic update", "updates itself", "passwordpie.com/pricing"]
         for heading in ["Description", "Promotional text"] {
@@ -80,11 +73,18 @@ final class AppStoreListingTests: XCTestCase {
         }
     }
 
-    func testReviewNotesCarryTheActivationPlaceholder() throws {
-        let notes = try field("App Review notes")
-        XCTAssertTrue(notes.contains("passwordpie://activate?token="))
-        XCTAssertTrue(notes.contains("<ACTIVATION LINK FOR REVIEW"))
-        // App Store Connect takes 4000 characters; the pasted link (about 380) replaces the placeholder.
-        XCTAssertLessThanOrEqual(notes.count, 3500, "review notes have \(notes.count) characters")
+    func testStoreCopyDoesNotGateTwoStepCodesBehindPremium() throws {
+        let banned = try NSRegularExpression(
+            pattern: #"(two-step codes?.{0,40}(need|require|premium|in-app)|totp.{0,40}(need|require|premium))"#
+        )
+        for heading in ["Description", "Promotional text"] {
+            let text = try field(heading).lowercased()
+            let range = NSRange(text.startIndex..., in: text)
+            XCTAssertNil(banned.firstMatch(in: text, range: range), "\(heading) claims two-step codes need Premium or an in-app purchase")
+        }
+    }
+
+    func testReviewNotesFitTheStoreLimit() throws {
+        try assertFits("App Review notes", 4000)
     }
 }

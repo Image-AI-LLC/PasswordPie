@@ -191,8 +191,8 @@ final class FakeSecrets: SecretStore {
 #if PP_DIRECT
 extension DirectPremiumStore {
     /// A direct store over `secrets` that trusts only `PassKey`.
-    static func testing(secrets: FakeSecrets, now: @escaping () -> Date = { PremiumFixtures.now }, freeCodes: Bool = false) -> DirectPremiumStore {
-        DirectPremiumStore(secrets: secrets, verifyActivation: PassKey.verifyActivation, now: now, freeCodes: freeCodes)
+    static func testing(secrets: FakeSecrets, now: @escaping () -> Date = { PremiumFixtures.now }) -> DirectPremiumStore {
+        DirectPremiumStore(secrets: secrets, verifyActivation: PassKey.verifyActivation, now: now)
     }
 }
 #endif

@@ -30,4 +30,15 @@ final class AppStoreInfoPlistTests: XCTestCase {
             XCTAssertEqual(try info(path)["CFBundleDisplayName"] as? String, "PasswordPie", path)
         }
     }
+
+    /// App Store bundles strip `CFBundleURLTypes` so macOS never routes `passwordpie://activate` links away from the
+    /// direct build when both copies are installed.
+    func testAppStorePackagingStripsActivationURLScheme() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let makefile = try String(contentsOf: root.appendingPathComponent("Makefile"), encoding: .utf8)
+        XCTAssertTrue(makefile.contains(#"$(if $(3),,/usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "$(2)/Contents/Info.plist")"#))
+        let releaseMas = try String(contentsOf: root.appendingPathComponent("Scripts/release-mas.sh"), encoding: .utf8)
+        XCTAssertTrue(releaseMas.contains("Print :CFBundleURLTypes"))
+    }
 }

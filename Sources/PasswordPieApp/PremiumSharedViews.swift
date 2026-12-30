@@ -13,7 +13,7 @@ struct PremiumWindowHeader: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("PasswordPie Premium").font(.system(size: 16, weight: .semibold))
-                Text("Two-step codes, right beside your passwords. Everything else stays free.")
+                Text("Standing permissions for AI agents longer than a session. Everything else in PasswordPie is free.")
                     .font(.system(size: 13))
                     .foregroundStyle(Palette.secondaryText(dark: colorScheme == .dark))
                     .fixedSize(horizontal: false, vertical: true)

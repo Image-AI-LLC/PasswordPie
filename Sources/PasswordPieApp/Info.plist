@@ -18,7 +18,7 @@
   <string>0.4.0</string>
   <key>CFBundleVersion</key>
   <string>8</string>
-  <!-- passwordpie://activate links from passwordpie.com, in both channels (docs/CHANNELS.md, "Premium"). -->
+  <!-- passwordpie://activate links from passwordpie.com, in the direct channel (stripped from App Store bundles by Makefile; docs/CHANNELS.md, "Premium"). -->
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

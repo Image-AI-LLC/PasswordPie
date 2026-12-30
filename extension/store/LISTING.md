@@ -47,7 +47,7 @@ BUILT TO FILL THE RIGHT PAGE
 • Each pick fills once, and is dropped if no matching page shows up within 30 seconds.
 
 TWO-STEP CODES
-• With Premium in the PasswordPie app, the two-step code fills itself on the next page after the password.
+• The two-step code fills itself on the next page after the password.
 • Setting up two-step sign-in? Right-click the QR code the site shows and choose Scan QR code with PasswordPie. PasswordPie asks which account to add it to.
 
 CHANGING A PASSWORD
@@ -103,7 +103,7 @@ PasswordPie is a password manager for Mac that keeps your passwords in your own 
 What you see is a real screen recording at real speed, except the typing, which is marked as sped up:
 • ⌘\ opens PasswordPie with the accounts for the site you are on at the top. Return fills the form. You press Sign In yourself.
 • From Return to both fields filled: under half a second in every one of 25 runs (median 448 ms, 90% within 464 ms, slowest 482 ms) on a MacBook Air (M2) with macOS 27 and Chrome 157. A heartbeat takes longer.
-• In the same take, after Sign in, the two-step code fills itself on the next page (with PasswordPie Premium).
+• In the same take, after Sign in, the two-step code fills itself on the next page.
 • The whole sign-in, typed by hand at about 40 words a minute (shown 7× faster), next to PasswordPie in real time.
 
 The site in the video is a made-up demo site, and the account is a demo account.
@@ -125,7 +125,7 @@ Fill sign-in forms from PasswordPie for Mac, including two-step codes set up fro
 **nativeMessaging**
 
 ```text
-The extension communicates with PasswordPie on this Mac through its native messaging host (com.passwordpie). It reports the active tab's origin, whether a sign-in field is present and whether the profile is in front, to match accounts and target fills. The app provides credentials, Premium two-step codes and new passwords for password changes. The extension reports the origin when the user submits a password change. For approved agent logins it receives fill and optional submit instructions and returns the result. If a form fails the checks for ongoing permission, it includes the reason and frame path without query or fragment for the owner's prompt. It sends the app a missing site icon as a PNG and, only on a user-requested scan, the QR code's otpauth:// link.
+The extension communicates with PasswordPie on this Mac through its native messaging host (com.passwordpie). It reports the active tab's origin, whether a sign-in field is present and whether the profile is in front, to match accounts and target fills. The app provides credentials, two-step codes and new passwords for password changes. The extension reports the origin when the user submits a password change. For approved agent logins it receives fill and optional submit instructions and returns the result. If a form fails the checks for ongoing permission, it includes the reason and frame path without query or fragment for the owner's prompt. It sends the app a missing site icon as a PNG and, only on a user-requested scan, the QR code's otpauth:// link.
 ```
 
 **webNavigation**

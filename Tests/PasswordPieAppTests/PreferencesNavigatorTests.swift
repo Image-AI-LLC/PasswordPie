@@ -67,7 +67,12 @@ final class PreferencesNavigatorTests: XCTestCase {
         #endif
         let full = PreferencesView(session: session, navigator: PreferencesNavigator(), importFlow: ImportFlow(session: session))
         XCTAssertEqual(full.panes.first, .general)
+        #if PP_DIRECT
         XCTAssertEqual(full.panes.last, .premium)
+        #else
+        XCTAssertFalse(full.panes.contains(.premium), "the App Store app is free and hides Premium")
+        XCTAssertEqual(full.panes.last, .importPasswords)
+        #endif
         XCTAssertTrue(full.panes.contains(.importPasswords))
     }
 
@@ -81,11 +86,12 @@ final class PreferencesNavigatorTests: XCTestCase {
         let size = AppDelegate.preferencesMinSize
         let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: size.width, height: size.height), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: PreferencesView(session: session, navigator: navigator, importFlow: flow))
+        let prefs = PreferencesView(session: session, navigator: navigator, importFlow: flow)
+        let host = NSHostingView(rootView: prefs)
         window.contentView = host
         window.orderFront(nil)
         self.window = window
-        for pane in PreferencesPane.allCases {
+        for pane in prefs.panes {
             navigator.pane = pane
             try? await Task.sleep(nanoseconds: 100_000_000)
             XCTAssertNotNil(host.bitmapImageRepForCachingDisplay(in: host.bounds), pane.title)

@@ -176,7 +176,7 @@ final class OTPScanSessionTests: XCTestCase {
         XCTAssertEqual(session.storedEntry(ada.id)?.otp, normalized)
         XCTAssertEqual(added.first?.0, ada.id)
         XCTAssertEqual(added.first?.2, "https://example.com")
-        XCTAssertEqual(session.oneTimeCodeAccess(for: try XCTUnwrap(session.entry(ada.id))), .locked, "no Premium: the code row is locked")
+        XCTAssertTrue(session.oneTimeCodeAccess(for: try XCTUnwrap(session.entry(ada.id))).isAvailable, "two-step codes are free: the code shows right after scan")
     }
 
     func testAnItemWithACodeAsksBeforeReplacingIt() async throws {

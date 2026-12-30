@@ -13,13 +13,13 @@ App Store builds do not contain direct-only code.
 | Import a folder of `.env` files (Preferences > Import) | yes | yes |
 | Two databases unlocked at once ([UX.md](UX.md), "Two databases at once, and a Mac nobody sits at") | yes | yes |
 | Live read of Chrome's password store | yes (Preferences > Browsers) | **not compiled in** |
-| Two-step codes (Premium) | an activation from passwordpie.com, where Premium is bought. **No account, no sign-in in the app** | a StoreKit 2 purchase on this Apple Account, or an activation from passwordpie.com. **No account, no sign-in** |
-| Two-step codes in the browser (Premium) | the app has Premium ([ACCOUNTS.md](ACCOUNTS.md)) | the app has Premium |
+| Two-step codes (TOTP) | **free** (in app, Safari, and Chrome) | **free** (in app and Safari) |
+| Two-step codes in the browser | **free** (`browserCodeAllowed()` always returns `true`, [ACCOUNTS.md](ACCOUNTS.md)) | **free** |
 | Network from the app | **none** of its own; the separate updater asks GitHub for a newer version once a week (see "Network" and "Updates" below) | **none**: no `URLSession`, no `network.client` entitlement |
 | Updates | `PasswordPieUpdater`, inside the app: weekly, from GitHub releases | the App Store; the updater is **not in the bundle** |
 | Extension toolbar button | Opens PasswordPie. No popup, no account, no request to the site. Right-click: Scan QR code on this page, and in Chrome Open passwordpie.com | The same Safari build as the direct channel's: no line that opens the site |
 | Agent access ([AGENTS.md](AGENTS.md)) | Preferences > Agents, `agent.sock`, the `passwordpie` tool in `Contents/Helpers` (`run`, `read`, `list`, `status`, `login`, `write-env`, `check-import`, `save`, `mcp`), the agents database and "Keep unlocked while this Mac is awake". An approval each time, and a save, is free | **not compiled in**: the app links no `PasswordPieAgent`, and the bundle has no `Contents/Helpers` |
-| Agents' standing permissions (longer than the agent session: Premium) | the app has Premium (`appHasPremium()`); nothing in a request says so | not there |
+| Agents' standing permissions (longer than the agent session: Premium) | an activation from passwordpie.com (`appHasPremium()`); nothing in a request says so. **No account, no sign-in in the app** | not there |
 | Browser extension | Safari and Chrome (the Chrome Web Store extension; an unpacked build has the same ID) | Safari only; Chrome's native host is **not compiled in**. See [BROWSER_EXTENSION.md](BROWSER_EXTENSION.md) |
 
 Check the store binary has none of it:
@@ -383,7 +383,9 @@ What used to block a store build, and where each one stands:
    and types the same way, so it depends on the same answer; without Accessibility it is simply off, and Return copies
    or opens the website as before.
 4. **Touch ID.** Works in the sandbox with the legacy keychain, as above. The data-protection keychain is not needed.
-5. **In-app purchase.** Built: see "Premium". What is left is in App Store Connect, under "Before Premium can be sold".
+5. **In-app purchase.** **Inactive on macOS (as of 2026-12-30).** Because two-step codes are free and agent access is
+   direct-only, the App Store build ships as a pure free app with no IAP paywall or Premium pane. StoreKit code remains
+   compiled and unit-tested for future iOS / Universal Pro reconnection (see "Premium").
 6. **Site-ranking data.** The Majestic Million is CC BY 3.0, which allows commercial use with attribution; About and the
    README credit it.
 7. **The same database on two Macs** (UX.md). The merge itself needs nothing the sandbox withholds. Not yet tried on a
@@ -392,43 +394,46 @@ What used to block a store build, and where each one stands:
 
 ## Premium
 
-Two-step codes need Premium, on both channels, and so do agents' standing permissions that outlast the agent session
-in the direct one ("Do not ask me every time" in [UX.md](UX.md); an approval each time, and a permission for this agent
-session, are free). Everything else is free. The behavior is in "Premium:
-two-step codes" in [UX.md](UX.md).
+Updated 2026-12-30 (`plans/free-desktop-totp-pro-pricing.md`). **Two-step codes (TOTP) are free on both channels** — in
+the app and in the browser extensions (Safari in both channels; Chrome in the direct download). Only **AI agents'
+standing permissions that outlast the agent session** (`8h`, `7d`, `30d`, including cross-Mac approvals) in the direct
+download need Premium ("Do not ask me every time" in [UX.md](UX.md); an approval each time, a permission for this agent
+session, and saving secrets stay free).
 
 **Neither app has an account** (user decision, 2026-11-10, replacing 2026-11-08's "the direct app signs in"), **and
 neither has the browser extension** (user decision, 2026-11-11, replacing 2026-11-10's "the extension signs in and hands
 its pass to the direct app"). People sign in in one place only: passwordpie.com, to buy and to press Activate. The direct
 app has no sign-in, no session and no call to passwordpie.com; it has Premium while it holds an **activation** from the
-website. The two channels differ only in how Premium is bought: Apple's In-App Purchase in the App Store app,
-passwordpie.com for the direct one. The extension is a bridge and knows nothing about Premium
-([ACCOUNTS.md](ACCOUNTS.md)).
+website. The extension is a bridge and knows nothing about Premium ([ACCOUNTS.md](ACCOUNTS.md)).
 
-### Who has Premium: the App Store channel
+### The App Store channel (pure free app on macOS)
 
-`AppStorePremiumStore.hasPremium` is true while StoreKit reports a verified, unrevoked, unexpired purchase
-(`PremiumStatus`), or while the keychain holds an **activation** that still checks. Nothing is sent anywhere.
+Because the App Store build (`PP_MAS=1`, `!PP_DIRECT`) does not compile in AI agent access and two-step codes are now
+free, **the Mac App Store build has zero paid features today** and ships as a pure free app:
 
-An activation is a `passwordpie://activate?token=<JWT>` link opened from passwordpie.com. The token is an Ed25519 JWS
-with `aud: passwordpie-activation` ([ACCOUNTS.md](ACCOUNTS.md), "The activation token"). `exp` is the earlier of
-one year and the end of the account's Premium. It cannot be revoked, because the app never talks to the site, so a refund
-on the site stops counting only at `exp`. The app keeps whichever valid activation runs out latest, and never logs the
-token. Both channels register the `passwordpie` URL scheme (`CFBundleURLTypes` in the shared `Info.plist`) and share
-`ActivationVault`; any other `passwordpie://` URL does nothing. An activation lasts a year for every plan, lifetime included:
-pressing Activate again renews it, and no longer token is issued.
+- `PreferencesView.panes` hides the `.premium` pane under `#if !PP_DIRECT`.
+- `wirePremium()`, `bridge.onUpgrade`, `showPaywall(overApproval:)`, `application(_:open:)` activation links, and
+  `PanelController.show` Premium refreshes are no-ops under `#if !PP_DIRECT` (no StoreKit runtime traffic and no hidden
+  unlock path during App Review).
+- Existing `StoreKitPremiumBackend.swift`, `AppStorePremiumStore.swift`, `PremiumViews.swift`, and
+  `PasswordPieCore/Premium.swift` stay intact, compiled, and unit-tested so a future iOS / Universal Pro release (not
+  shipped yet) can reconnect cleanly without harming existing buyers.
+- Existing Mac App Store buyers get all desktop features (including TOTP) for free and retain an in-app **Manage
+  Subscription** link in **Preferences → General → Subscriptions** (opening Apple Subscriptions without starting
+  StoreKit or showing purchase UI).
 
-Guideline 3.1.3(b) allows access to what was acquired on your website as long as the same is sold in the app, which it
-is. Guideline 3.1.1 forbids an app's own unlock mechanisms such as license keys, so activation has no UI in the app and no
-field to type into, and the review notes must describe it, or guideline 2.3.1 (no hidden features) applies. If review
-objects, removing `application(_:open:)` and the URL type drops activation and leaves purchases untouched.
+`Makefile`'s `assemble_app` strips `CFBundleURLTypes` (`passwordpie://`) from App Store bundles (`mas-dev` /
+`dist-mas`) so macOS never routes direct-channel activation links to the App Store copy when both builds are installed.
+`ActivationVault` / `EntitlementToken.verifyActivation` remain shared in `PasswordPieCore` (unused at runtime in
+`!PP_DIRECT`).
 
 ### Who has Premium: the direct channel
 
-`DirectPremiumStore.hasPremium` is true while the keychain holds an **activation** that checks: its Ed25519 signature
-against a key built into the app (`EntitlementToken.trustedKeys`), `iss`, `aud: passwordpie-activation`, and an `exp` in
-the future. It is the `passwordpie://activate` link above, exactly as in the App Store app. The rules are `DirectPremium`
-in `PasswordPieCore/DirectPremium.swift` (tested in `DirectPremiumTests`). The app trusts the signature, never the sender.
+`DirectPremiumStore.hasPremium` equals `ownPremium`, which is true while the keychain holds an **activation** that
+checks: its Ed25519 signature against a key built into the app (`EntitlementToken.trustedKeys`), `iss`,
+`aud: passwordpie-activation`, and an `exp` in the future. It is the `passwordpie://activate?token=<JWT>` link from
+passwordpie.com ([ACCOUNTS.md](ACCOUNTS.md), "The activation token"). The rules are `DirectPremium` in
+`PasswordPieCore/DirectPremium.swift` (tested in `DirectPremiumTests`). The app trusts the signature, never the sender.
 
 | What happened | Premium |
 |---|---|
@@ -442,8 +447,9 @@ The app re-evaluates when a link arrives, at launch, when the menu opens, and wh
 site, because nothing does.
 
 **After a purchase.** The site's page after checkout, and after redeeming a key, shows Activate; so does the account's
-settings. Pressing it is the one step between paying and the codes. It has to be pressed again each year, and once on
-each other Mac.
+settings. Pressing it is the one step between paying and standing agent permissions (`8h`/`7d`/`30d`). It has to be
+pressed again each year, and once on each other Mac. Existing `passwordpie.com` buyers automatically keep Premium with
+no SKU or database change.
 
 **Migration.** Direct builds made from `main` before 2026-11-11 kept more in the keychain: `session` and `email` (builds
 between #37 and #43 signed in inside the app), and the passes `pass.chrome`, `pass.safari` and `pass` (builds from #43
@@ -455,83 +461,80 @@ that had Premium only from a pass says "Free" and how to activate.
 `activation`. It works in the sandbox without a profile (see above). It is never logged, echoed over the bridge or
 written anywhere else. Nothing is read from it before `PremiumStore.start()` or a link arriving.
 
-**The browser.** `appHasPremium()` (the seam the browser bridge asks) is this Mac's own Premium: an activation, not the
-free-codes switch.
+**Agent standing permissions.** `appHasPremium()` is this Mac's own Premium (`ownPremium` in the direct channel).
+Nothing an agent request or browser extension sends counts.
 
 **What a shared activation allows.** An activation is a bearer proof. Whoever copies the link before it is opened, or
 the token from a keychain, gives another Mac Premium until its `exp`, at most a year. The site could limit how many it
 issues per account; nothing in the app limits it. A refund cannot take one back, because the app never talks to the
 site: this is what the extension's pass was for, and what was given up for an extension with no sign-in.
 
-### App Store purchases
+### App Store purchases (retained for future iOS / Universal Pro)
 
 `StoreKitPremiumBackend` is the only code that imports StoreKit, and the whole file is outside `PP_DIRECT`.
 
-- **Buy.** Apple's sheet; the verified transaction unlocks the codes.
+- **Buy.** Apple's sheet; the verified transaction unlocks the entitlement.
 - **Restore Purchases** runs `AppStore.sync()` and reads the entitlements again. No account is involved.
 - **A purchase from elsewhere** (Ask to Buy, another Mac) arrives through `Transaction.updates`.
 
-The prices shown are `Product.displayPrice`. The UI links only to the terms, the privacy policy and Apple's own
-subscription page, and the App Store build says nothing about buying elsewhere (`PremiumGateTests`). Only
-`PremiumDirectViews.swift`, wholly `#if PP_DIRECT`, sends people to passwordpie.com to buy or redeem a key.
+In the current macOS App Store build this UI is hidden and `StoreKitPremiumBackend` is not started at launch. The UI
+links only to the terms, the privacy policy and Apple's own subscription page, and the App Store build says nothing
+about buying elsewhere (`PremiumGateTests`). Only `PremiumDirectViews.swift`, wholly `#if PP_DIRECT`, sends people to
+passwordpie.com to buy or redeem a key.
 
 **Direct channel.** No StoreKit. The Premium window offers Get Premium (passwordpie.com/pricing), Redeem a Key
 (passwordpie.com/redeem) and Open Account Settings (passwordpie.com/settings/premium, where Activate is).
 
-**Codes in the browser.** `browserCodeAllowed` in `PremiumChannel.swift` decides. App Store channel: the app has Premium.
-Direct channel: this Mac has Premium (`appHasPremium()`: an activation). Nothing the extension sends counts
-([ACCOUNTS.md](ACCOUNTS.md)), and `directChannelCodesAreFree` does not count there.
+**Codes in the browser.** `browserCodeAllowed()` in `PremiumChannel.swift` returns `true` unconditionally in both
+channels. Two-step codes fill in Safari and Chrome for free whenever the vault is unlocked and a matching pending code
+exists ([ACCOUNTS.md](ACCOUNTS.md)).
 
 **The gate.** `OneTimeCodes.access(for:hasPremium:)` is the only code in the app target that may call `TOTP.code`.
-`PremiumGateTests` fails if a call appears anywhere else. `Search.swift` and the menu never read a code. The gate changes
-nothing on disk: the `otp` field stays in the KeePass file, and saving keeps it.
+`PremiumGateTests` fails if a call appears anywhere else. `Search.swift` and the menu never read a code.
+`VaultSession.oneTimeCodeAccess(for:)` passes `hasPremium: true` unconditionally so codes are always unlocked; the `otp`
+field stays in the KeePass file unchanged.
 
 **Signing.** In-App Purchase is an App ID capability and needs no entitlement. The store build has dropped
-`network.client`, because nothing in the app opens a connection and StoreKit runs in Apple's own process. This has not been
-tested against the real store: do it at step 8 of the checklist. If the products do not load without it, put that one key
-back in `Entitlements/mas.entitlements`; it changes nothing on the App Privacy label.
+`network.client`, because nothing in the app opens a connection.
 
 ### App Store privacy label
 
-Answer **Data Not Collected** in App Store Connect. Data processed only on the device is not collected, the app has no
-network code, and Apple handles the purchase itself. Keep it true: any new request from the store build, or from the Safari
-extension inside it, needs this answer checked first.
+Answer **Data Not Collected** in App Store Connect. Data processed only on the device is not collected, and the app has
+no network code. Keep it true: any new request from the store build, or from the Safari extension inside it, needs this
+answer checked first.
 
 ### Testing without the site
 
-**Both channels.** `node Scripts/mint-activation-link.mjs [days] [plan] [audience]` prints an activation link signed with
-the test key: a negative `days` for one that has run out, `passwordpie-app` as the audience for a token that is not an
-activation. Open it with `open -a <the debug .app> '<link>'`.
+**Direct channel (and shared unit tests).** `node Scripts/mint-activation-link.mjs [days] [plan] [audience]` prints an
+activation link signed with the test key: a negative `days` for one that has run out, `passwordpie-app` as the audience
+for a token that is not an activation. Open it with `open -a <the debug .app> '<link>'`.
 
-**App Store channel.** `PASSWORDPIE_PREMIUM_PREVIEW` (debug only) fakes StoreKit, and `PASSWORDPIE_PREMIUM_SCRIPT` (debug
-only) runs `buy-lifetime,buy-yearly,restore,refresh` for screenshots.
+**App Store channel (retained tests / future iOS).** `PASSWORDPIE_PREMIUM_PREVIEW` (debug only) fakes StoreKit, and
+`PASSWORDPIE_PREMIUM_SCRIPT` (debug only) runs `buy-lifetime,buy-yearly,restore,refresh` for screenshots.
 
 **Local StoreKit testing.** `Configuration/PasswordPie.storekit` holds both products. It works only through Xcode's Run
 action: open `Package.swift` in Xcode, run with `PP_MAS=1` in the scheme's environment, and pick the file under Scheme >
 Run > Options > StoreKit Configuration. Launching the built `.app` directly talks to the real store.
 
-### Before Premium can be sold
+### Before Premium can be sold (MAS IAP paused / inactive on macOS)
 
-These are in App Store Connect and the Apple Developer site, and cannot be done from this repo.
+**Status as of 2026-12-30:** Steps 1–6, 8–10, and 12 below apply only to Mac App Store In-App Purchases and are
+**deferred / inactive on macOS** while the Mac App Store app ships as a pure free app. Keep step 7 (direct-download
+activation key check) and step 11 (App Privacy: Data Not Collected) active. Do **not** attach IAP products to a macOS
+App Store release unless MAS offers paid features again (or for a future unified iOS / Universal Pro launch).
 
-1. Check that In-App Purchase is on for the App ID `com.passwordpie` (with the other capabilities in "Releasing the
-   App Store build").
-2. Sign the Paid Apps agreement, and fill in the bank and tax details. Until they are active, products do not load.
-3. Create the non-consumable `com.passwordpie.premium.lifetime`. Base price US$29 in the United States storefront.
-4. Create a subscription group, such as "PasswordPie Premium". Add the auto-renewable subscription
-   `com.passwordpie.premium.yearly` with a 1 year duration and a base price of US$10.
-5. For both, add a display name, a description and a review screenshot of the Premium window.
-6. Leave Billing Grace Period off. Codes lock at `expirationDate`, so a grace period would charge people for days they
-   cannot use. Turning it on needs a code change first.
-7. `EntitlementToken.publicKey` holds passwordpie.com's production public key (`kid: pp-1`, from passwordpie.com#8).
+1. *(Deferred on macOS)* Check that In-App Purchase is on for the App ID `com.passwordpie`.
+2. *(Deferred on macOS)* Sign the Paid Apps agreement, and fill in the bank and tax details.
+3. *(Deferred on macOS)* Non-consumable `com.passwordpie.premium.lifetime`, base price US$29.
+4. *(Deferred on macOS)* Subscription group "PasswordPie Premium", auto-renewable `com.passwordpie.premium.yearly`, 1 year, US$10.
+5. *(Deferred on macOS)* Display name, description and review screenshot of the Premium window.
+6. *(Deferred on macOS)* Leave Billing Grace Period off.
+7. **(Active for Direct DMG)** `EntitlementToken.publicKey` holds passwordpie.com's production public key (`kid: pp-1`, from passwordpie.com#8).
    Before a release, check the site signs with its private half: sign in on passwordpie.com with an account that has
-   Premium, press Activate, and the app shows Premium (the link is from `/api/premium/activation`;
+   Premium, press Activate, and the direct-download app shows Premium (the link is from `/api/premium/activation`;
    `/api/premium/entitlement` carries no token). It needs a production account with Premium: nothing public proves it.
-8. Create a sandbox tester under Users and Access > Sandbox, and sign in with it under System Settings > App Store on the test Mac. **Buy and restore with it on a `make mas-dev` build or the TestFlight build, to prove StoreKit works without `network.client`** (see Signing).
-9. Upload a build (`Scripts/release-mas.sh --upload`, "Releasing the App Store build"), then attach both products to the app version for review. A product's first review has to go with a version.
-10. Review notes: the text is in [APP_STORE_LISTING.md](APP_STORE_LISTING.md), "App Review notes". Replace its placeholder
-   with a working activation link for the reviewer (`/api/premium/activation`, or `Scripts/mint-activation-link.mjs`
-   only for a debug build: release builds trust the site's key alone).
-11. Answer **Data Not Collected** in App Privacy.
-12. The terms link is at the end of the description in [APP_STORE_LISTING.md](APP_STORE_LISTING.md), as guideline 3.1.2
-   asks. The privacy policy URL goes in the App Privacy section.
+8. *(Deferred on macOS)* Sandbox tester purchase/restore verification.
+9. *(Deferred on macOS)* Upload and attach both products to an app version.
+10. *(Active for free MAS build)* Review notes: the text is in [APP_STORE_LISTING.md](APP_STORE_LISTING.md), "App Review notes" (no IAP or activation placeholder while MAS is pure free).
+11. **(Active)** Answer **Data Not Collected** in App Privacy.
+12. *(Active)* The terms and privacy policy links are at the end of the description in [APP_STORE_LISTING.md](APP_STORE_LISTING.md).
