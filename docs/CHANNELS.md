@@ -418,11 +418,14 @@ free, **the Mac App Store build has zero paid features today** and ships as a pu
 - Existing `StoreKitPremiumBackend.swift`, `AppStorePremiumStore.swift`, `PremiumViews.swift`, and
   `PasswordPieCore/Premium.swift` stay intact, compiled, and unit-tested so a future iOS / Universal Pro release (not
   shipped yet) can reconnect cleanly without harming existing buyers.
-- Existing Mac App Store buyers get all desktop features (including TOTP) for free and retain their Apple Account
-  subscription management/cancellation path.
+- Existing Mac App Store buyers get all desktop features (including TOTP) for free and retain an in-app **Manage
+  Subscription** link in **Preferences → General → Subscriptions** (opening Apple Subscriptions without starting
+  StoreKit or showing purchase UI).
 
-Both channels still declare the `passwordpie` URL scheme in the shared `Info.plist`, and `ActivationVault` /
-`EntitlementToken.verifyActivation` remain shared in `PasswordPieCore` (unused at runtime in `!PP_DIRECT`).
+`Makefile`'s `assemble_app` strips `CFBundleURLTypes` (`passwordpie://`) from App Store bundles (`mas-dev` /
+`dist-mas`) so macOS never routes direct-channel activation links to the App Store copy when both builds are installed.
+`ActivationVault` / `EntitlementToken.verifyActivation` remain shared in `PasswordPieCore` (unused at runtime in
+`!PP_DIRECT`).
 
 ### Who has Premium: the direct channel
 

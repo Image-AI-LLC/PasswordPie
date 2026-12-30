@@ -66,6 +66,7 @@ define assemble_app
 	mkdir -p "$(2)/Contents/MacOS" "$(2)/Contents/Resources"
 	cp "$(1)/PasswordPie" "$(2)/Contents/MacOS/PasswordPie"
 	cp Sources/PasswordPieApp/Info.plist "$(2)/Contents/Info.plist"
+	$(if $(3),,/usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "$(2)/Contents/Info.plist")
 	cp Assets/AppIcon.icns Assets/Assets.car "$(2)/Contents/Resources/"
 	mkdir -p "$(2)/Contents/Resources/SiteIcons"
 	cp Assets/SiteIcons/*.png "$(2)/Contents/Resources/SiteIcons/"

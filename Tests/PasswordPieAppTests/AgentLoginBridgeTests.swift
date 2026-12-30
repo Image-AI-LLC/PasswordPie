@@ -27,7 +27,6 @@ final class AgentLoginBridgeTests: XCTestCase {
     private var replyExtra = ""
     /// Whether the scripted extension says it checks the form before a standing fill.
     private var checksForms = false
-    private var premium = false
     private let planted = "planted-login-secret-83"
 
     override func setUpWithError() throws {
@@ -52,7 +51,6 @@ final class AgentLoginBridgeTests: XCTestCase {
         }
         bridge.connectionsChanged([BridgePeer(.chrome, link: 1)])
         logins = AgentLoginBridge(session: session, bridge: bridge)
-        bridge.codeAllowed = { [weak self] in self?.premium ?? false }
         approver = AllowFirst()
         broker = VaultBroker(vault: session, approver: approver, grants: NoAgentGrants(), activity: Activity()) { true }
         broker.logins = logins
@@ -286,7 +284,6 @@ final class AgentLoginBridgeTests: XCTestCase {
     /// An extension that answers the code request but not `login-result` still tells the agent how the code went.
     func testACodeRequestCountsWhenTheResultNeverComes() async throws {
         try add("GitHub", url: "https://github.com/login", code: true)
-        premium = true
         reply = nil
         bridge.agentResultLifetime = 0.8
         let task = Task { await self.broker.handle(self.login("pp://Web/GitHub"), from: self.caller) }
@@ -301,7 +298,6 @@ final class AgentLoginBridgeTests: XCTestCase {
     /// A newer login does not tell an older one that a tab already took "no tab took it".
     func testANewerLoginEndsATakenOneWithWhatIsKnown() async throws {
         try add("GitHub", url: "https://github.com/login", code: true)
-        premium = true
         reply = "submitted"
         bridge.agentCodeLifetime = 0.5
         let first = Task { await self.broker.handle(self.login("pp://Web/GitHub"), from: self.caller) }
@@ -330,15 +326,17 @@ final class AgentLoginBridgeTests: XCTestCase {
         _ = await task.value
     }
 
-    /// Tests the low-level `bridge.codeAllowed` seam directly (injected in setUp).
+    /// Tests the low-level `bridge.codeAllowed` seam directly.
     func testTheTwoStepCodeFollowsPremium() async throws {
         try add("GitHub", url: "https://github.com/login", code: true)
+        var allowCode = false
+        bridge.codeAllowed = { allowCode }
         let without = await broker.handle(login("pp://Web/GitHub"), from: caller)
         XCTAssertEqual(without.login?.outcome, .submitted)
         XCTAssertEqual(without.login?.code, .premiumRequired)
         XCTAssertEqual(approver.prompts.last?.rows.first?.note, "Two-step code not filled: needs PasswordPie Premium.")
 
-        premium = true
+        allowCode = true
         reply = "submitted"
         let task = Task { await self.broker.handle(self.login("pp://Web/GitHub"), from: self.caller) }
         let filled = await eventually { self.tabAnswers.filter { $0.contains(#""fill""#) }.count == 2 && self.bridge.agentLogin?.result != nil }
@@ -351,10 +349,11 @@ final class AgentLoginBridgeTests: XCTestCase {
         XCTAssertFalse(encoded(answer).contains("otp\":{"), "the code itself never goes to the agent")
     }
 
-    /// With the real default `browserCodeAllowed()` check, agent login fills two-step codes even without Premium.
+    /// With the real default `BrowserBridge.codeAllowed`, agent login fills two-step codes even without Premium.
     func testDefaultBrowserBridgeFillsTwoStepCodeWithoutPremium() async throws {
         try add("GitHub", url: "https://github.com/login", code: true)
-        bridge.codeAllowed = { browserCodeAllowed(appPremium: { false }) }
+        XCTAssertFalse(session.premium.hasPremium)
+        XCTAssertFalse(appHasPremium())
         reply = "submitted"
         let task = Task { await self.broker.handle(self.login("pp://Web/GitHub"), from: self.caller) }
         let filled = await eventually { self.tabAnswers.filter { $0.contains(#""fill""#) }.count == 1 && self.bridge.agentLogin?.result != nil }
@@ -367,7 +366,6 @@ final class AgentLoginBridgeTests: XCTestCase {
 
     func testWithoutSubmitTheCodeWaitsForTheSite() async throws {
         try add("GitHub", url: "https://github.com/login", code: true)
-        premium = true
         reply = "filled"
         let answer = await broker.handle(login("pp://Web/GitHub", submit: false), from: caller)
         XCTAssertEqual(answer.login?.outcome, .filled)

@@ -260,6 +260,20 @@ struct PreferencesView: View {
                     section("Updates") { UpdatesSection(updates: updates) }
                 }
             }
+            #else
+            section("Subscriptions") {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("All features in the App Store version are now free. If you previously started an App Store subscription, you can cancel it in Apple Subscriptions.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Manage Subscription") {
+                        NSWorkspace.shared.open(PremiumLinks.manageSubscriptions)
+                    }
+                    .controlSize(.small)
+                }
+            }
             #endif
         case .security:
             section("Lock automatically") { security }
