@@ -20,7 +20,7 @@ Open and manage a local KeePass KDBX 4 file. Unlock the intended database, find 
 
 ## Operating Context
 
-Open from the menu bar or with ⌘\, unlock when needed, then type to filter. Search keeps keyboard focus as the selection moves. Account details open beside the menu. Copy username with ⌃⌘C, password with ⇧⌘C, or a Premium one-time code with ⌥⌘C. Plain ⌘C is text copy.
+Open from the menu bar or with ⌘\, unlock when needed, then type to filter. Search keeps keyboard focus as the selection moves. Account details open beside the menu. Copy username with ⌃⌘C, password with ⇧⌘C, or a one-time code with ⌥⌘C. Plain ⌘C is text copy.
 
 ## Capabilities and Constraints
 
