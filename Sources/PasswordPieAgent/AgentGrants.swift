@@ -227,7 +227,7 @@ public struct AgentGrants: Equatable, Sendable {
 
     /// The grant among `grants` that covers every secret of `query` bound to `program`, if one does.
     public static func covering(_ query: AgentGrantQuery, program: AgentProgramBinding?, in grants: [AgentGrant]) -> AgentGrant? {
-        guard !query.raw, !query.secrets.isEmpty else { return nil }
+        guard query.canGrant, !query.raw, !query.secrets.isEmpty else { return nil }
         let asked = Set(query.secrets.map(AgentGrantSecret.init))
         return grants.first { grant in
             guard grant.kind == query.kind, grant.agent == query.caller.grantIdentity, grant.isUsable(by: query.caller),

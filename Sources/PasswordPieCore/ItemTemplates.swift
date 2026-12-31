@@ -264,6 +264,12 @@ public struct ItemTemplate: Sendable {
         case .identity: return ItemTemplate(category: category, fields: identity + extras)
         case .password: return ItemTemplate(category: category, fields: [passwordRow] + extras.filter { $0.source != .standard(.password) })
         case .secureNote, .document: return ItemTemplate(category: category, fields: extras)
+        case .cryptoWallet:
+            // Only the public identity is a template. Policy changes and key material use the wallet editor.
+            return ItemTemplate(category: category, fields: [
+                TemplateField("wallet.address", "Address", custom(CryptoWallet.addressKey)),
+                TemplateField("wallet.network", "Network", custom(CryptoWallet.networkKey))
+            ])
         case .login: return ItemTemplate(category: category, fields: [])
         }
     }
@@ -288,7 +294,7 @@ public struct ItemTemplate: Sendable {
             ]
         case .password:
             return [TemplateLine("password.password")]
-        case .login, .secureNote, .document:
+        case .login, .secureNote, .document, .cryptoWallet:
             return []
         }
     }

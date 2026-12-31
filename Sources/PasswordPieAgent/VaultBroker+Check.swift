@@ -81,7 +81,8 @@ extension VaultBroker {
         var rows: [(subject: Int, item: AgentItem)] = []
         let shared = vault.agentSharedItems()
         for (index, subject) in subjects.enumerated() {
-            let places = shared.filter { $0.folder == subject.folder && $0.title == subject.title }
+            guard !subject.field.isWalletMaterial else { continue }
+            let places = shared.filter { !$0.isWallet && $0.folder == subject.folder && $0.title == subject.title }
             // A variable the file sets to nothing is a field with nothing in it, which an item does not list.
             let holders = places.filter { $0.has(subject.field) || (subject.expected.isEmpty && subject.field.isCustom) }
             // An item two databases hold counts as more than one holder: which copy to compare is unclear.

@@ -2,7 +2,7 @@ import Foundation
 
 /// PasswordPie's own exit codes, so a script and an agent can tell the answers apart. A `run` whose command started exits
 /// with the command's code instead. See docs/AGENTS.md, "Exit codes".
-public enum AgentErrorCode: String, Codable, Sendable, CaseIterable {
+public enum AgentErrorCode: String, Error, Codable, Sendable, CaseIterable {
     case usage = "usage"
     case notAvailable = "not-available"
     case ambiguous = "ambiguous"
@@ -22,6 +22,8 @@ public enum AgentErrorCode: String, Codable, Sendable, CaseIterable {
     /// (docs/WAITING_REQUESTS.md). An answer, not a refusal: running it again changes nothing until the owner approves
     /// it there and the database file has come back. The answer's `request` (and `detail`) is the record's short id.
     case askedOwner = "asked-owner"
+    case blindSignForbidden = "blind-sign-forbidden"
+    case signingPaused = "signing-paused"
 
     public var exitCode: Int32 {
         switch self {
@@ -38,6 +40,8 @@ public enum AgentErrorCode: String, Codable, Sendable, CaseIterable {
         case .pending: return AgentConstants.pendingExitCode
         case .duplicate: return 80
         case .askedOwner: return 81
+        case .blindSignForbidden: return 82
+        case .signingPaused: return 83
         }
     }
 }
@@ -72,6 +76,10 @@ public enum AgentRefusal {
 
     private static func sentence(_ code: AgentErrorCode, ref: String?, refs: [String], detail: String?, mcp: Bool) -> String {
         switch code {
+        case .blindSignForbidden:
+            return "Blind signing is forbidden. Supply an unsigned EVM transaction or EIP-712 typed data, never a hash."
+        case .signingPaused:
+            return "Wallet signing is paused. Only the owner can resume it in PasswordPie."
         case .usage:
             return (detail ?? "The command was not understood.") + (mcp ? " Check the tool's input schema." : " Run `passwordpie help` for the syntax.")
         case .notAvailable:

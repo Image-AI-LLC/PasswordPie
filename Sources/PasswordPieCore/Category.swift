@@ -8,6 +8,7 @@ public enum ItemCategory: Int, CaseIterable, Sendable, Comparable {
     case identity
     case password
     case document
+    case cryptoWallet
 
     public static func < (lhs: ItemCategory, rhs: ItemCategory) -> Bool { lhs.rawValue < rhs.rawValue }
 
@@ -19,6 +20,7 @@ public enum ItemCategory: Int, CaseIterable, Sendable, Comparable {
         case .identity: return "Identity"
         case .password: return "Password"
         case .document: return "Document"
+        case .cryptoWallet: return "Crypto Wallet"
         }
     }
 
@@ -30,6 +32,7 @@ public enum ItemCategory: Int, CaseIterable, Sendable, Comparable {
         case .identity: return "Identities"
         case .password: return "Passwords"
         case .document: return "Documents"
+        case .cryptoWallet: return "Crypto Wallets"
         }
     }
 
@@ -58,6 +61,7 @@ public enum ItemCategory: Int, CaseIterable, Sendable, Comparable {
         case .identity: return 40000
         case .password: return 50000
         case .document: return 60000
+        case .cryptoWallet: return 70000
         }
     }
 }
@@ -96,6 +100,7 @@ private func holdsAny(_ keys: Set<String>, of names: Set<String>) -> Bool {
 extension VaultEntry {
     /// KeePass has no item types, so the category comes from which fields are filled in.
     public var category: ItemCategory {
+        if CryptoWallet.isWallet(self) { return .cryptoWallet }
         let keys = Set(fields.filter { !$0.value.isEmpty }.map { $0.key.lowercased() })
         if keys.contains(where: { $0.hasPrefix("card_") }) || holdsAny(keys, of: decisiveCardKeys) { return .creditCard }
         if keys.contains(where: { $0.hasPrefix("identity_") }) || holdsAny(keys, of: decisiveIdentityKeys) { return .identity }

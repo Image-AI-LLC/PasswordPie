@@ -7,6 +7,7 @@ import PasswordPieBridge
 // who the agent is or which project it is in. The app works those out itself from the peer.
 
 public enum AgentConstants {
+    public static let maxWalletPayloadBytes = 64 * 1024
     public static let socketName = "agent.sock"
     /// The command-line tool's signing identifier. The app's agent socket serves only this, signed by our team.
     public static let cliIdentifier = "com.passwordpie.cli"
@@ -84,6 +85,8 @@ public enum AgentRequestKind: String, Codable, Sendable {
     case read
     case list
     case status
+    case walletRead
+    case walletSign
     /// Log in on a website in the owner's browser (`passwordpie login`): the extension fills the form.
     case login
     /// During a run, a value it handed out appeared on the command line of a process under it (the argument watch).
@@ -139,6 +142,11 @@ public struct AgentRequest: Codable, Equatable, Sendable {
     /// Seconds to wait for an unlock.
     public var wait: Int?
     public var query: String?
+    public var walletAction: WalletReadAction?
+    public var walletRef: String?
+    /// Original JSON, not a dictionary of rounded numbers or caller-provided display fields.
+    public var transaction: String?
+    public var typedData: String?
     /// `login`: the page to log in on. Without a reference, the shared items for its site are offered.
     public var url: String?
     /// `login`: press the form's own button after filling it.
@@ -405,6 +413,10 @@ public struct AgentResponse: Codable, Equatable, Sendable {
     /// How a `use` or `read` was allowed: "once", or a standing permission's description.
     public var by: String?
     public var items: [AgentListedItem]?
+    public var wallets: [AgentWalletSummary]?
+    public var wallet: AgentWalletSummary?
+    public var walletLog: [AgentWalletLogEntry]?
+    public var walletSignature: AgentWalletSignature?
     public var status: AgentStatusInfo?
     /// For an error: its name (`AgentErrorCode`).
     public var code: String?

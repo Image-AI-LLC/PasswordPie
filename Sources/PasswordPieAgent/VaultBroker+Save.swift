@@ -241,7 +241,9 @@ extension VaultBroker {
     /// Whether the field holds something decides the words "a change", never the answer's: the agent hears the same
     /// whatever the item held, and nothing is compared with the value.
     func savePlace(_ reference: AgentReference) -> Result<SavePlace, SaveFailure> {
-        Self.saveTarget(reference, in: vault.agentSharedItems()).map { target in
+        // A wallet is not a secret, but its path is not a free slot for a new secret either.
+        let items = vault.agentSharedItems() + (wallets?.sharedWallets() ?? [])
+        return Self.saveTarget(reference, in: items).map { target in
             switch target {
             case .existing(let item, let field):
                 let held = item.has(field) ? vault.agentSecret(item, field: field) : nil
@@ -468,6 +470,7 @@ extension VaultBroker {
         case .id(let id, let field):
             guard let item = shared.first(where: { $0.id == id }) else { return .failure(SaveFailure(code: .notAvailable)) }
             if AgentResolver.isDuplicate(item, in: shared) { return .failure(SaveFailure(code: .duplicate)) }
+            guard !item.isWallet else { return .failure(SaveFailure(code: .notAvailable)) }
             return .success(.existing(item, field))
         case .path(let readings):
             var matches: [(AgentItem, AgentField)] = []
@@ -478,6 +481,7 @@ extension VaultBroker {
             }
             // An item two databases hold: a save into one copy would leave the other as it was.
             if matches.contains(where: { AgentResolver.isDuplicate($0.0, in: shared) }) { return .failure(SaveFailure(code: .duplicate)) }
+            if matches.contains(where: { $0.0.isWallet }) { return .failure(SaveFailure(code: .notAvailable)) }
             if matches.count == 1 { return .success(.existing(matches[0].0, matches[0].1)) }
             if matches.count > 1 {
                 var refs: [String] = []
@@ -509,6 +513,7 @@ extension VaultBroker {
     /// Why a save cannot write `field`, or nil. Never the title (a save does not rename), a two-step secret, or
     /// PasswordPie's own fields.
     nonisolated public static func unsavable(_ field: AgentField) -> String? {
+        if field.isWalletMaterial { return "Wallet fields cannot be saved by agents." }
         switch field {
         case .otp:
             return "A save cannot set a two-step code."

@@ -60,6 +60,10 @@ public struct AgentResolvedSecret: Equatable, Sendable {
 
 /// Everything a standing permission could be matched against.
 public struct AgentGrantQuery: Sendable {
+    var canGrant: Bool {
+        (kind == .login || kind == .use) && secrets.allSatisfy { !$0.item.isWallet && !$0.field.isWalletMaterial }
+    }
+
     public var caller: AgentCaller
     public var kind: AgentRequestKind
     /// The agent can end up with the value (a read, or masking off). Never covered or recorded by a standing permission.
@@ -287,6 +291,8 @@ public final class VaultBroker {
     public let activity: AgentActivityLogging
     /// The browser side of `login`. Without it a login answers `usage`.
     public var logins: AgentBrowserLogins?
+    public var wallets: WalletSigningBroker?
+    var walletPrompts: Set<UUID> = []
     /// Reads a folder of dotenv files for `check`. Without it a check answers `usage`.
     public var folders: AgentFolderReader?
     /// Keeps `save` proposals and writes the ones the owner saves. Without it a save answers `usage`.
@@ -336,7 +342,13 @@ public final class VaultBroker {
     /// open to agents or another default database for agent saves was chosen: a lock to agents, as a lock is.
     public func vaultStateChanged(voidingApprovals: Bool = false) {
         // What was approved before a lock is not written into an item without the owner seeing it again.
-        if voidingApprovals || vault.agentVaultLocked { saveTickets.voidAll() }
+        if voidingApprovals || vault.agentVaultLocked || !isEnabled() {
+            saveTickets.voidAll()
+            for id in walletPrompts { wallets?.withdraw(id) }
+            walletPrompts.removeAll()
+        } else {
+            wallets?.revalidate()
+        }
         let waiters = stateWaiters
         stateWaiters = [:]
         for waiter in waiters.values { waiter.resume() }
@@ -345,6 +357,8 @@ public final class VaultBroker {
     public func handle(_ request: AgentRequest, from caller: AgentCaller) async -> AgentResponse {
         guard isEnabled() else { return .error(.accessOff, id: request.id) }
         switch request.type {
+        case .walletRead, .walletSign:
+            return await wallet(request, caller: caller)
         case .hello:
             var answer = AgentResponse(type: "hello", id: request.id)
             answer.version = AgentConstants.protocolVersion
@@ -800,7 +814,7 @@ public final class VaultBroker {
 
     /// `work`'s result, or nil when `seconds` pass first or the calling task is cancelled (the tool hung up). `work` keeps
     /// running; its result is then dropped.
-    private func firstOf<T: Sendable>(seconds: TimeInterval, _ work: @escaping @MainActor () async -> T) async -> T? {
+    func firstOf<T: Sendable>(seconds: TimeInterval, _ work: @escaping @MainActor () async -> T) async -> T? {
         let box = FirstResult<T>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in

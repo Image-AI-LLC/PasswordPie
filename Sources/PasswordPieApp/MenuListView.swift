@@ -510,6 +510,7 @@ enum MenuIcons {
         case .creditCard: return ("creditcard.fill", MenuPalette.neutralIcon)
         case .identity: return ("person.crop.rectangle.fill", MenuPalette.identity)
         case .password: return ("key.fill", MenuPalette.neutralIcon)
+        case .cryptoWallet: return ("wallet.pass", MenuPalette.neutralIcon)
         case .document: return ("doc.fill", MenuPalette.neutralIcon)
         }
     }

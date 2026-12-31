@@ -1301,7 +1301,7 @@ final class VaultSession: ObservableObject {
             editingIsNew = true
             return
         }
-        guard let entry = storedEntry(id) else { return }
+        guard let entry = storedEntry(id), !CryptoWallet.isWallet(entry) else { return }
         onActivity?()
         editingCategory = editorCategory(of: entry)
         editingChoosesKind = false
@@ -1626,6 +1626,9 @@ final class VaultSession: ObservableObject {
     // MARK: Actions
 
     func value(of target: CopyTarget, in entry: VaultEntry) -> String {
+        if CryptoWallet.isWallet(entry) {
+            guard target == .custom(CryptoWallet.addressKey) || target == .custom(CryptoWallet.networkKey) else { return "" }
+        }
         switch target {
         case .username: return entry.username
         case .password: return entry.password

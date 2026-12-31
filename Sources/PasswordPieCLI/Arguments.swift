@@ -5,6 +5,7 @@ import PasswordPieAgent
 enum Command: Equatable {
     case run(RunOptions)
     case read(ReadOptions)
+    case wallet(AgentRequest)
     case login(LoginOptions)
     case list(query: String?, json: Bool, wait: Int?)
     case writeEnv(WriteEnvOptions)
@@ -95,6 +96,7 @@ enum Arguments {
         switch verb {
         case "run": return .run(try parseRun(&rest, readFile: readFile))
         case "read": return .read(try parseRead(&rest))
+        case "wallet": return .wallet(try parseWallet(&rest))
         case "login": return .login(try parseLogin(&rest))
         case "list", "ls":
             var json = false
@@ -237,6 +239,41 @@ enum Arguments {
         return options
     }
 
+    private static func parseWallet(_ rest: inout [String]) throws -> AgentRequest {
+        guard !rest.isEmpty, let action = WalletCLI(rawValue: rest.removeFirst()) else {
+            throw UsageError("wallet needs list, address, log or sign.")
+        }
+        var ref: String?
+        var file: (flag: String, path: String)?
+        var reason: String?
+        var wait: Int?
+        while !rest.isEmpty {
+            let arg = rest.removeFirst()
+            let (flag, inline) = split(arg)
+            switch flag {
+            case "--wait" where wait == nil:
+                wait = try waitValue(try inline ?? take(&rest, after: flag))
+            case "--reason" where action == .sign && reason == nil:
+                reason = try inline ?? take(&rest, after: flag)
+            case "--tx-file", "--typed-data-file":
+                guard action == .sign, file == nil else { throw UsageError(WalletCLI.fileUsage) }
+                file = (flag, try inline ?? take(&rest, after: flag))
+            case "--hash", "--digest", "--eth-sign", "--eth_sign":
+                throw Refusal(.blindSignForbidden)
+            default:
+                guard !arg.hasPrefix("-"), ref == nil, action != .list else {
+                    throw UsageError("Unexpected argument for wallet \(action.rawValue).")
+                }
+                ref = arg
+            }
+        }
+        guard action != .sign || file != nil else { throw UsageError(WalletCLI.fileUsage) }
+        let payload = try file.map { try WalletCLI.read($0.path) }
+        return try action.request(client: "cli", ref: ref, wait: wait, reason: reason,
+            transaction: file?.flag == "--tx-file" ? payload : nil,
+            typedData: file?.flag == "--typed-data-file" ? payload : nil)
+    }
+
     private static func parseRead(_ rest: inout [String]) throws -> ReadOptions {
         var ref: String?
         var options = ReadOptions(ref: "")
@@ -310,6 +347,10 @@ enum Arguments {
       passwordpie read REF [--reason TEXT] [--wait SECONDS] [-n]
       passwordpie login [REF] [--url URL] [--submit] [--browser chrome|safari] [--reason TEXT] [--wait SECONDS] [--json]
       passwordpie list [QUERY] [--json] [--wait SECONDS]
+      passwordpie wallet list [--wait SECONDS]
+      passwordpie wallet address REF [--wait SECONDS]
+      passwordpie wallet log REF [--wait SECONDS]
+      passwordpie wallet sign REF (--tx-file PATH | --typed-data-file PATH) [--reason TEXT] [--wait SECONDS]
       some-command | passwordpie save REF [--reason TEXT] [--wait SECONDS] [--json]
       passwordpie status [--json]
       passwordpie write-env [FOLDER] [--identity NAME]... [--also NAME]... [--write [--force]] [--wait SECONDS]
@@ -340,6 +381,13 @@ enum Arguments {
     first. Without REF, --url offers the owner the shared items for that site. You get the outcome and the item's
     title, username and websites, never the password.
 
+    wallet prints JSON. Use a wallet REF from wallet list (no field). address shows its public details and log shows
+    recent local signatures. sign asks the owner each time, never broadcasts, and returns a signature and, for a
+    transaction, the signed transaction. Private keys never leave PasswordPie. Never send a key or password.
+    Pass one UTF-8 JSON object (at most 64 KiB), not a digest: --typed-data-file for EIP-712, or --tx-file for
+    an unsigned EVM transaction with chainId, nonce, to, gasLimit and either gasPrice (legacy) or maxFeePerGas
+    and maxPriorityFeePerGas (EIP-1559). Use exact integers or decimal or 0x strings. Fees and value are in wei.
+
     write-env reads a project (FOLDER, or the folder you are in) for the variables it reads (process.env.X,
     os.environ["X"], os.getenv, $X in shell scripts, and the names in its .env) and shows the .env.pp that names only
     those, as references to the items shared with agents: one file per --identity when the project works with two
@@ -359,12 +407,14 @@ enum Arguments {
     (pp://Agents/Stripe/API key), with two the item's password (pp://Agents/Cloudflare token).
 
     mcp is an MCP server on standard input and output, for agents that use MCP tools: passwordpie_status,
-    passwordpie_list, passwordpie_run, passwordpie_read, passwordpie_login and passwordpie_save. Add it to the agent's MCP
+    passwordpie_list, passwordpie_run, passwordpie_read, passwordpie_login, passwordpie_save, passwordpie_wallet_list,
+    passwordpie_wallet_address, passwordpie_wallet_log and passwordpie_wallet_sign. Add it to the agent's MCP
     configuration (Preferences > Agents shows the lines for Claude Code, Codex and Cursor).
 
     Exit codes: the command's own, or 64 usage, 65 not-available, 66 ambiguous, 67 denied, 68 timeout, 69 locked,
     70 app-unavailable, 71 access-off, 72 too-many-requests, 73 premium-required; for login, 74 no-matching-tab,
     75 site-mismatch, 76 timed-out, 77 no-fields; for check-import, 78 when a name differs or is missing; for save,
-    79 pending; 80 duplicate (two databases open to agents hold the same item). See docs/AGENTS.md.
+    79 pending; 80 duplicate (two databases open to agents hold the same item); 81 asked-owner;
+    82 blind-sign-forbidden; 83 signing-paused. See docs/AGENTS.md.
     """
 }

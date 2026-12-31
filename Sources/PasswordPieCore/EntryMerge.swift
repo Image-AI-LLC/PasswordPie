@@ -11,6 +11,7 @@ public enum EntryMerge {
         key.caseInsensitiveCompare(keepSeparateKey) == .orderedSame
             || key.caseInsensitiveCompare(manifestKey) == .orderedSame
             || key.caseInsensitiveCompare(PreviousPasswords.key) == .orderedSame
+            || key.lowercased().hasPrefix("passwordpie.wallet.")
             || PasswordRotation.isKey(key)
             || AppLinks.isKey(key)
     }

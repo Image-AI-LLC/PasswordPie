@@ -24,6 +24,24 @@ public enum AgentField: Equatable, Hashable, Sendable {
         }
     }
 
+    /// Wallet records are never ordinary secrets. Also refuse conventional seed and key aliases in
+    /// imported entries, including references decoded from an older grant or proposal.
+    public static func isWalletField(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        if lower.hasPrefix("passwordpie.wallet.") { return true }
+        let key = lower.filter { $0.isLetter || $0.isNumber }
+        return ["privatekey", "walletprivatekey", "mnemonic", "mnemonicphrase", "seed", "seedphrase",
+                "walletseed", "recoveryphrase", "walletaddress", "walletnetwork", "walletdailylimit",
+                "walletsigningpaused", "wallettouchidquicksign"].contains(key)
+    }
+
+    public var isWalletMaterial: Bool {
+        switch self {
+        case .custom(let name), .attachment(let name): return Self.isWalletField(name)
+        default: return false
+        }
+    }
+
     /// The KeePass key of a string field.
     public var keePassKey: String? {
         switch self {
@@ -153,8 +171,10 @@ public struct AgentItem: Equatable, Sendable {
     /// The custom fields' names (not Title, UserName, Password, URL, Notes, or PasswordPie's own bookkeeping).
     public var fields: [String]
     public var attachments: [String]
+    private let wallet: Bool
 
-    public init(id: UUID, database: String, folder: [String], title: String, fields: [String], attachments: [String]) {
+    public init(id: UUID, database: String, folder: [String], title: String, fields: [String], attachments: [String], isWallet: Bool = false) {
+        self.wallet = isWallet
         self.id = id
         self.database = database
         self.folder = folder
@@ -163,7 +183,12 @@ public struct AgentItem: Equatable, Sendable {
         self.attachments = attachments
     }
 
+    public var isWallet: Bool {
+        wallet || fields.contains { $0.lowercased().hasPrefix("passwordpie.wallet.") || $0.lowercased() == "wallet address" }
+    }
+
     public func has(_ field: AgentField) -> Bool {
+        guard !isWallet, !field.isWalletMaterial else { return false }
         switch field {
         case .password, .username, .url, .notes: return true
         case .otp: return false
@@ -180,9 +205,9 @@ public struct AgentItem: Equatable, Sendable {
             idRef: AgentReference.id(id),
             title: title,
             folder: folderText,
-            fields: fields,
-            attachments: attachments,
-            covered: covered
+            fields: isWallet ? [] : fields.filter { !AgentField.isWalletField($0) },
+            attachments: isWallet ? [] : attachments.filter { !AgentField.isWalletField($0) },
+            covered: !isWallet && covered
         )
     }
 }
@@ -237,6 +262,7 @@ public enum AgentResolver {
     /// The shared items whose title, folder, field or attachment names contain `query`, ignoring case. All of them for
     /// an empty query.
     public static func search(_ query: String?, in shared: [AgentItem]) -> [AgentItem] {
+        let shared = shared.filter { !$0.isWallet }
         let needle = (query ?? "").trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return shared }
         return shared.filter { item in

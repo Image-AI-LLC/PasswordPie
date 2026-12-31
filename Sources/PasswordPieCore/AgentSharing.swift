@@ -45,8 +45,13 @@ public struct AgentSharing: Equatable, Sendable {
 
     /// True for an item an agent may ask for. The Recycle Bin never counts.
     public func covers(_ entry: VaultEntry) -> Bool {
-        guard !entry.trashed else { return false }
+        guard !entry.trashed, !CryptoWallet.isWallet(entry) else { return false }
         return items.contains(entry.id) || folderCovering(entry.groupPath) != nil
+    }
+
+    /// A wallet can only be shared individually, and only via the address and signing protocol.
+    public func explicitlySharesWallet(_ entry: VaultEntry) -> Bool {
+        !entry.trashed && items.contains(entry.id) && CryptoWallet.isWallet(entry)
     }
 
     /// The shared folder that `path` is in, or is.

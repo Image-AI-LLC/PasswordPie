@@ -12,6 +12,7 @@ func kindGlyph(_ kind: ItemCategory) -> String {
     case .secureNote: return "doc.plaintext"
     case .password: return "lock"
     case .document: return "doc"
+    case .cryptoWallet: return "wallet.pass"
     }
 }
 
@@ -24,7 +25,7 @@ enum TypeTile {
     /// The tile's fill and its glyph's ink, for light and dark.
     static func colors(_ kind: ItemCategory) -> (fill: NSColor, ink: NSColor) {
         switch kind {
-        case .creditCard:
+        case .creditCard, .cryptoWallet:
             return (.palette(light: 0xD18A32, dark: 0xD18A32, alpha: 0.22), .palette(light: 0x7A4508, dark: 0xF0B36A))
         case .identity:
             return (.palette(light: 0xB8694A, dark: 0xB8694A, alpha: 0.22), .palette(light: 0x7E3A22, dark: 0xE8A184))

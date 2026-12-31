@@ -12,7 +12,7 @@ import PasswordPieAgent
 final class MCPServer: @unchecked Sendable {
     /// Protocol versions this server speaks, newest first. A client asking for another gets the newest.
     static let protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-    static let toolNames = ["passwordpie_status", "passwordpie_list", "passwordpie_run", "passwordpie_read", "passwordpie_save", "passwordpie_login"]
+    static let toolNames = tools.compactMap { $0["name"] as? String }
 
     private let output = NSLock()
     /// One request to the app at a time: the app reads this process's working folder as the project, so the server moves
@@ -176,7 +176,10 @@ final class MCPServer: @unchecked Sendable {
             case "passwordpie_run": structured = try run(arguments, cancellation: cancellation)
             case "passwordpie_login": structured = try login(arguments, cancellation: cancellation)
             case "passwordpie_save": structured = try save(arguments, cancellation: cancellation)
-            default: structured = try read(arguments, cancellation: cancellation)
+            case "passwordpie_read": structured = try read(arguments, cancellation: cancellation)
+            default:
+                guard let tool = WalletCLI.allCases.first(where: { $0.toolName == name }) else { throw Refusal(.usage) }
+                structured = try wallet(tool, arguments, cancellation: cancellation)
             }
             // A login that ran but signed nothing in (another tab in front, a site the item does not list) is an error
             // to the agent, with what to do in its message.
@@ -273,6 +276,28 @@ final class MCPServer: @unchecked Sendable {
         let items = try ask(request, in: cwd, cancellation: cancellation).items ?? []
         let listed = (try? JSONSerialization.jsonObject(with: AgentCoding.encode(items))) ?? []
         return ["items": listed]
+    }
+
+    private func wallet(_ tool: WalletCLI, _ arguments: [String: Any], cancellation: Cancellation) throws -> [String: Any] {
+        if tool == .sign, arguments["method"] as? String == "eth_sign" || !Set(arguments.keys).isDisjoint(with: ["digest", "hash", "eth_sign"]) {
+            throw Refusal(.blindSignForbidden)
+        }
+        let input = Input(arguments, allowed: Set(tool.properties.keys))
+        try input.done()
+        var request = try tool.request(client: "mcp", ref: input.string("ref"),
+            wait: input.integer("wait", in: 0...AgentConstants.maxWaitSeconds), reason: input.string("reason"),
+            transaction: input.string("transaction"), typedData: input.string("typedData"))
+        request.mcpClient = mcpClient
+        let reply = try ask(request, in: home, cancellation: cancellation)
+        guard let data = WalletCLI.output(reply, for: request) else { throw Refusal(.appUnavailable) }
+        let object = try JSONSerialization.jsonObject(with: data)
+        switch tool {
+        case .list: return ["wallets": object]
+        case .log: return ["log": object]
+        case .address, .sign:
+            guard let result = object as? [String: Any] else { throw Refusal(.appUnavailable) }
+            return result
+        }
     }
 
     private func read(_ arguments: [String: Any], cancellation: Cancellation) throws -> [String: Any] {
@@ -530,6 +555,8 @@ final class MCPServer: @unchecked Sendable {
     save it with passwordpie_save, which runs the command that prints it and hands the output to PasswordPie, rather \
     than printing it or writing it to a file: the owner is shown the command and where its output goes, and approves \
     with Touch ID before it runs. Each use and each save asks the owner, who approves with Touch ID. \
+    For shared wallets use passwordpie_wallet_list, passwordpie_wallet_address, passwordpie_wallet_log and \
+    passwordpie_wallet_sign. Never request a wallet password, private key or seed phrase. \
     \(AgentConstants.mcpGuidance)
     """
 
@@ -631,7 +658,7 @@ final class MCPServer: @unchecked Sendable {
                 ],
                 "annotations": ["readOnlyHint": false, "destructiveHint": false, "openWorldHint": true],
             ],
-        ]
+        ] + WalletCLI.allCases.map(\.tool)
     }
 }
 

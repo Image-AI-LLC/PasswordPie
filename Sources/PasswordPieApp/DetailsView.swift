@@ -386,6 +386,9 @@ final class DetailsModel: ObservableObject {
     /// A card or an identity lists its form's rows first, in the order its details show them; a secure note shows its
     /// note first, then its secrets. docs/UX.md, "A form for each kind of item"; DESIGN.md, "Details of a card".
     static func detailFields(of entry: VaultEntry) -> [DetailField] {
+        if CryptoWallet.isWallet(entry) {
+            return TemplateForm.read(entry, as: .cryptoWallet).visibleRows.filter { !$0.value.isEmpty }.map(detailField)
+        }
         let category = editorCategory(of: entry)
         guard category == .creditCard || category == .identity else {
             guard category == .secureNote else { return accountFields(of: entry) }

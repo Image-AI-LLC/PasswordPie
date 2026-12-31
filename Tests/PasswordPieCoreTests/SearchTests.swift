@@ -125,7 +125,7 @@ final class CategoryTests: XCTestCase {
     }
 
     func testNamesAndOrder() {
-        XCTAssertEqual(ItemCategory.allCases.sorted().map(\.pluralName), ["Logins", "Secure Notes", "Credit Cards", "Identities", "Passwords", "Documents"])
+        XCTAssertEqual(ItemCategory.allCases.sorted().map(\.pluralName), ["Logins", "Secure Notes", "Credit Cards", "Identities", "Passwords", "Documents", "Crypto Wallets"])
         XCTAssertEqual(ItemCategory.login.searchGroupTitle, "Open Login")
         XCTAssertEqual(ItemCategory.password.searchGroupTitle, "Show Password")
         XCTAssertEqual(ItemCategory.secureNote.searchGroupTitle, "Secure Notes")

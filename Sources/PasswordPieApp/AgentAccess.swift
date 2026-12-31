@@ -3,6 +3,7 @@ import Combine
 import Darwin
 import Foundation
 import PasswordPieAgent
+import PasswordPieCore
 
 /// Agent access in the app: the switch, `agent.sock` (only while the switch is on), the broker, the approval windows and
 /// the activity log. See docs/AGENTS.md and "Agents" in docs/UX.md.
@@ -62,6 +63,7 @@ final class AgentAccess: ObservableObject {
 
     let session: VaultSession
     let broker: VaultBroker
+    let walletService: WalletService
     let approver: AgentApprovalController
     let grants: StandingPermissions
     let saves: AgentSaves
@@ -125,6 +127,9 @@ final class AgentAccess: ObservableObject {
         )
         self.grants = grants
         let broker = VaultBroker(vault: session, approver: approver, grants: grants, activity: relay) { false }
+        let walletURL = logURL.deletingLastPathComponent().appendingPathComponent("wallet-signatures.sqlite")
+        walletService = WalletService(session: session, ledger: WalletSigningLedger(url: walletURL))
+        broker.wallets = walletService
         broker.folders = DotenvFolderCheck()
         broker.mac = mac
         let saves = AgentSaves(session: session)
@@ -269,6 +274,7 @@ final class AgentAccess: ObservableObject {
     /// save: its output waits for the owner's Save. Requests waiting look again at every change, and one waiting when a
     /// hinted database turns out not to open with this unlock asks for its password (`onNeedsUnlock`).
     func agentStateChanged() {
+        walletService.revalidate()
         let needs = session.agentDatabaseNeedsUnlock
         defer { neededUnlock = needs }
         if needs, !neededUnlock, session.agentWaitingLine != nil { onNeedsUnlock?() }
