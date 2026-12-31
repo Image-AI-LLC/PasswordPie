@@ -22,7 +22,7 @@ public struct CryptoWallet: Equatable, Sendable {
     /// A broken or incomplete wallet must never fall through to normal password handling.
     public static func isWallet(_ entry: VaultEntry) -> Bool {
         entry.fields.contains { field in
-            field.key.caseInsensitiveCompare(addressKey) == .orderedSame || field.key.lowercased().hasPrefix("passwordpie.wallet.")
+            field.key.lowercased().hasPrefix("passwordpie.wallet.")
         }
     }
 

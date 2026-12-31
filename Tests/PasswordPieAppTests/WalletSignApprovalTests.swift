@@ -11,17 +11,19 @@ final class WalletSignApprovalTests: XCTestCase {
     private static let recipient = "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
     private static let contract = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"
 
-    private static func transfer(_ amount: UInt64, selector: String = "a9059cbb") throws -> DecodedSigningRequest {
+    private static func transfer(_ amount: UInt64, selector: String = "a9059cbb", chain: UInt64 = 137) throws -> DecodedSigningRequest {
+        let token = try XCTUnwrap(WalletStablecoin.all.first { $0.chainID == chain && $0.symbol == "USDC" })
         let digits = String(amount, radix: 16)
         let data = "0x" + selector + String(repeating: "0", count: 24) + recipient.dropFirst(2)
             + String(repeating: "0", count: 64 - digits.count) + digits
-        let json = #"{"to":"\#(contract)","chainId":137,"gas":70000,"gasPrice":"60000000000","nonce":42,"data":"\#(data)"}"#
+        let json = #"{"to":"\#(token.contract)","chainId":\#(chain),"gas":70000,"gasPrice":"60000000000","nonce":42,"data":"\#(data)"}"#
         return try DecodedSigningRequest(transaction: Data(json.utf8))
     }
 
     private static func prompt(
         _ policy: WalletPolicyDecision, request: DecodedSigningRequest? = nil, signed: Bool = true,
-        reason: String = "Pay invoice 1042 for the studio rental."
+        reason: String = "Pay invoice 1042 for the studio rental.",
+        verify: @escaping @MainActor (String) async -> Bool = { $0 == "correct" }
     ) throws -> WalletApproval {
         let item = AgentItem(id: UUID(), database: "/tmp/fixture", folder: [], title: "Studio Wallet",
                              fields: [], attachments: [], isWallet: true)
@@ -32,7 +34,7 @@ final class WalletSignApprovalTests: XCTestCase {
                                  cwd: "/tmp", project: "~/Work/studio-payments")
         return try WalletApproval(id: UUID(), item: item, wallet: wallet, signedToday: 120_000_000, decision: policy,
                                   request: request ?? transfer(250_000_000), caller: caller, reason: reason, via: nil,
-                                  verifyPassword: { $0 == "correct" })
+                                  verifyPassword: verify)
     }
 
     static func sample(overLimit: Bool) throws -> WalletSignApprovalModel {
@@ -55,6 +57,7 @@ final class WalletSignApprovalTests: XCTestCase {
         XCTAssertEqual(model.dailyMath, "$120 + $250 = $370 of $1,000")
         XCTAssertEqual(model.fields.map(\.value), [Self.recipient, prompt.wallet.address, Self.contract])
         XCTAssertEqual(model.fee, "0.0042 POL")
+        XCTAssertEqual(model.feeLabel, "Max fee")
         XCTAssertEqual(model.nativeValue, "0 POL")
         XCTAssertTrue(model.verified)
         XCTAssertFalse(model.note?.contains("\n") == true)
@@ -67,7 +70,20 @@ final class WalletSignApprovalTests: XCTestCase {
         guard case .touchID = answers.first else { return XCTFail("Touch ID confirmation was skipped") }
     }
 
-    func testOverLimitAndWrongPasswordStayInTheSamePrompt() throws {
+    func testBaseAndOptimismShowOnlyExecutionFeeAsBounded() throws {
+        for chain: UInt64 in [8453, 10] {
+            let transfer = try Self.transfer(250_000_000, chain: chain)
+            let prompt = try Self.prompt(.walletPassword(reasons: [.unboundedL1DataFee]), request: transfer)
+            let model = WalletSignApprovalModel(prompt: prompt) { _ in }
+            XCTAssertEqual(model.feeLabel, "Max L2 fee (+ L1 data)")
+            XCTAssertEqual(model.fee, "0.0042 ETH")
+            XCTAssertTrue(model.warnings.joined().contains("L1 data fee"))
+            XCTAssertEqual(model.dailyMath, "$120 + $250 = $370 of $1,000")
+            XCTAssertFalse(model.canSign)
+        }
+    }
+
+    func testOverLimitAndWrongPasswordStayInTheSamePrompt() async throws {
         let example = try Self.sample(overLimit: true)
         var answers = [WalletApprovalDecision]()
         let model = WalletSignApprovalModel(prompt: example.prompt) { answers.append($0) }
@@ -76,16 +92,51 @@ final class WalletSignApprovalTests: XCTestCase {
         XCTAssertFalse(model.canSign)
         model.sign()
         model.password = "other"
-        model.sign()
+        let first = try XCTUnwrap(model.sign())
+        XCTAssertTrue(model.busy)
+        XCTAssertNil(model.sign())
+        await first.value
+        XCTAssertFalse(model.busy)
         XCTAssertTrue(model.password.isEmpty)
         XCTAssertNotNil(model.error)
         XCTAssertTrue(answers.isEmpty)
         model.password = "correct"
         XCTAssertNil(model.error)
-        model.sign()
+        await model.sign()?.value
         XCTAssertTrue(model.password.isEmpty)
         XCTAssertEqual(answers.count, 1)
-        guard case .walletPassword("correct") = answers.first else { return XCTFail("Expected password confirmation") }
+        guard case .walletPassword = answers.first else { return XCTFail("Expected password confirmation") }
+    }
+
+    func testExplicitOwnerDenialResolvesAsDeny() async throws {
+        let prompt = try Self.prompt(.touchID)
+        let window = WalletSignApprovalWindow(show: { model in
+            model.deny()
+            return {}
+        })
+        guard case .deny = await window.present(prompt) else { return XCTFail("Expected explicit denial") }
+    }
+
+    func testWithdrawalDuringVerificationDiscardsLateSuccess() async throws {
+        var withdraw: (() -> Void)?
+        let prompt = try Self.prompt(.walletPassword(reasons: [.quickSignDisabled]), verify: { _ in
+            withdraw?()
+            await Task.yield()
+            return true
+        })
+        var answers = [WalletApprovalDecision]()
+        let model = WalletSignApprovalModel(prompt: prompt) { answers.append($0) }
+        withdraw = { [weak model] in model?.dismiss() }
+        model.password = "correct"
+        let task = try XCTUnwrap(model.sign())
+        XCTAssertTrue(model.busy)
+        XCTAssertTrue(model.password.isEmpty)
+        await task.value
+        XCTAssertFalse(model.busy)
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.canSign)
+        XCTAssertEqual(answers.count, 1)
+        guard case .dismissed = answers.first else { return XCTFail("Late verification was accepted") }
     }
 
     func testApprovalIsNotARecipientTransferOrDailySpend() throws {
@@ -129,8 +180,11 @@ final class WalletSignApprovalTests: XCTestCase {
 
     func testPanelSizesAndWalletStates() async throws {
         for dark in [false, true] {
-            for over in [false, true] {
-                let model = try Self.sample(overLimit: over)
+            let base = try Self.prompt(.walletPassword(reasons: [.unboundedL1DataFee]),
+                                       request: Self.transfer(250_000_000, chain: 8453))
+            let states = try [("touch", Self.sample(overLimit: false)), ("password", Self.sample(overLimit: true)),
+                              ("base", WalletSignApprovalModel(prompt: base) { _ in })]
+            for (state, model) in states {
                 let host = NSHostingView(rootView: WalletSignApprovalView(model: model))
                 host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 for _ in 0..<4 {
@@ -144,7 +198,7 @@ final class WalletSignApprovalTests: XCTestCase {
                 if let directory = ProcessInfo.processInfo.environment["PP_TEST_DUMP"] {
                     let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                     host.cacheDisplay(in: host.bounds, to: image)
-                    let name = "wallet-approval-\(over ? "password" : "touch")-\(dark ? "dark" : "light").png"
+                    let name = "wallet-approval-\(state)-\(dark ? "dark" : "light").png"
                     let file = URL(fileURLWithPath: directory).appendingPathComponent(name)
                     try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: file)
                 }
@@ -165,7 +219,7 @@ final class WalletSignApprovalTests: XCTestCase {
         })
         controller = window
         defer { controller = nil }
-        guard case .deny = await window.present(prompt) else { return XCTFail("Expected cancellation") }
+        guard case .dismissed = await window.present(prompt) else { return XCTFail("Expected cancellation") }
         XCTAssertEqual(closes, 1)
     }
 
@@ -186,7 +240,7 @@ final class WalletSignApprovalTests: XCTestCase {
         window.withdraw(prompt.id)
         window.withdraw(prompt.id)
         model.sign()
-        guard case .deny = await task.value else { return XCTFail("Withdrawn approval was accepted") }
+        guard case .dismissed = await task.value else { return XCTFail("Withdrawn approval was accepted") }
         XCTAssertEqual(closes, 1)
         XCTAssertTrue(model.password.isEmpty)
         XCTAssertFalse(model.canSign)

@@ -115,7 +115,7 @@ struct WalletDetails: View {
                 .popover(isPresented: $showLog) { log }
             }.padding(.top, 22)
             if records.isEmpty {
-                Text(today == nil ? "Local signing ledger unavailable." : "No signatures on this Mac yet.")
+                Text(today == nil ? "Signing unavailable. Check this Mac’s ledger or share the wallet again to set it up." : "No signatures on this Mac yet.")
                     .foregroundStyle(secondary).font(.caption).padding(.top, 10)
             }
             ForEach(Array(records.prefix(2).enumerated()), id: \.offset) { _, record in
@@ -133,7 +133,10 @@ struct WalletDetails: View {
                     busy = true
                     session.setSharedWithAgents(id, shared) { saved in
                         busy = false
-                        error = saved ? nil : "Couldn’t update sharing."
+                        refresh(wallet)
+                        error = saved ? nil : shared && today == nil
+                            ? "Couldn’t open the local signing ledger. Check this Mac’s storage."
+                            : "Couldn’t update sharing."
                     }
                 }))
                 .toggleStyle(.checkbox).tint(QuickPalette.selectionFill).disabled(!enabled || busy)
@@ -147,7 +150,8 @@ struct WalletDetails: View {
                 .controlSize(.small).disabled(busy)
             }
             Text(!enabled ? "Agent access is off for this database." :
-                    wallet.paused ? "Signing paused · Wallet password required to resume" : "Signing enabled · Approval required each time")
+                    wallet.paused ? "Signing paused · Wallet password required to resume" :
+                    today == nil ? "Local signing ledger unavailable." : "Signing enabled · Approval required each time")
                 .font(.system(size: 11)).foregroundStyle(secondary).padding(.top, 6)
             if let error { Text(error).font(.caption).foregroundStyle(Palette.error(dark: dark)) }
         }

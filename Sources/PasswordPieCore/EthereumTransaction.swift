@@ -17,7 +17,7 @@ public enum WalletAction: String, Codable, Sendable {
     case nativeTransfer, erc20Transfer, erc20Approve, contractCall, eip712TypedData
 }
 
-/// Both input paths go through the same canonical field checks. No unprotected pre-EIP-155 signatures.
+/// Unsigned EIP-155 or EIP-1559 fields. No unprotected pre-EIP-155 signatures.
 public struct EthereumTransaction: Sendable, Equatable {
     public struct Access: Sendable, Equatable {
         public let address: String
@@ -34,12 +34,10 @@ public struct EthereumTransaction: Sendable, Equatable {
     public let valueWei: String
     public let calldata: Data
     public let accessList: [Access]
-    public let signature: Data?
     private let body: [RLP]
 
     public var isDynamic: Bool { maxPriorityFeePerGas != nil }
     public var unsigned: Data { encode(nil) }
-    public var encoded: Data { encode(signature) }
 
     public init(json: Data) throws {
         let input = try WalletJSON.parse(json)
@@ -86,13 +84,8 @@ public struct EthereumTransaction: Sendable, Equatable {
         try self.init(fields, dynamic: dynamic)
     }
 
-    public init(encoded data: Data) throws {
-        let dynamic = data.first == 2
-        try self.init(RLP.decode(dynamic ? data.dropFirst() : data).items, dynamic: dynamic)
-    }
-
-    private init(_ fields: [RLP], dynamic: Bool) throws {
-        guard fields.count == 9 || (dynamic && fields.count == 12) else { throw WalletPayloadError.invalidTransaction }
+    init(_ fields: [RLP], dynamic: Bool) throws {
+        guard fields.count == 9 else { throw WalletPayloadError.invalidTransaction }
         let offset = dynamic ? 2 : 0
         nonce = try EVMNumber.small(fields[dynamic ? 1 : 0].quantity)
         let fee = try fields[offset + 1].quantity
@@ -114,7 +107,7 @@ public struct EthereumTransaction: Sendable, Equatable {
             }
             maxPriorityFeePerGas = EVMNumber.decimal(tip)
             chainID = try EVMNumber.small(fields[0].quantity)
-            body = Array(fields.prefix(9))
+            body = fields
             accessList = try fields[8].items.map { item in
                 let row = try item.items
                 guard row.count == 2, try row[0].data.count == 20 else { throw WalletPayloadError.invalidTransaction }
@@ -125,34 +118,15 @@ public struct EthereumTransaction: Sendable, Equatable {
                 }
                 return Access(address: address, storageKeys: keys)
             }
-            if fields.count == 12 {
-                signature = try Self.signature(EVMNumber.small(fields[9].quantity), fields[10], fields[11])
-            } else {
-                signature = nil
-            }
         } else {
             maxPriorityFeePerGas = nil
             body = Array(fields.prefix(6))
             accessList = []
-            let v = try EVMNumber.small(fields[6].quantity)
-            if try fields[7].quantity.isEmpty && fields[8].quantity.isEmpty {
-                chainID = v
-                signature = nil
-            } else {
-                guard v >= 37 else { throw WalletPayloadError.invalidTransaction }
-                chainID = (v - 35) / 2
-                signature = try Self.signature((v - 35) % 2, fields[7], fields[8])
-            }
-            guard chainID <= (UInt64.max - 36) / 2 else { throw WalletPayloadError.invalidTransaction }
+            chainID = try EVMNumber.small(fields[6].quantity)
+            guard try fields[7].quantity.isEmpty, try fields[8].quantity.isEmpty,
+                  chainID <= (UInt64.max - 36) / 2 else { throw WalletPayloadError.invalidTransaction }
         }
         guard chainID != 0 else { throw WalletPayloadError.invalidTransaction }
-    }
-
-    private static func signature(_ parity: UInt64, _ r: RLP, _ s: RLP) throws -> Data {
-        guard parity <= 1 else { throw WalletPayloadError.invalidTransaction }
-        let signature = try EVMNumber.word(r.quantity) + EVMNumber.word(s.quantity) + [UInt8(parity)]
-        try check(signature)
-        return signature
     }
 
     private static func check(_ signature: Data) throws {

@@ -14,13 +14,14 @@ struct WalletApproval {
     let caller: AgentCaller
     let reason: String?
     let via: String?
-    let verifyPassword: @MainActor (String) -> Bool
+    let verifyPassword: @MainActor (String) async -> Bool
 }
 
 enum WalletApprovalDecision {
     case deny
     case touchID
-    case walletPassword(String)
+    case dismissed
+    case walletPassword
 }
 
 @MainActor
@@ -44,6 +45,7 @@ final class WalletService: WalletSigningBroker {
     let ledger: WalletSigningLedger
     var approver: WalletApprover?
     var quickSign: WalletQuickSignBinding?
+    var openKey: @MainActor (String, String, String) async throws -> WalletKeyBuffer = WalletKeyBuffer.open
     var makeConfirmation: () -> OwnerConfirmation = { SystemOwnerConfirmation() }
     private var pending: [UUID: (item: AgentItem, entry: VaultEntry)] = [:]
     private var confirming: [UUID: OwnerConfirmation] = [:]
@@ -56,11 +58,18 @@ final class WalletService: WalletSigningBroker {
 
     var store: WalletQuickSignStore? { quickSign as? WalletQuickSignStore }
 
+    /// Only the owner's sharing, setup and authenticated edit flows may initialize local accounting.
+    func enroll(_ address: String) throws {
+        try FileManager.default.createDirectory(at: ledger.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try ledger.enroll(address: address)
+        NotificationCenter.default.post(name: Self.ledgerChanged, object: self)
+    }
+
     // Block approvals while a pause or edit is waiting for the database write, not just after it.
     private var changing = Set<String>()
 
     func beginChange(_ address: String) -> Bool {
-        guard changing.insert(address).inserted else { return false }
+        guard changing.insert(address.lowercased()).inserted else { return false }
         withdraw(for: address)
         return true
     }
@@ -71,7 +80,7 @@ final class WalletService: WalletSigningBroker {
         }
     }
 
-    func endChange(_ address: String) { changing.remove(address) }
+    func endChange(_ address: String) { changing.remove(address.lowercased()) }
 
     func lock() {
         for id in Array(pending.keys) { withdraw(id) }
@@ -93,14 +102,15 @@ final class WalletService: WalletSigningBroker {
             title: item.title, folder: item.folderText, address: wallet.address, network: wallet.network,
             dailyLimitUsd: CryptoWallet.usd(wallet.dailyLimitMicros),
             signedTodayUsd: try? CryptoWallet.usd(ledger.signedToday(address: wallet.address, now: now)),
-            resetsAtUtc: ISO8601DateFormatter().string(from: WalletSigningLedger.reset(after: now)), signingPaused: wallet.paused || changing.contains(wallet.address)
+            resetsAtUtc: ISO8601DateFormatter().string(from: WalletSigningLedger.reset(after: now)), signingPaused: wallet.paused || changing.contains(wallet.address.lowercased())
         )
     }
 
     func log(for item: AgentItem) throws -> [AgentWalletLogEntry] {
         guard let wallet = wallet(item) else { throw AgentErrorCode.notAvailable }
         let formatter = ISO8601DateFormatter()
-        return try ledger.log(address: wallet.address).map {
+        guard let records = try? ledger.log(address: wallet.address) else { throw AgentErrorCode.appUnavailable }
+        return records.map {
             AgentWalletLogEntry(time: formatter.string(from: $0.time), chainId: $0.chainID,
                                 actionSummary: $0.summary, digest: $0.digest, status: $0.status)
         }
@@ -128,65 +138,84 @@ final class WalletService: WalletSigningBroker {
         guard let entry = session.sharedWalletEntry(item), let wallet = try? CryptoWallet(entry: entry) else {
             throw AgentErrorCode.notAvailable
         }
-        guard !wallet.paused, !changing.contains(wallet.address) else { throw AgentErrorCode.signingPaused }
-        guard let approver else { throw AgentErrorCode.denied }
+        guard !wallet.paused, !changing.contains(wallet.address.lowercased()) else { throw AgentErrorCode.signingPaused }
+        guard let approver else { throw AgentErrorCode.appUnavailable }
         let id = intent.id
         let keystore = entry.value(for: CryptoWallet.keystoreKey)
         pending[id] = (item, entry)
+        var unlocked: WalletKeyBuffer?
         defer {
+            unlocked = nil
             pending[id] = nil
             confirming[id] = nil
         }
         func check() throws {
+            guard !session.locked else { throw AgentErrorCode.locked }
+            guard !changing.contains(wallet.address.lowercased()), self.wallet(item)?.paused != true else {
+                throw AgentErrorCode.signingPaused
+            }
             guard pending[id] != nil, !Task.isCancelled, permitted(), session.sharedWalletEntry(item) == entry else {
-                throw AgentErrorCode.denied
+                throw AgentErrorCode.appUnavailable
             }
         }
         let now = Date()
-        var decision = ledger.evaluate(wallet: wallet, request: request, now: now)
-        if decision == .touchID, quickSign?.available(address: wallet.address, keystore: keystore) != true {
-            decision = .walletPassword(reasons: [.quickSignDisabled])
+        let decision = ledger.evaluate(wallet: wallet, request: request, now: now)
+        guard let today = try? ledger.signedToday(address: wallet.address, now: now) else { throw AgentErrorCode.appUnavailable }
+        if case .walletPassword(let risks) = decision, risks.contains(.ledgerUnavailable) {
+            throw AgentErrorCode.appUnavailable
         }
-        let today = try? ledger.signedToday(address: wallet.address, now: now)
-        func ask(_ policy: WalletPolicyDecision) async -> WalletApprovalDecision {
-            let verify: @MainActor (String) -> Bool = { [weak self] password in
-                guard case .walletPassword = policy, let self, let snapshot = self.pending[id],
-                      self.session.sharedWalletEntry(item) == snapshot.entry else { return false }
-                return wallet.accepts(password: password, in: snapshot.entry)
+        func ask(_ policy: WalletPolicyDecision) async throws -> WalletApprovalDecision {
+            try check()
+            let verify: @MainActor (String) async -> Bool = { [weak self] password in
+                guard case .walletPassword = policy, let self, !password.isEmpty, self.pending[id] != nil,
+                      !Task.isCancelled, permitted(), self.session.sharedWalletEntry(item) == entry,
+                      let proof = try? await self.openKey(keystore, password, wallet.address),
+                      !Task.isCancelled, self.pending[id] != nil, permitted(),
+                      self.session.sharedWalletEntry(item) == entry else { return false }
+                unlocked = proof
+                return true
             }
-            return await approver.present(WalletApproval(id: id, item: item, wallet: wallet, signedToday: today, decision: policy,
-                                                        request: request, caller: intent.caller, reason: intent.reason,
-                                                        via: intent.via, verifyPassword: verify))
+            let answer = await approver.present(WalletApproval(id: id, item: item, wallet: wallet, signedToday: today, decision: policy,
+                                                              request: request, caller: intent.caller, reason: intent.reason,
+                                                              via: intent.via, verifyPassword: verify))
+            try check()
+            switch answer {
+            case .deny: throw AgentErrorCode.denied
+            case .dismissed: throw AgentErrorCode.appUnavailable
+            default: return answer
+            }
         }
-        try check()
-        var answer = await ask(decision)
-        try check()
+
         var key = Data()
         defer { Secp256k1.wipe(&key) }
         var authorized = WalletAuthorization.walletPassword
-        if case .touchID = answer {
-            guard decision == .touchID, let quickSign else { throw AgentErrorCode.denied }
+        if decision == .touchID, let quickSign, quickSign.available(address: wallet.address, keystore: keystore) {
+            guard case .touchID = try await ask(.touchID) else { throw AgentErrorCode.appUnavailable }
             let confirmation = makeConfirmation()
             confirming[id] = confirmation
-            guard await confirmation.confirm(reason: "sign \(request.summary) from \(wallet.address)") else { throw AgentErrorCode.denied }
+            let confirmed = await confirmation.confirm(reason: "sign \(request.summary) from \(wallet.address)")
             try check()
             confirming[id] = nil
-            do {
-                key = try quickSign.privateKey(address: wallet.address, keystore: keystore)
+            guard confirmed else { throw AgentErrorCode.appUnavailable }
+            if let bound = try? quickSign.privateKey(address: wallet.address, keystore: keystore) {
+                key = bound
                 authorized = .touchID
-            } catch {
-                answer = await ask(.walletPassword(reasons: [.quickSignDisabled]))
-                try check()
             }
         }
         if authorized == .walletPassword {
-            guard case .walletPassword(let password) = answer else { throw AgentErrorCode.denied }
-            key = try Web3Keystore.decrypt(json: keystore, password: password)
+            let policy = decision == .touchID ? WalletPolicyDecision.walletPassword(reasons: [.quickSignDisabled]) : decision
+            guard case .walletPassword = try await ask(policy), let proof = unlocked else { throw AgentErrorCode.appUnavailable }
+            key = proof.take()
         }
         try check()
         defer { NotificationCenter.default.post(name: Self.ledgerChanged, object: self) }
-        let signed = try ledger.sign(wallet: wallet, request: request, authorized: authorized, privateKey: key)
-        return AgentWalletSignature(address: wallet.address, signature: "0x" + signed.bytes.ethereumHex,
+        let signed: WalletSigningLedger.Signature
+        do { signed = try ledger.sign(wallet: wallet, request: request, authorized: authorized, privateKey: key) }
+        catch { throw AgentErrorCode.appUnavailable }
+        // Ethereum typed-data consumers expect v, while transaction serialization takes yParity.
+        var signature = signed.bytes
+        if request.action == .eip712TypedData { signature[64] += 27 }
+        return AgentWalletSignature(address: wallet.address, signature: "0x" + signature.ethereumHex,
                                     signedTransaction: signed.transaction.map { "0x" + $0.ethereumHex },
                                     digest: "0x" + request.digest.ethereumHex, actionSummary: request.summary,
                                     signedTodayUsd: try? CryptoWallet.usd(ledger.signedToday(address: wallet.address)),

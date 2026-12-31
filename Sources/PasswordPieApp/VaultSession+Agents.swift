@@ -343,8 +343,9 @@ extension VaultSession: AgentVault {
     }
 
     func sharedWalletEntry(_ item: AgentItem) -> VaultEntry? {
-        guard !locked, let file = agentFile(item.database),
-              let entry = file.vault.entries.first(where: { $0.id == item.id && !$0.trashed }),
+        guard !locked, let file = agentFile(item.database) else { return nil }
+        let live = file.vault.entries.filter { $0.id == item.id && !$0.trashed }
+        guard live.count == 1, let entry = live.first, entry.title == item.title, entry.groupPath == item.folder,
               AgentSharing(customData: file.vault.customData).explicitlySharesWallet(entry) else { return nil }
         return entry
     }
@@ -458,6 +459,13 @@ extension VaultSession: AgentVault {
     /// Shares or unshares an item in the database that holds it: one write of that file, and of no other.
     func setSharedWithAgents(_ listID: UUID, _ shared: Bool, then done: @escaping (Bool) -> Void = { _ in }) {
         guard let stored = agentStoredID(listID) else { return done(false) }
+        if shared, let entry = storedEntry(listID), CryptoWallet.isWallet(entry) {
+            guard !agentSharing(in: stored.path).items.contains(stored.id),
+                  let wallet = try? CryptoWallet(entry: entry),
+                  let service = walletService else { return done(false) }
+            do { try service.enroll(wallet.address) }
+            catch { return done(false) }
+        }
         changeAgentSharing(in: stored.path, { $0.set(item: stored.id, shared: shared) }, then: done)
     }
 

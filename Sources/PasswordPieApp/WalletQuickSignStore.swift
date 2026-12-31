@@ -47,13 +47,21 @@ final class WalletQuickSignStore: WalletQuickSignBinding {
         return !revoked.contains(id) && FileManager.default.fileExists(atPath: folder.appendingPathComponent(id).path)
     }
 
-    func enable(address: String, keystore: String, password: String) throws {
-        var key = try Web3Keystore.decrypt(json: keystore, password: password)
-        defer { Secp256k1.wipe(&key) }
-        guard try Secp256k1.address(privateKey: key) == address else { throw Problem.wrongWallet }
+    func enable(address: String, keystore: String, password: String,
+                stillValid: @MainActor () -> Bool = { true }) async throws {
         let id = account(address, keystore)
-        let wrap = SymmetricKey(size: .bits256)
-        guard let box = try AES.GCM.seal(key, using: wrap, authenticating: Data(id.utf8)).combined else { throw Problem.unavailable }
+        let (box, wrap) = try await Task.detached(priority: .userInitiated) { () throws -> (Data, SymmetricKey) in
+            var key = try Web3Keystore.decrypt(json: keystore, password: password)
+            defer { Secp256k1.wipe(&key) }
+            guard try Secp256k1.address(privateKey: key) == address else { throw Problem.wrongWallet }
+            let wrap = SymmetricKey(size: .bits256)
+            guard let box = try AES.GCM.seal(key, using: wrap, authenticating: Data(id.utf8)).combined else {
+                throw Problem.unavailable
+            }
+            return (box, wrap)
+        }.value
+        // The editor or unlocked session can disappear while deriving the key.
+        guard !Task.isCancelled, stillValid() else { throw Problem.unavailable }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var bytes = wrap.withUnsafeBytes { Data($0) }
         defer { Secp256k1.wipe(&bytes) }

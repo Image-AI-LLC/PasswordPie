@@ -56,7 +56,7 @@ public struct WalletStablecoin: Sendable {
 
 public enum WalletRisk: Equatable, Sendable {
     case overLimit(today: UInt64, amount: UInt64, limit: UInt64)
-    case nativeTransfer, unpricedToken, approval, contractCall, typedData, gasCap, nativeValue
+    case nativeTransfer, unpricedToken, approval, contractCall, typedData, gasCap, unboundedL1DataFee, nativeValue
     case nonceConflict, quickSignDisabled, ledgerUnavailable, amountOutOfRange
 }
 
@@ -69,6 +69,11 @@ public enum WalletPolicyDecision: Equatable, Sendable {
 public enum WalletAuthorization: Sendable { case touchID, walletPassword }
 
 public enum CryptoWalletPolicy {
+    /// Base and Optimism charge L1 data separately from the L2 execution gas budget.
+    public static func hasUnboundedL1DataFee(chainID: UInt64?) -> Bool {
+        chainID == 8453 || chainID == 10
+    }
+
     public static func gasCapWei(chainID: UInt64) -> UInt64? {
         switch chainID {
         case 1, 8453, 42161, 10: return 5_000_000_000_000_000
@@ -104,6 +109,7 @@ public enum CryptoWalletPolicy {
             }
         }
         if request.action != .eip712TypedData {
+            if hasUnboundedL1DataFee(chainID: request.chainID) { risks.append(.unboundedL1DataFee) }
             if let cap = request.chainID.flatMap(gasCapWei), let fee = UInt64(request.maxFeeWei) {
                 if fee > cap { risks.append(.gasCap) }
             } else { risks.append(.gasCap) }

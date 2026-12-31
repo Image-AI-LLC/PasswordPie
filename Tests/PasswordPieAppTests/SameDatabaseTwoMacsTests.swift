@@ -209,6 +209,45 @@ final class SameDatabaseTwoMacsTests: XCTestCase {
         session.filesChangedOnDisk()
     }
 
+    func testWalletHistoryCannotRestorePolicyOrKeysAndOmitsReservedFields() throws {
+        let session = unlockedSession()
+        let id = try XCTUnwrap(session.entries.first { $0.title == "Bank" }?.id)
+        try bothChangeBank(session)
+        let originalVersion = try XCTUnwrap(session.itemsChangedOnBoth().first?.versions.first)
+        var wallet = try CryptoWallet(address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", network: "Polygon", quickSign: true)
+        session.changeEntry(id, { wallet.write(into: &$0, keystore: "old"); return true })
+        wallet.paused = true
+        wallet.quickSign = false
+        wallet.dailyLimitMicros = 1
+        session.changeEntry(id, { wallet.write(into: &$0, keystore: "new"); return true })
+        let current = try XCTUnwrap(session.storedEntry(id))
+        let prior = try XCTUnwrap(try onDisk().versions(of: id).last)
+        XCTAssertTrue(prior.fields.contains { $0.key == CryptoWallet.keystoreKey && $0.value == "old" })
+        let names = VaultSession.differingFields(prior, from: current)
+        XCTAssertFalse(names.contains(CryptoWallet.keystoreKey))
+        XCTAssertTrue(names.contains("Wallet Daily Limit"))
+        let history = try XCTUnwrap(session.itemsChangedOnBoth().first)
+        XCTAssertTrue(history.versions.allSatisfy(\.walletProtected))
+        let host = NSHostingView(rootView: ChangedOnBothView(session: session, opened: [history.id], close: {}))
+        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        XCTAssertEqual(host.fittingSize.width, 460)
+        try picture(of: host, named: "wallet-history")
+        for index in [prior.id, originalVersion.id] {
+            var restored: Bool?
+            session.restoreVersion(index, of: id) { restored = $0 }
+            XCTAssertEqual(restored, false)
+            XCTAssertEqual(session.storedEntry(id), current)
+        }
+        XCTAssertEqual(try onDisk().entries.first { $0.id == id }?.value(for: CryptoWallet.keystoreKey), "new")
+
+        // Even an ordinary current item may have a wallet version in its imported history.
+        session.changeEntry(id, { $0.fields = self.item("Bank").fields; return true })
+        let previous = try XCTUnwrap(try onDisk().versions(of: id).last)
+        XCTAssertTrue(previous.fields.contains { $0.key == CryptoWallet.keystoreKey })
+        session.restoreVersion(previous.id, of: id) { XCTAssertFalse($0) }
+        XCTAssertFalse(CryptoWallet.isWallet(try XCTUnwrap(session.storedEntry(id))))
+    }
+
     func testTheSameItemChangedOnBothMacsIsSaidOnceListedAndCanBeRestored() async throws {
         let session = unlockedSession()
         try bothChangeBank(session)

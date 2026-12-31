@@ -2,17 +2,34 @@ import AppKit
 import PasswordPieCore
 import SwiftUI
 
+/// Immutable until the last owner (editor or background encryption task) releases it.
+/// Sharing this owner rather than copying Data keeps the final wipe on the original bytes.
+private final class WalletDraftKey: @unchecked Sendable {
+    private var bytes: Data
+
+    init(_ bytes: Data) { self.bytes = bytes }
+
+    func address() throws -> String { try Secp256k1.address(privateKey: bytes) }
+
+    func encrypt(password: String, address: String) throws -> String {
+        try Web3Keystore.encrypt(privateKey: bytes, password: password, address: address)
+    }
+
+    deinit { Secp256k1.wipe(&bytes) }
+}
+
 /// This editor never binds key material to the ordinary item form. The only key field
 /// written into an entry is a protected v3 keystore, including on a failed save and retry.
 @MainActor
 final class WalletEditorModel: ObservableObject {
     enum Source { case generate, paste }
-    typealias Save = (VaultEntry, String?, @escaping (String?) -> Void) -> Void
+    // Password is only for quick-sign binding; the flag also covers creation, raises and rotation.
+    typealias Save = (VaultEntry, String?, Bool, @escaping (String?) -> Void) -> Void
 
     static let networks = ["Ethereum", "Polygon", "Base", "Arbitrum", "Optimism"]
     private let entry: VaultEntry?
     private let original: CryptoWallet?
-    private var key = Data()
+    private var key: WalletDraftKey?
     private let draftID = UUID()
     private var encryptedDraft: String?
     private var closed = false
@@ -46,7 +63,8 @@ final class WalletEditorModel: ObservableObject {
     @Published private(set) var keyInput = ""
     @Published private(set) var address = ""
     @Published private(set) var error: String?
-    @Published private(set) var saving = false
+    @Published private var submission: UUID?
+    var saving: Bool { submission != nil }
 
     init(entry: VaultEntry?) {
         self.entry = entry
@@ -65,16 +83,15 @@ final class WalletEditorModel: ObservableObject {
         }
     }
 
-    deinit { Secp256k1.wipe(&key) }
-
     var editing: Bool { entry != nil }
     var paused: Bool { original?.paused == true }
-    var hasKey: Bool { !key.isEmpty }
+    var hasKey: Bool { key != nil }
 
     private func generate() {
         do {
-            key = try Secp256k1.generatePrivateKey()
-            address = try Secp256k1.address(privateKey: key)
+            let draft = WalletDraftKey(try Secp256k1.generatePrivateKey())
+            address = try draft.address()
+            key = draft
         } catch {
             clearKey()
             self.error = "Couldn’t generate a private key. Try again."
@@ -100,18 +117,18 @@ final class WalletEditorModel: ObservableObject {
             error = "This isn’t a valid Ethereum private key."
             return
         }
-        key = bytes
+        key = WalletDraftKey(bytes)
         address = preview
     }
 
     private func clearKey() {
-        Secp256k1.wipe(&key)
-        key = Data()
+        key = nil
         keyInput = ""
     }
 
     func clear() {
         closed = true
+        submission = nil
         clearKey()
         encryptedDraft = nil
         currentPassword = ""
@@ -166,56 +183,68 @@ final class WalletEditorModel: ObservableObject {
         return editing ? original != nil : hasKey || encryptedDraft != nil
     }
 
-    private func keystore() throws -> String {
-        if let entry {
-            let json = entry.value(for: CryptoWallet.keystoreKey)
-            guard requiresCurrent else { return json }
-            var decrypted = try Web3Keystore.decrypt(json: json, password: currentPassword)
-            defer { Secp256k1.wipe(&decrypted) }
-            guard try Secp256k1.address(privateKey: decrypted) == address else { throw Web3Keystore.Failure.addressMismatch }
-            if changingPassword {
-                return try Web3Keystore.encrypt(privateKey: decrypted, password: password, address: address)
+    @discardableResult
+    func submit(_ save: @escaping Save) -> Task<Void, Never>? {
+        guard canSave, let micros,
+              let wallet = try? CryptoWallet(address: address, network: network, dailyLimitMicros: micros,
+                                             paused: paused, quickSign: storedQuickSign) else { return nil }
+        let ticket = UUID()
+        submission = ticket
+        error = nil
+        let title = cleanTitle
+        let json = entry?.value(for: CryptoWallet.keystoreKey) ?? encryptedDraft
+        let verified = !editing || requiresCurrent
+        let proof = editing ? currentPassword : password
+        let replacement = changingPassword ? password : nil
+        let bindingPassword = enrolling ? proof : nil
+        let check = Task.detached(priority: .userInitiated) { [key] in
+            guard let json else {
+                guard let key else { throw Web3Keystore.Failure.invalidFormat }
+                return try key.encrypt(password: proof, address: wallet.address)
             }
-            return json
-        }
-        if let encryptedDraft {
-            var decrypted = try Web3Keystore.decrypt(json: encryptedDraft, password: password)
+            guard verified else { return json }
+            var decrypted = try Web3Keystore.decrypt(json: json, password: proof)
             defer { Secp256k1.wipe(&decrypted) }
-            return encryptedDraft
+            guard try Secp256k1.address(privateKey: decrypted) == wallet.address else {
+                throw Web3Keystore.Failure.addressMismatch
+            }
+            guard let replacement else { return json }
+            return try Web3Keystore.encrypt(privateKey: decrypted, password: replacement, address: wallet.address)
         }
-        let json = try Web3Keystore.encrypt(privateKey: key, password: password, address: address)
-        clearKey()
-        encryptedDraft = json
-        return json
-    }
-
-    func submit(_ save: Save) {
-        guard canSave, let micros else { return }
-        do {
-            let wallet = try CryptoWallet(address: address, network: network, dailyLimitMicros: micros,
-                                          paused: paused, quickSign: storedQuickSign)
-            var result = entry ?? VaultEntry(id: draftID)
-            result.title = cleanTitle
-            wallet.write(into: &result, keystore: try keystore())
-            let bindingPassword = enrolling ? (editing ? currentPassword : password) : nil
-            saving = true
-            error = nil
-            currentPassword = ""
-            password = ""
-            confirmation = ""
-            save(result, bindingPassword) { [weak self] problem in
-                guard let self, !self.closed else { return }
+        currentPassword = ""
+        return Task { [weak self] in
+            let result = await check.result
+            guard let self, self.submission == ticket else { return }
+            guard !Task.isCancelled else {
+                self.submission = nil
+                self.password = ""
+                self.confirmation = ""
+                return
+            }
+            guard case .success(let keystore) = result else {
+                self.submission = nil
+                self.error = self.editing ? "Check the wallet master password and wallet address."
+                    : self.encryptedDraft != nil ? "Re-enter the same wallet master password to retry." : "Couldn’t encrypt this wallet."
+                return
+            }
+            if !self.editing {
+                self.clearKey()
+                self.encryptedDraft = keystore
+            }
+            self.password = ""
+            self.confirmation = ""
+            var draft = self.entry ?? VaultEntry(id: self.draftID)
+            draft.title = title
+            wallet.write(into: &draft, keystore: keystore)
+            save(draft, bindingPassword, verified) { [weak self] problem in
+                guard let self, self.submission == ticket else { return }
                 if let problem {
                     self.error = problem
-                    self.saving = false
+                    self.submission = nil
                 } else {
                     self.clear()
                 }
             }
-        } catch {
-            currentPassword = ""
-            self.error = editing ? "Check the wallet master password and wallet address."
-                : encryptedDraft != nil ? "Re-enter the same wallet master password to retry." : "Couldn’t encrypt this wallet."
         }
     }
 }

@@ -22,6 +22,9 @@ public enum AgentOutcome: String, Codable, Sendable {
     case argumentSeen = "value seen on a command line"
     /// Agent access was turned off while the request waited.
     case accessOff = "agent access turned off"
+    case signingPaused = "signing paused"
+    case blindSignForbidden = "blind signing forbidden"
+    case appUnavailable = "app unavailable"
     // `login`, each after the owner allowed it once (or before the prompt, for a site or tab that does not match).
     case filled = "filled"
     case submitted = "filled and sent"
@@ -73,7 +76,7 @@ public struct AgentActivityRecord: Codable, Equatable, Sendable {
     }
 
     public var time: Date
-    /// `run`, `read`, `list`, `login`, `check` or `save`.
+    /// `run`, `read`, `list`, `login`, `check`, `save`, `walletRead` or `walletSign`.
     public var kind: String
     public var outcome: AgentOutcome
     /// The standing permission that allowed it, described.

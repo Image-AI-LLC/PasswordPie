@@ -184,7 +184,7 @@ public struct AgentItem: Equatable, Sendable {
     }
 
     public var isWallet: Bool {
-        wallet || fields.contains { $0.lowercased().hasPrefix("passwordpie.wallet.") || $0.lowercased() == "wallet address" }
+        wallet || fields.contains { $0.lowercased().hasPrefix("passwordpie.wallet.") }
     }
 
     public func has(_ field: AgentField) -> Bool {

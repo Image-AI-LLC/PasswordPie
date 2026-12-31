@@ -110,6 +110,18 @@ final class SearchTests: XCTestCase {
 }
 
 final class CategoryTests: XCTestCase {
+    func testWalletAddressOnALoginIsNotAWalletMarker() {
+        var login = VaultEntry()
+        login.username = "owner"
+        login.password = "login"
+        login.setValue("0x1234", for: "Wallet Address")
+        XCTAssertEqual(login.category, .login)
+        XCTAssertFalse(CryptoWallet.isWallet(login))
+        login.setValue("broken", for: "passwordpie.WALLET.Keystore")
+        XCTAssertTrue(CryptoWallet.isWallet(login))
+        XCTAssertEqual(login.category, .cryptoWallet)
+    }
+
     func testMapping() {
         XCTAssertEqual(entry("a", user: "u", password: "p").category, .login)
         XCTAssertEqual(entry("a", url: "https://x.test").category, .login)

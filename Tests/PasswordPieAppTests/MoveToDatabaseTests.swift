@@ -275,7 +275,10 @@ final class MoveToDatabaseTests: XCTestCase {
         var entry = VaultEntry(groupPath: ["Agents"])
         entry.title = "Wallet"
         wallet.write(into: &entry, keystore: try Web3Keystore.encrypt(privateKey: key, password: "secret", address: address))
-        session.saveWallet(entry, replacing: nil, in: personal.path, bindingPassword: "secret") { XCTAssertNil($0) }
+        let failure: String? = await withCheckedContinuation { done in
+            session.saveWallet(entry, replacing: nil, in: personal.path, bindingPassword: "secret") { done.resume(returning: $0) }
+        }
+        XCTAssertNil(failure)
         XCTAssertEqual(backing.values.count, 1)
         let row = try listID(session, "Wallet")
         XCTAssertTrue(service.beginChange(address))

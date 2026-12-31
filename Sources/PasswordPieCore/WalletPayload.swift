@@ -1,7 +1,7 @@
 import Foundation
 
 public enum WalletPayloadError: Error, Equatable {
-    case invalidJSON, invalidQuantity, invalidRLP, invalidTransaction, invalidTypedData, blindSignForbidden
+    case invalidJSON, invalidQuantity, invalidTransaction, invalidTypedData, blindSignForbidden
 }
 
 /// Avoid Double conversion and dictionary decoders that silently pick the first or last duplicate.

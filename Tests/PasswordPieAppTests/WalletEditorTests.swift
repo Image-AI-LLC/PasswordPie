@@ -19,13 +19,14 @@ final class WalletEditorTests: XCTestCase {
         return model
     }
 
-    private func save(_ model: WalletEditorModel, binding: String? = nil) throws -> VaultEntry {
+    private func save(_ model: WalletEditorModel, binding: String? = nil, verified: Bool = true) async throws -> VaultEntry {
         var result: VaultEntry?
-        model.submit { entry, password, finish in
+        await model.submit { entry, password, proof, finish in
+            XCTAssertEqual(proof, verified)
             XCTAssertEqual(password, binding)
             result = entry
             finish(nil)
-        }
+        }?.value
         return try XCTUnwrap(result)
     }
 
@@ -38,12 +39,12 @@ final class WalletEditorTests: XCTestCase {
         return entry
     }
 
-    func testGenerateAndSaveOnlyEncryptedKey() throws {
+    func testGenerateAndSaveOnlyEncryptedKey() async throws {
         let model = create()
         let address = model.address
         XCTAssertTrue(EthereumAddress.isValid(address))
         XCTAssertFalse(model.quickSign)
-        let saved = try save(model)
+        let saved = try await save(model)
         let wallet = try CryptoWallet(entry: saved)
         XCTAssertEqual(wallet.address, address)
         XCTAssertEqual(wallet.network, "Polygon")
@@ -60,7 +61,7 @@ final class WalletEditorTests: XCTestCase {
         XCTAssertFalse(model.canSave)
     }
 
-    func testPasteRejectsBadKeysAndNeverWritesHexOrPasswords() throws {
+    func testPasteRejectsBadKeysAndNeverWritesHexOrPasswords() async throws {
         let model = create()
         model.source = .paste
         XCTAssertTrue(model.address.isEmpty)
@@ -73,7 +74,7 @@ final class WalletEditorTests: XCTestCase {
         XCTAssertEqual(model.address, address)
         XCTAssertTrue(model.keyInput.isEmpty)
         XCTAssertTrue(model.canSave)
-        let saved = try save(model)
+        let saved = try await save(model)
         XCTAssertFalse(saved.fields.contains { $0.value.contains(example) || $0.value.contains("sample password") })
         XCTAssertEqual(try CryptoWallet(entry: saved).address, address)
         XCTAssertFalse(model.hasKey)
@@ -114,11 +115,11 @@ final class WalletEditorTests: XCTestCase {
         XCTAssertTrue(model.canSave)
         model.title = "   "
         XCTAssertFalse(model.canSave)
-        model.submit { _, _, _ in XCTFail() }
+        XCTAssertNil(model.submit { _, _, _, _ in XCTFail() })
         model.clear()
     }
 
-    func testEditsPreserveIdentityAndKeystoreButRaiseNeedsProof() throws {
+    func testEditsPreserveIdentityAndKeystoreButRaiseNeedsProof() async throws {
         let original = try entry()
         let lower = WalletEditorModel(entry: original)
         lower.title = "Renamed"
@@ -126,7 +127,7 @@ final class WalletEditorTests: XCTestCase {
         lower.limit = "99.000001"
         lower.paste(example)
         XCTAssertFalse(lower.hasKey)
-        let saved = try save(lower)
+        let saved = try await save(lower, verified: false)
         XCTAssertEqual(saved.title, "Renamed")
         XCTAssertEqual(saved.id, original.id)
         XCTAssertEqual(saved.tags, original.tags)
@@ -140,13 +141,14 @@ final class WalletEditorTests: XCTestCase {
         XCTAssertTrue(raise.requiresCurrent)
         XCTAssertFalse(raise.canSave)
         raise.currentPassword = "bad"
-        raise.submit { _, _, _ in XCTFail() }
+        await raise.submit { _, _, _, _ in XCTFail() }?.value
         XCTAssertNotNil(raise.error)
         raise.currentPassword = "original"
-        XCTAssertEqual(try CryptoWallet(entry: save(raise)).dailyLimitMicros, 99_000_002)
+        let raised = try await save(raise)
+        XCTAssertEqual(try CryptoWallet(entry: raised).dailyLimitMicros, 99_000_002)
     }
 
-    func testWrongWalletAndIncompleteWalletFailClosed() throws {
+    func testWrongWalletAndIncompleteWalletFailClosed() async throws {
         let incomplete = WalletEditorModel(entry: VaultEntry())
         XCTAssertFalse(incomplete.canSave)
         XCTAssertNotNil(incomplete.error)
@@ -155,11 +157,11 @@ final class WalletEditorTests: XCTestCase {
         let model = WalletEditorModel(entry: changed)
         model.limit = "1500"
         model.currentPassword = "original"
-        model.submit { _, _, _ in XCTFail() }
+        await model.submit { _, _, _, _ in XCTFail() }?.value
         XCTAssertNotNil(model.error)
     }
 
-    func testChangingPasswordRequiresOldAndRevokesQuickSign() throws {
+    func testChangingPasswordRequiresOldAndRevokesQuickSign() async throws {
         let original = try entry(quick: true)
         let model = WalletEditorModel(entry: original)
         model.hasLocalBinding = true
@@ -168,10 +170,10 @@ final class WalletEditorTests: XCTestCase {
         model.confirmation = model.password
         XCTAssertFalse(model.canSave)
         model.currentPassword = "wrong"
-        model.submit { _, _, _ in XCTFail() }
+        await model.submit { _, _, _, _ in XCTFail() }?.value
         XCTAssertNotNil(model.error)
         model.currentPassword = "original"
-        let saved = try save(model)
+        let saved = try await save(model)
         XCTAssertFalse(try CryptoWallet(entry: saved).quickSign)
         let json = saved.value(for: CryptoWallet.keystoreKey)
         XCTAssertThrowsError(try Web3Keystore.decrypt(json: json, password: "original"))
@@ -181,59 +183,108 @@ final class WalletEditorTests: XCTestCase {
     }
 
     #if PP_DIRECT
-    func testBindingPasswordOnlyForExplicitEnrollment() throws {
+    func testBindingPasswordOnlyForExplicitEnrollment() async throws {
         let model = create()
         model.quickSign = true
-        let saved = try save(model, binding: "sample password")
+        let saved = try await save(model, binding: "sample password")
         XCTAssertTrue(try CryptoWallet(entry: saved).quickSign)
         let remote = WalletEditorModel(entry: saved)
         remote.title = "Another Mac"
-        XCTAssertTrue(try CryptoWallet(entry: save(remote)).quickSign)
+        let unchanged = try await save(remote, verified: false)
+        XCTAssertTrue(try CryptoWallet(entry: unchanged).quickSign)
         let newMac = WalletEditorModel(entry: saved)
         XCTAssertFalse(newMac.quickSign)
         newMac.quickSign = true
         XCTAssertFalse(newMac.canSave)
         newMac.currentPassword = "wrong"
-        newMac.submit { _, _, _ in XCTFail() }
+        await newMac.submit { _, _, _, _ in XCTFail() }?.value
         newMac.currentPassword = "sample password"
-        _ = try save(newMac, binding: "sample password")
+        _ = try await save(newMac, binding: "sample password")
         let local = WalletEditorModel(entry: saved)
         local.hasLocalBinding = true
         XCTAssertTrue(local.quickSign)
         local.quickSign = false
-        XCTAssertFalse(try CryptoWallet(entry: save(local)).quickSign)
+        let disabled = try await save(local, verified: false)
+        XCTAssertFalse(try CryptoWallet(entry: disabled).quickSign)
     }
 
-    func testPausedCannotEnableQuickSigning() throws {
+    func testPausedCannotEnableQuickSigning() async throws {
         let model = WalletEditorModel(entry: try entry(quick: true, paused: true))
         model.hasLocalBinding = true
         XCTAssertFalse(model.canEnableQuickSign)
-        let wallet = try CryptoWallet(entry: save(model))
+        let saved = try await save(model, verified: false)
+        let wallet = try CryptoWallet(entry: saved)
         XCTAssertTrue(wallet.paused)
         XCTAssertFalse(wallet.quickSign)
     }
+
+    func testStaleQuickSignEnrollmentDoesNotWriteABinding() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = WalletQuickSignStore(folder: folder, backing: UnusedWalletBacking())
+        let json = try entry().value(for: CryptoWallet.keystoreKey)
+        var checked = false
+        do {
+            try await store.enable(address: address, keystore: json, password: "original") {
+                checked = true
+                return false
+            }
+            XCTFail("Stale enrollment succeeded")
+        } catch WalletQuickSignStore.Problem.unavailable {}
+        XCTAssertTrue(checked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
     #endif
 
-    func testPendingWritePreventsSecondSaveAndRetriesTheSameWallet() throws {
+    func testClosingDuringEncryptionDiscardsTheResultAndRejectsDoubleSubmit() async throws {
+        let model = create()
+        let pending = try XCTUnwrap(model.submit { _, _, _, _ in XCTFail("Closed editor saved") })
+        XCTAssertTrue(model.saving)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.submit { _, _, _, _ in XCTFail("Submitted twice") })
+        model.clear()
+        await pending.value
+        XCTAssertFalse(model.saving)
+        XCTAssertFalse(model.hasKey)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.password.isEmpty)
+    }
+
+    func testCancelledVerificationCannotAuthorizeAnEdit() async throws {
+        let model = WalletEditorModel(entry: try entry())
+        model.limit = "2000"
+        model.currentPassword = "original"
+        let pending = try XCTUnwrap(model.submit { _, _, _, _ in XCTFail("Cancelled edit saved") })
+        XCTAssertTrue(model.saving)
+        pending.cancel()
+        await pending.value
+        XCTAssertFalse(model.saving)
+        XCTAssertFalse(model.canSave)
+        XCTAssertTrue(model.currentPassword.isEmpty)
+    }
+
+    func testPendingWritePreventsSecondSaveAndRetriesTheSameWallet() async throws {
         let model = create()
         let address = model.address
         var completion: ((String?) -> Void)?
         var firstID: UUID?
-        model.submit { draft, _, finish in
+        await model.submit { draft, _, _, finish in
             firstID = draft.id
             completion = finish
-        }
+        }?.value
         XCTAssertFalse(model.hasKey)
         XCTAssertTrue(model.saving)
-        model.submit { _, _, _ in XCTFail() }
+        await model.submit { _, _, _, _ in XCTFail() }?.value
         try XCTUnwrap(completion)("Disk full.")
+        completion?(nil) // A late duplicate completion must not close the draft.
         XCTAssertEqual(model.error, "Disk full.")
         model.password = "other password"
         model.confirmation = model.password
-        model.submit { _, _, _ in XCTFail() }
+        await model.submit { _, _, _, _ in XCTFail() }?.value
         model.password = "sample password"
         model.confirmation = model.password
-        let saved = try save(model)
+        let saved = try await save(model)
         XCTAssertEqual(saved.id, firstID)
         XCTAssertEqual(try CryptoWallet(entry: saved).address, address)
     }
@@ -244,7 +295,7 @@ final class WalletEditorTests: XCTestCase {
         edit.changingPassword = true
         defer { new.clear(); edit.clear() }
         for (model, dark) in [(new, false), (new, true), (edit, false)] {
-            let sheet = WalletEditorSheet(model: model, save: { _, _, _ in XCTFail() }, cancel: {})
+            let sheet = WalletEditorSheet(model: model, save: { _, _, _, _ in XCTFail() }, cancel: {})
             let host = NSHostingView(rootView: sheet)
             host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             for _ in 0..<4 {
@@ -264,3 +315,12 @@ final class WalletEditorTests: XCTestCase {
         }
     }
 }
+
+#if PP_DIRECT
+@MainActor
+private final class UnusedWalletBacking: WalletBindingBacking {
+    func save(_ value: Data, account: String) throws { XCTFail() }
+    func load(_ account: String) throws -> Data { XCTFail(); return Data() }
+    func delete(_ account: String) throws { XCTFail() }
+}
+#endif

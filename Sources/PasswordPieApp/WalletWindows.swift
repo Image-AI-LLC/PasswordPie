@@ -52,9 +52,13 @@ final class WalletWindows: NSObject, NSWindowDelegate {
         }
         #endif
         let trash: (() -> Void)? = entry.map { item in { [weak self] in self?.confirmTrash(item) } }
-        show(WalletEditorSheet(model: model, save: { [weak self, weak model] result, password, finish in
+        show(WalletEditorSheet(model: model, save: { [weak self, weak model] result, password, verified, finish in
             guard let self, let model, self.editor === model else { return }
-            self.session.saveWallet(result, replacing: entry, in: self.path, bindingPassword: password) { [weak self, weak model] problem in
+            self.session.saveWallet(result, replacing: entry, in: self.path, bindingPassword: password,
+                                    verified: verified, stillValid: { [weak self, weak model] in
+                guard let model else { return false }
+                return self?.editor === model
+            }) { [weak self, weak model] problem in
                 finish(problem)
                 if problem == nil, let model, self?.editor === model { self?.close() }
             }
@@ -155,6 +159,7 @@ private struct WalletResumeSheet: View {
     @State private var password = ""
     @State private var problem: String?
     @State private var saving = false
+    @State private var verification: Task<Void, Never>?
 
     var body: some View {
         let dark = scheme == .dark
@@ -174,9 +179,9 @@ private struct WalletResumeSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel", action: close).buttonStyle(FormQuietButtonStyle()).keyboardShortcut(.cancelAction)
-                Button("Resume Signing") {
+                Button(saving ? "Checking…" : "Resume Signing") {
                     saving = true
-                    session.setWalletPaused(false, entry: entry, password: password) { error in
+                    verification = session.setWalletPaused(false, entry: entry, password: password) { error in
                         saving = false
                         if let error { problem = error; focused = true }
                         else { close() }
@@ -190,7 +195,7 @@ private struct WalletResumeSheet: View {
         .padding(20).frame(width: 440)
         .foregroundStyle(Palette.text(dark: dark)).background(Palette.surface(dark: dark))
         .onAppear { focused = true }
-        .onDisappear { password = "" }
+        .onDisappear { verification?.cancel(); password = "" }
     }
 }
 #endif

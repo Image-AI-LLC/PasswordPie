@@ -16,7 +16,7 @@ final class WalletSignApprovalWindow: WalletApprover {
     }
 
     func present(_ prompt: WalletApproval) async -> WalletApprovalDecision {
-        guard !Task.isCancelled, !prompt.wallet.paused, prompt.decision != .paused, open[prompt.id] == nil else { return .deny }
+        guard !Task.isCancelled, !prompt.wallet.paused, prompt.decision != .paused, open[prompt.id] == nil else { return .dismissed }
         return await withCheckedContinuation { continuation in
             let id = prompt.id
             let model = WalletSignApprovalModel(prompt: prompt) { [weak self] answer in
@@ -30,7 +30,7 @@ final class WalletSignApprovalWindow: WalletApprover {
         }
     }
 
-    func withdraw(_ id: UUID) { open[id]?.model.deny() }
+    func withdraw(_ id: UUID) { open[id]?.model.dismiss() }
 
     private static func window(_ model: WalletSignApprovalModel) -> () -> Void {
         let host = NSHostingController(rootView: WalletSignApprovalView(model: model))
@@ -68,6 +68,8 @@ final class WalletSignApprovalModel: ObservableObject {
         didSet { if error != nil { error = nil } }
     }
     @Published private(set) var error: String?
+    @Published private(set) var busy = false
+    private var verification: Task<Void, Never>?
 
     init(prompt: WalletApproval, resolve: @escaping (WalletApprovalDecision) -> Void) {
         self.prompt = prompt
@@ -76,27 +78,48 @@ final class WalletSignApprovalModel: ObservableObject {
 
     var touchID: Bool { prompt.decision == .touchID }
     var canSign: Bool {
-        resolve != nil && !prompt.wallet.paused && prompt.decision != .paused && (touchID || !password.isEmpty)
+        resolve != nil && !busy && !prompt.wallet.paused && prompt.decision != .paused && (touchID || !password.isEmpty)
     }
 
-    func sign() {
-        guard canSign else { return }
-        if touchID { return finish(.touchID) }
-        guard prompt.verifyPassword(password) else {
-            password = ""
-            error = "Incorrect wallet master password. Try again."
-            return
+    @discardableResult
+    func sign() -> Task<Void, Never>? {
+        guard canSign else { return nil }
+        if touchID {
+            finish(.touchID)
+            return nil
         }
-        finish(.walletPassword(password))
+        let entered = password
+        busy = true
+        password = ""
+        let task = Task { @MainActor [weak self] in
+            guard let self, self.resolve != nil else { return }
+            guard !Task.isCancelled else { return self.dismiss() }
+            let accepted = await self.prompt.verifyPassword(entered)
+            guard self.resolve != nil else { return }
+            self.verification = nil
+            guard !Task.isCancelled else { return self.dismiss() }
+            if accepted {
+                self.finish(.walletPassword)
+            } else {
+                self.busy = false
+                self.error = "Incorrect wallet master password. Try again."
+            }
+        }
+        verification = task
+        return task
     }
 
     func deny() { finish(.deny) }
+    func dismiss() { finish(.dismissed) }
 
     private func finish(_ decision: WalletApprovalDecision) {
-        let answer = resolve
+        guard let answer = resolve else { return }
         resolve = nil
+        verification?.cancel()
+        verification = nil
+        busy = false
         password = ""
-        answer?(decision)
+        answer(decision)
     }
 
     private var request: DecodedSigningRequest { prompt.request }
@@ -122,6 +145,9 @@ final class WalletSignApprovalModel: ObservableObject {
         return CryptoWallet.decimal(wei, places: 18) + (id == 137 ? " POL" : " ETH")
     }
 
+    var feeLabel: String {
+        CryptoWalletPolicy.hasUnboundedL1DataFee(chainID: request.chainID) ? "Max L2 fee (+ L1 data)" : "Max fee"
+    }
     var fee: String { native(request.maxFeeWei) }
     var nativeValue: String { native(request.nativeValueWei) }
 
@@ -185,6 +211,7 @@ final class WalletSignApprovalModel: ObservableObject {
             case .approval: return "The spender can use this allowance without another signature."
             case .contractCall: return "PasswordPie can’t verify what this contract call will do."
             case .typedData: return "An EIP-712 signature can authorize spending or an order."
+            case .unboundedL1DataFee: return "The L1 data fee is additional and can’t be bounded offline."
             case .gasCap:
                 if let id = request.chainID, let cap = CryptoWalletPolicy.gasCapWei(chainID: id) {
                     return "The maximum gas fee exceeds the \(native(String(cap))) cap."
@@ -261,11 +288,10 @@ struct WalletSignApprovalView: View {
                 Spacer()
                 Button {
                     model.sign()
-                    if model.error != nil { passwordFocused = true }
                 } label: {
                     HStack(spacing: 6) {
                         if model.touchID { Image(systemName: "touchid").font(.system(size: 16)) }
-                        Text(model.touchID ? "Sign Once with Touch ID" : "Sign Once")
+                        Text(model.busy ? "Checking…" : model.touchID ? "Sign Once with Touch ID" : "Sign Once")
                     }.padding(.horizontal, 10)
                 }
                 .buttonStyle(FormPrimaryButtonStyle())
@@ -337,7 +363,7 @@ struct WalletSignApprovalView: View {
         Button { expanded.toggle() } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 3) {
-                    Text("Max fee")
+                    Text(model.feeLabel)
                     Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 9))
                 }.font(.system(size: 11, weight: .medium)).foregroundStyle(secondary)
                 Text(model.fee).font(.system(size: 13, design: .monospaced))
@@ -437,6 +463,7 @@ struct WalletSignApprovalView: View {
                 Image(systemName: "lock").foregroundStyle(secondary)
                 SecureField("", text: $model.password)
                     .textFieldStyle(.plain)
+                    .disabled(model.busy)
                     .focused($passwordFocused)
                     .accessibilityLabel("Wallet master password")
             }
@@ -447,6 +474,9 @@ struct WalletSignApprovalView: View {
             }
         }
         .onAppear { passwordFocused = true }
+        .onChange(of: model.error) { _, error in
+            if error != nil { passwordFocused = true }
+        }
     }
 }
 #endif

@@ -35,10 +35,10 @@ final class WalletTransactionTests: XCTestCase {
         XCTAssertEqual(request.nativeValueWei, "1000000000000000000")
         XCTAssertEqual(request.maxFeeWei, "420000000000000")
         XCTAssertEqual(request.recipient, to)
-        let decoded = try EthereumTransaction(encoded: signed)
+        let decoded = try TransactionFixture(encoded: signed)
         XCTAssertEqual(decoded.unsigned, unsigned)
         XCTAssertEqual(decoded.encoded, signed)
-        XCTAssertEqual(try EthereumTransaction(encoded: unsigned).encoded, unsigned)
+        XCTAssertEqual(try TransactionFixture(encoded: unsigned).encoded, unsigned)
         XCTAssertEqual(try request.signedTransaction(signature: XCTUnwrap(decoded.signature)), signed)
     }
 
@@ -58,8 +58,8 @@ final class WalletTransactionTests: XCTestCase {
         XCTAssertEqual(request.maxFeeWei, "2108000000000000")
         XCTAssertTrue(request.summary.contains("USDC"))
         XCTAssertEqual(request.transaction?.unsigned, unsigned)
-        XCTAssertEqual(try EthereumTransaction(encoded: unsigned).encoded, unsigned)
-        let decoded = try EthereumTransaction(encoded: signed)
+        XCTAssertEqual(try TransactionFixture(encoded: unsigned).encoded, unsigned)
+        let decoded = try TransactionFixture(encoded: signed)
         XCTAssertEqual(decoded.encoded, signed)
         XCTAssertEqual(decoded.unsigned, unsigned)
         XCTAssertEqual(try request.signedTransaction(signature: XCTUnwrap(decoded.signature)), signed)
@@ -139,11 +139,11 @@ final class WalletTransactionTests: XCTestCase {
                              (8, .list([.bytes(Data())]))] {
             var invalid = fields
             invalid[index] = bad
-            XCTAssertThrowsError(try EthereumTransaction(encoded: Data([2]) + RLP.list(invalid).encoded))
+            XCTAssertThrowsError(try TransactionFixture(encoded: Data([2]) + RLP.list(invalid).encoded))
         }
         fields.append(contentsOf: [.bytes(Data([2])), .bytes(Data([1])), .bytes(Data([1]))])
-        XCTAssertThrowsError(try EthereumTransaction(encoded: Data([2]) + RLP.list(fields).encoded))
-        XCTAssertThrowsError(try EthereumTransaction(encoded: raw + [0]))
+        XCTAssertThrowsError(try TransactionFixture(encoded: Data([2]) + RLP.list(fields).encoded))
+        XCTAssertThrowsError(try TransactionFixture(encoded: raw + [0]))
     }
 
     // EIP-712 Mail and a second viem vector covering nested arrays, integer boundaries, bytes and flags.
@@ -204,10 +204,79 @@ final class WalletTransactionTests: XCTestCase {
         for input in [legacy, dynamic] {
             let request = try decode(input)
             let raw = try XCTUnwrap(request.signedTransaction(signature: signature))
-            let tx = try EthereumTransaction(encoded: raw)
+            let tx = try TransactionFixture(encoded: raw)
             XCTAssertEqual(tx.signature, signature)
             XCTAssertEqual(tx.unsigned, request.transaction?.unsigned)
             XCTAssertEqual(tx.encoded, raw)
         }
+    }
+}
+
+/// Only test fixtures need wire decoding; the signer accepts unsigned structured fields.
+private struct TransactionFixture {
+    let signature: Data?
+    let unsigned: Data
+    let encoded: Data
+
+    init(encoded data: Data) throws {
+        let dynamic = data.first == 2
+        var fields = try RLP.decode(dynamic ? data.dropFirst() : data).items
+        if dynamic && fields.count == 12 {
+            signature = try Self.signature(EVMNumber.small(fields[9].quantity), fields[10], fields[11])
+            fields.removeLast(3)
+        } else if !dynamic, fields.count == 9, try !fields[7].quantity.isEmpty || !fields[8].quantity.isEmpty {
+            let v = try EVMNumber.small(fields[6].quantity)
+            guard v >= 37 else { throw WalletPayloadError.invalidTransaction }
+            signature = try Self.signature((v - 35) % 2, fields[7], fields[8])
+            fields[6] = .bytes(RLP.magnitude((v - 35) / 2))
+            fields[7] = .bytes(Data())
+            fields[8] = .bytes(Data())
+        } else {
+            signature = nil
+        }
+        let transaction = try EthereumTransaction(fields, dynamic: dynamic)
+        unsigned = transaction.unsigned
+        encoded = try signature.map { try transaction.signed(signature: $0) } ?? transaction.unsigned
+    }
+
+    private static func signature(_ parity: UInt64, _ r: RLP, _ s: RLP) throws -> Data {
+        guard parity <= 1 else { throw WalletPayloadError.invalidTransaction }
+        return try EVMNumber.word(r.quantity) + EVMNumber.word(s.quantity) + [UInt8(parity)]
+    }
+}
+
+private extension RLP {
+    static func decode(_ data: Data) throws -> RLP {
+        guard data.count <= 131_072 else { throw WalletPayloadError.invalidTransaction }
+        var i = data.startIndex
+        let value = try read(data, cursor: &i, end: data.endIndex, depth: 0)
+        guard i == data.endIndex else { throw WalletPayloadError.invalidTransaction }
+        return value
+    }
+
+    private static func read(_ data: Data, cursor i: inout Int, end: Int, depth: Int) throws -> RLP {
+        guard depth < 32, i < end else { throw WalletPayloadError.invalidTransaction }
+        let tag = data[i]
+        i += 1
+        if tag < 128 { return .bytes(Data([tag])) }
+        let list = tag >= 192
+        var length = Int(tag) - (list ? 192 : 128)
+        if length > 55 {
+            let width = length - 55
+            guard width <= 3, width <= end - i, data[i] != 0 else { throw WalletPayloadError.invalidTransaction }
+            length = data[i..<(i + width)].reduce(0) { $0 * 256 + Int($1) }
+            guard length > 55 else { throw WalletPayloadError.invalidTransaction }
+            i += width
+        }
+        guard length <= end - i else { throw WalletPayloadError.invalidTransaction }
+        let limit = i + length
+        if !list {
+            guard length != 1 || data[i] >= 128 else { throw WalletPayloadError.invalidTransaction }
+            defer { i = limit }
+            return .bytes(Data(data[i..<limit]))
+        }
+        var values = [RLP]()
+        while i < limit { values.append(try read(data, cursor: &i, end: limit, depth: depth + 1)) }
+        return .list(values)
     }
 }

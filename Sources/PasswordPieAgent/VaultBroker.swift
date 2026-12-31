@@ -355,7 +355,13 @@ public final class VaultBroker {
     }
 
     public func handle(_ request: AgentRequest, from caller: AgentCaller) async -> AgentResponse {
-        guard isEnabled() else { return .error(.accessOff, id: request.id) }
+        guard isEnabled() else {
+            let answer = AgentResponse.error(.accessOff, id: request.id)
+            if request.type == .walletRead || request.type == .walletSign {
+                logWallet(request, caller: caller, answer: answer)
+            }
+            return answer
+        }
         switch request.type {
         case .walletRead, .walletSign:
             return await wallet(request, caller: caller)

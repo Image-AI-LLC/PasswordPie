@@ -80,8 +80,11 @@ public struct WalletSigningLedger: Sendable {
 
     /// Fee bumps alone are not a new payment. Changing asset, destination, method, or either value is.
     private func intent(_ request: DecodedSigningRequest) -> String {
-        [request.action.rawValue, request.contract ?? "", request.recipient ?? "", request.amount ?? "", request.nativeValueWei]
-            .joined(separator: ":")
+        var fields = [request.action.rawValue, request.contract ?? "", request.recipient ?? "", request.amount ?? "", request.nativeValueWei]
+        if request.action == .contractCall, let tx = request.transaction {
+            fields.append(Keccak256.hash(tx.calldata).ethereumHex)
+        }
+        return fields.joined(separator: ":")
     }
 
     private func decision(_ db: Database, wallet: CryptoWallet, request: DecodedSigningRequest, now: Date) throws -> WalletPolicyDecision {

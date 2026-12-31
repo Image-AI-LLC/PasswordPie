@@ -13,8 +13,8 @@ protocol WalletKeyPasteboard: AnyObject {
 
 extension NSPasteboard: WalletKeyPasteboard {}
 
-/// The background task hands sole ownership to the sheet. A discarded result also wipes its bytes.
-private final class WalletKeyBuffer: @unchecked Sendable {
+/// Decryption hands sole ownership to one sheet or signature. A discarded result also wipes its bytes.
+final class WalletKeyBuffer: @unchecked Sendable {
     private var bytes: Data
 
     init(json: String, password: String, address: String) throws {
@@ -26,7 +26,18 @@ private final class WalletKeyBuffer: @unchecked Sendable {
         }
     }
 
-    var hex: String { "0x" + bytes.ethereumHex }
+    static func open(_ json: String, _ password: String, _ address: String) async throws -> WalletKeyBuffer {
+        try await Task.detached(priority: .userInitiated) {
+            try WalletKeyBuffer(json: json, password: password, address: address)
+        }.value
+    }
+
+    @MainActor func take() -> Data {
+        defer { bytes = Data() }
+        return bytes
+    }
+
+    @MainActor var hex: String { "0x" + bytes.ethereumHex }
 
     deinit { Secp256k1.wipe(&bytes) }
 }

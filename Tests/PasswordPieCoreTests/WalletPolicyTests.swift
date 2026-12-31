@@ -70,7 +70,9 @@ final class WalletPolicyTests: XCTestCase {
         }
         for token in WalletStablecoin.all {
             XCTAssertEqual(try EthereumAddress.checksummed(token.contract), token.contract)
-            XCTAssertEqual(try decide(transfer(chain: token.chainID, token: token.contract)), .touchID)
+            let expected: WalletPolicyDecision = token.chainID == 8453 || token.chainID == 10
+                ? .walletPassword(reasons: [.unboundedL1DataFee]) : .touchID
+            XCTAssertEqual(try decide(transfer(chain: token.chainID, token: token.contract)), expected)
         }
         XCTAssertEqual(WalletStablecoin.all.count, 19)
         XCTAssertEqual(try decide(transfer(1_000_000_000)), .touchID)
@@ -91,6 +93,34 @@ final class WalletPolicyTests: XCTestCase {
         wallet.paused = true
         XCTAssertEqual(try decide(transfer()), .paused)
         XCTAssertThrowsError(try ledger.reserve(wallet: wallet, request: transfer(), authorized: .walletPassword, now: day))
+    }
+
+    func testBaseAndOptimismRejectQuickSigningBelowBothCaps() throws {
+        let ledger = WalletSigningLedger(url: try file()), wallet = try makeWallet()
+        try ledger.enroll(address: address)
+        let data = try XCTUnwrap(transfer().transaction?.calldata.ethereumHex)
+        for chain: UInt64 in [8453, 10] {
+            let token = try XCTUnwrap(WalletStablecoin.all.first { $0.chainID == chain && $0.symbol == "USDC" })
+            let json = #"{"chainId":\#(chain),"gas":70000,"maxFeePerGas":1000000000,"maxPriorityFeePerGas":1,"nonce":0,"to":"\#(token.contract)","data":"0x\#(data)"}"#
+            let request = try DecodedSigningRequest(transaction: Data(json.utf8))
+            XCTAssertEqual(ledger.evaluate(wallet: wallet, request: request, now: day),
+                           .walletPassword(reasons: [.unboundedL1DataFee]))
+            XCTAssertThrowsError(try ledger.reserve(wallet: wallet, request: request, authorized: .touchID, now: day))
+        }
+    }
+
+    func testUnknownCallNonceTracksAllCalldataButNotFeeBumps() throws {
+        let ledger = WalletSigningLedger(url: try file()), wallet = try makeWallet()
+        try ledger.enroll(address: address)
+        let request = try transfer(1, selector: "deadbeef")
+        let hold = try ledger.reserve(wallet: wallet, request: request, authorized: .walletPassword, now: day)
+        try ledger.commit(hold)
+        let bump = try transfer(1, gasPrice: "2", selector: "deadbeef")
+        let changed = try transfer(2, selector: "deadbeef")
+        XCTAssertEqual(ledger.evaluate(wallet: wallet, request: bump, now: day),
+                       .walletPassword(reasons: [.contractCall]))
+        XCTAssertEqual(ledger.evaluate(wallet: wallet, request: changed, now: day),
+                       .walletPassword(reasons: [.contractCall, .nonceConflict]))
     }
 
     func testReservationsPersistAndCannotRefundCommittedSignaturesOrSplitAcrossChains() throws {
