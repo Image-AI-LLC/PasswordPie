@@ -57,14 +57,14 @@ public enum VaultMove {
         guard let item = found.live.first else { throw found.trashed.isEmpty ? Problem.notFound : Problem.inRecycleBin }
 
         // What goes: the item, its earlier versions if chosen, never the group it was in before in the source's tree.
-        guard let copy = item.element.copy() as? XMLElement else { throw KDBXError.xml("Could not copy an item.") }
+        guard let copy = item.element.copy() else { throw KDBXError.xml("Could not copy an item.") }
         if !keepingHistory {
             for history in direct(copy, "History") { history.detach() }
             for field in direct(copy, "String") where direct(field, "Key").first?.stringValue == PreviousPasswords.key {
                 field.detach()
             }
         }
-        var previousParents: [XMLElement] = []
+        var previousParents: [XMLTreeElement] = []
         walkElements(copy) { element in
             if element.name == "PreviousParentGroup", element.parent?.name == "Entry" { previousParents.append(element) }
         }
@@ -93,19 +93,19 @@ public enum VaultMove {
             var versions = direct(arriving, "History").flatMap { direct($0, "Entry") }
             for old in there.trashed {
                 versions.append(contentsOf: direct(old, "History").flatMap { direct($0, "Entry") })
-                if let current = old.copy() as? XMLElement {
+                if let current = old.copy() {
                     for history in direct(current, "History") { history.detach() }
                     versions.append(current)
                 }
             }
             var seen = Set<KDBXMerger.VersionKey>()
-            var kept: [(key: KDBXMerger.VersionKey, element: XMLElement)] = []
+            var kept: [(key: KDBXMerger.VersionKey, element: XMLTreeElement)] = []
             for version in versions {
                 let key = carrier.versionKey(version, pool: carrier.targetPool)
                 if seen.insert(key).inserted { kept.append((key, version)) }
             }
             let container = direct(arriving, "History").first ?? {
-                let created = XMLElement(name: "History")
+                let created = XMLTreeElement(name: "History")
                 arriving.addChild(created)
                 return created
             }()
@@ -156,7 +156,7 @@ public enum VaultMove {
     // MARK: Attachments
 
     /// Every `Binary` reference of the element, its earlier versions' included.
-    private static func references(in element: XMLElement) -> [String] {
+    private static func references(in element: XMLTreeElement) -> [String] {
         var found: [String] = []
         walkElements(element) { value in
             guard value.name == "Value", value.parent?.name == "Binary", let ref = value.attribute(forName: "Ref")?.stringValue else { return }
@@ -168,7 +168,7 @@ public enum VaultMove {
     /// Whether every attachment of `entry` can be carried as a merge carries one. Inline bytes travel inside the element.
     /// A reference must name bytes in the source's inner-header binaries, and neither file may keep KDBX 3
     /// `Meta/Binaries`, which a reference could mean instead.
-    private static func attachmentsCarry(_ entry: XMLElement, from source: KDBXPreserve, into destination: KDBXPreserve) -> Bool {
+    private static func attachmentsCarry(_ entry: XMLTreeElement, from source: KDBXPreserve, into destination: KDBXPreserve) -> Bool {
         let refs = references(in: entry)
         guard !refs.isEmpty else { return true }
         if hasMetaBinaries(source) || hasMetaBinaries(destination) { return false }
@@ -217,18 +217,18 @@ public enum VaultMove {
     // MARK: Finding the item
 
     private struct Located {
-        var element: XMLElement
+        var element: XMLTreeElement
         /// The names of the groups it is in, below the root group.
         var path: [String]
     }
 
     /// The item's elements, outside and inside the Recycle Bin, as the model tells them apart: inside a group the
     /// database names its bin, or one called "Recycle Bin".
-    private static func locate(_ id: UUID, in preserve: KDBXPreserve) -> (live: [Located], trashed: [XMLElement]) {
+    private static func locate(_ id: UUID, in preserve: KDBXPreserve) -> (live: [Located], trashed: [XMLTreeElement]) {
         guard let root = preserve.document.rootElement().flatMap({ direct($0, "Root").first }) else { return ([], []) }
         let binID = preserve.recycleBinID()
-        var live: [Located] = [], trashed: [XMLElement] = []
-        func visit(_ group: XMLElement, path: [String], inBin: Bool, top: Bool) {
+        var live: [Located] = [], trashed: [XMLTreeElement] = []
+        func visit(_ group: XMLTreeElement, path: [String], inBin: Bool, top: Bool) {
             let name = direct(group, "Name").first?.stringValue ?? ""
             let groupID = direct(group, "UUID").first.flatMap { uuidFromBase64($0.stringValue ?? "") }
             let bin = inBin || name.caseInsensitiveCompare("Recycle Bin") == .orderedSame || (binID != nil && groupID == binID)
@@ -261,12 +261,12 @@ public enum VaultMove {
     private static let timeNames: Set<String> = ["CreationTime", "LastModificationTime", "LastAccessTime", "ExpiryTime", "LocationChanged"]
 
     /// The item's times, and its earlier versions', as the destination writes times: a KDBX 3 file reads ISO 8601 only.
-    private static func writeTimes(in entry: XMLElement, like sample: String?) {
+    private static func writeTimes(in entry: XMLTreeElement, like sample: String?) {
         let iso = sample.map { $0.contains("-") || $0.contains(":") } ?? false
         walkElements(entry) { element in
             guard element.name == "Times" else { return }
             for time in element.children ?? [] {
-                guard let time = time as? XMLElement, timeNames.contains(time.name ?? ""), let text = time.stringValue else { continue }
+                guard let time = time as? XMLTreeElement, timeNames.contains(time.name ?? ""), let text = time.stringValue else { continue }
                 let isISO = text.contains("-") || text.contains(":")
                 guard isISO != iso, let date = parseTime(text) else { continue }
                 time.stringValue = formatTime(date, like: sample)
@@ -274,31 +274,31 @@ public enum VaultMove {
         }
     }
 
-    private static func setTime(_ name: String, of entry: XMLElement, to text: String) {
+    private static func setTime(_ name: String, of entry: XMLTreeElement, to text: String) {
         let times = direct(entry, "Times").first ?? {
-            let created = XMLElement(name: "Times")
-            let index = (entry.children ?? []).firstIndex { ($0 as? XMLElement)?.name == "String" } ?? entry.childCount
+            let created = XMLTreeElement(name: "Times")
+            let index = (entry.children ?? []).firstIndex { ($0 as? XMLTreeElement)?.name == "String" } ?? entry.childCount
             entry.insertChild(created, at: index)
             return created
         }()
         if let node = direct(times, name).first {
             node.stringValue = text
         } else {
-            let node = XMLElement(name: name)
+            let node = XMLTreeElement(name: name)
             node.stringValue = text
             times.addChild(node)
         }
     }
 
     /// The custom icons the item and its versions name that the destination lacks, from the source's.
-    private static func copyCustomIcons(of entry: XMLElement, from source: KDBXPreserve, into destination: KDBXPreserve) {
+    private static func copyCustomIcons(of entry: XMLTreeElement, from source: KDBXPreserve, into destination: KDBXPreserve) {
         var named = Set<UUID>()
         walkElements(entry) { element in
             guard element.name == "CustomIconUUID", let id = uuidFromBase64(element.stringValue ?? "") else { return }
             named.insert(id)
         }
         guard !named.isEmpty, let file = destination.document.rootElement() else { return }
-        func icons(_ preserve: KDBXPreserve) -> [XMLElement] {
+        func icons(_ preserve: KDBXPreserve) -> [XMLTreeElement] {
             preserve.document.rootElement().flatMap { direct($0, "Meta").first }.flatMap { direct($0, "CustomIcons").first }
                 .map { direct($0, "Icon") } ?? []
         }
@@ -309,17 +309,17 @@ public enum VaultMove {
         }
         guard !wanted.isEmpty else { return }
         let meta = direct(file, "Meta").first ?? {
-            let created = XMLElement(name: "Meta")
+            let created = XMLTreeElement(name: "Meta")
             file.insertChild(created, at: 0)
             return created
         }()
         let container = direct(meta, "CustomIcons").first ?? {
-            let created = XMLElement(name: "CustomIcons")
+            let created = XMLTreeElement(name: "CustomIcons")
             meta.addChild(created)
             return created
         }()
         for icon in wanted {
-            if let copy = icon.copy() as? XMLElement { container.addChild(copy) }
+            if let copy = icon.copy() { container.addChild(copy) }
         }
     }
 
@@ -340,10 +340,10 @@ public enum VaultMove {
         }
         let time = formatTime(stamp, like: preserve.timeSample)
         let container = direct(root, "DeletedObjects").first ?? {
-            let created = XMLElement(name: "DeletedObjects")
+            let created = XMLTreeElement(name: "DeletedObjects")
             // After the groups, where KeePass apps write it.
             let children = root.children ?? []
-            let index = (children.lastIndex { ($0 as? XMLElement)?.name == "Group" }).map { $0 + 1 } ?? children.count
+            let index = (children.lastIndex { ($0 as? XMLTreeElement)?.name == "Group" }).map { $0 + 1 } ?? children.count
             root.insertChild(created, at: index)
             return created
         }()
@@ -351,17 +351,17 @@ public enum VaultMove {
             direct($0, "UUID").first.flatMap { uuidFromBase64($0.stringValue ?? "") } == id
         }) {
             let node = direct(listed, "DeletionTime").first ?? {
-                let created = XMLElement(name: "DeletionTime")
+                let created = XMLTreeElement(name: "DeletionTime")
                 listed.addChild(created)
                 return created
             }()
             node.stringValue = time
             return
         }
-        let object = XMLElement(name: "DeletedObject")
-        let uuid = XMLElement(name: "UUID")
+        let object = XMLTreeElement(name: "DeletedObject")
+        let uuid = XMLTreeElement(name: "UUID")
         uuid.stringValue = base64UUID(id)
-        let deletion = XMLElement(name: "DeletionTime")
+        let deletion = XMLTreeElement(name: "DeletionTime")
         deletion.stringValue = time
         object.addChild(uuid)
         object.addChild(deletion)

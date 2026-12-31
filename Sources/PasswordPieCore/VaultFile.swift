@@ -129,6 +129,11 @@ public enum VaultFile {
             vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file was not changed.\n\n\(recovery.summary)"
             return vault
         }
+        #if !os(macOS)
+        // Legacy Foundation.XMLDocument replay is macOS-only; keep unverified repairs in memory on iOS.
+        vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file was not changed.\n\n\(recovery.summary)"
+        return vault
+        #else
         do {
             let backup = try keepDamagedCopy(decoded, of: url)
             var healed = vault
@@ -143,6 +148,7 @@ public enum VaultFile {
             vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file was not changed: \(reason)\n\n\(recovery.summary)"
         }
         return vault
+        #endif
     }
 
     static func replace(
@@ -263,24 +269,32 @@ public enum VaultFile {
     }
 
     /// The whole decrypted document, history and metadata included. Whitespace between elements does not count.
-    private static func canonicalTree(_ element: XMLElement) -> [String] {
+    private static func canonicalTree(_ element: XMLTreeElement) -> [String] {
         let attributes = (element.attributes ?? []).map { "\($0.name ?? "")=\($0.stringValue ?? "")" }.sorted()
         var lines = ["<\(element.name ?? "") \(attributes.joined(separator: " "))"]
         let children = element.children ?? []
         let hasElements = children.contains { $0.kind == .element }
+        var pendingText = ""
+        func flushText() {
+            guard !pendingText.isEmpty else { return }
+            if !hasElements || !pendingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                lines.append("=\(pendingText)")
+            }
+            pendingText = ""
+        }
         for child in children {
-            if let nested = child as? XMLElement {
+            if child.kind == .text {
+                pendingText += child.stringValue ?? ""
+                continue
+            }
+            flushText()
+            if let nested = child as? XMLTreeElement {
                 lines += canonicalTree(nested)
             } else if child.kind == .comment {
                 lines.append("!\(child.stringValue ?? "")")
-            } else if child.kind == .text {
-                let text = child.stringValue ?? ""
-                if !hasElements || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    lines.append("=\(text)")
-                }
             }
         }
-        lines.removeAll { $0 == "=" }
+        flushText()
         lines.append(">")
         return lines
     }

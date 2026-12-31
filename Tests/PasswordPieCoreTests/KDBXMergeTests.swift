@@ -714,7 +714,7 @@ final class KDBXMergeTests: XCTestCase {
     private func names(of preserve: KDBXPreserve) -> [String] {
         guard let root = preserve.document.rootElement().flatMap({ direct($0, "Root").first }) else { return [] }
         var found: [String] = []
-        func visit(_ group: XMLElement, _ prefix: String) {
+        func visit(_ group: XMLTreeElement, _ prefix: String) {
             let path = prefix + (direct(group, "Name").first?.stringValue ?? "")
             found.append(path)
             for child in direct(group, "Group") { visit(child, path + "/") }
@@ -814,8 +814,8 @@ final class KDBXMergeTests: XCTestCase {
         XCTAssertEqual(icons.compactMap { direct($0, "UUID").first.flatMap { uuidFromBase64($0.stringValue ?? "") } }, [mergeID(0xC1), mergeID(0xC2)])
     }
 
-    private func find(_ id: UUID, in element: XMLElement) -> XMLElement? {
-        var found: XMLElement?
+    private func find(_ id: UUID, in element: XMLTreeElement) -> XMLTreeElement? {
+        var found: XMLTreeElement?
         walkElements(element) { candidate in
             guard found == nil, candidate.name == "Entry", candidate.parent?.name == "Group",
                   direct(candidate, "UUID").first.flatMap({ uuidFromBase64($0.stringValue ?? "") }) == id else { return }

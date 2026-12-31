@@ -6,7 +6,7 @@ import PackageDescription
 /// compiles PP_DIRECT code, such as reading Chrome's password store. `PP_MAS=1` builds the App Store channel without it,
 /// so that code is not in the store binary at all.
 let storeBuild = ProcessInfo.processInfo.environment["PP_MAS"] == "1"
-let channelSettings: [SwiftSetting] = storeBuild ? [] : [.define("PP_DIRECT")]
+let channelSettings: [SwiftSetting] = storeBuild ? [] : [.define("PP_DIRECT", .when(platforms: [.macOS]))]
 /// The App Store app links nothing of the updater: the App Store updates it.
 let updateLibrary: [Target.Dependency] = storeBuild ? [] : ["PasswordPieUpdate"]
 /// Agent access (docs/AGENTS.md) is direct channel only: the App Store app links none of it.
@@ -14,8 +14,9 @@ let agentLibrary: [Target.Dependency] = storeBuild ? [] : ["PasswordPieAgent"]
 
 let package = Package(
     name: "PasswordPie",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v18)],
     products: [
+        .library(name: "PasswordPieCore", targets: ["PasswordPieCore"]),
         .executable(name: "PasswordPie", targets: ["PasswordPie"]),
         .executable(name: "PasswordPieAutoFill", targets: ["PasswordPieAutoFill"]),
         .executable(name: "PasswordPieSafari", targets: ["PasswordPieSafari"]),
@@ -27,12 +28,10 @@ let package = Package(
         .target(
             name: "CArgon2",
             path: "Sources/CArgon2",
+            exclude: ["LICENSE"],
             publicHeadersPath: "include",
-            cSettings: [
-                .unsafeFlags(["-I/opt/homebrew/include"])
-            ],
+            cSettings: [.unsafeFlags(["-O3"])],
             linkerSettings: [
-                .unsafeFlags(["/opt/homebrew/lib/libargon2.a"]),
                 .linkedLibrary("pthread")
             ]
         ),
@@ -42,7 +41,8 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)] + channelSettings,
             linkerSettings: [
                 .linkedLibrary("z"),
-                .linkedLibrary("sqlite3"),
+                .linkedLibrary("xml2"),
+                .linkedLibrary("sqlite3", .when(platforms: [.macOS])),
                 .linkedFramework("Security"),
                 .linkedFramework("LocalAuthentication")
             ]

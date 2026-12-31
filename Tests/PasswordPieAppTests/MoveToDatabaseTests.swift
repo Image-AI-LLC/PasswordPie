@@ -727,7 +727,7 @@ final class MoveToDatabaseTests: XCTestCase {
         session.lock()
         var vault = try personalFile()
         let meta = try XCTUnwrap(vault.preserve?.document.rootElement().flatMap { direct($0, "Meta").first })
-        let binaries = try XMLElement(xmlString: "<Binaries><Binary ID=\"0\" Compressed=\"False\">ZGF0YQ==</Binary></Binaries>")
+        let binaries = try XMLTreeElement.parse(xmlString: "<Binaries><Binary ID=\"0\" Compressed=\"False\">ZGF0YQ==</Binary></Binaries>")
         meta.addChild(binaries)
         let data = try KDBX.save(vault: &vault, password: "personal-pw")
         try data.write(to: personal, options: .atomic)
