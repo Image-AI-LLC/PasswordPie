@@ -119,6 +119,12 @@ final class WalletWindows: NSObject, NSWindowDelegate {
         present(window)
     }
 
+    /// A successful import save publishes its new path before the editor's completion.
+    func retargetImport(from source: String, to destination: String) {
+        guard path == source, editor?.saving == true || resuming else { return }
+        path = destination
+    }
+
     func revalidate() {
         guard panel != nil else { return }
         if let original {

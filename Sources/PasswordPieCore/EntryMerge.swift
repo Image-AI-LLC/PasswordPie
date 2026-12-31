@@ -159,7 +159,7 @@ public enum EntryMerge {
     }
 
     private static func identity(of entry: VaultEntry) -> Identity? {
-        guard !entry.trashed, !blocksMerge(entry), let host = host(of: entry) else { return nil }
+        guard !CryptoWallet.isWallet(entry), !entry.trashed, !blocksMerge(entry), let host = host(of: entry) else { return nil }
         let username = entry.username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !username.isEmpty, !entry.password.isEmpty else { return nil }
         return Identity(host: host, username: username, password: entry.password)

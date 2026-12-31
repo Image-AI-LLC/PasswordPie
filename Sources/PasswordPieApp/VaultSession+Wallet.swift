@@ -29,14 +29,14 @@ extension VaultSession {
             }
         }
         #endif
-        func finish(_ saved: Bool) {
+        func finish(_ savedPath: String?) {
             #if PP_DIRECT
             if generation == self.catalogGeneration { service.endChange(wallet.address) }
             #endif
-            guard saved else { return done("Couldn’t save this wallet. Reopen the database and try again.") }
+            guard let savedPath else { return done("Couldn’t save this wallet. Reopen the database and try again.") }
             // A successful file write can still have merged a different key or a stricter policy.
             // Check the republished catalog, not the draft, before reporting success or binding.
-            guard generation == self.catalogGeneration, !self.locked, self.listPaths[entry.id] == path,
+            guard generation == self.catalogGeneration, !self.locked, self.listPaths[entry.id] == savedPath,
                   let stored = self.storedEntry(entry.id), let actual = try? CryptoWallet(entry: stored),
                   actual.address == wallet.address, actual.paused == wallet.paused,
                   actual.dailyLimitMicros == wallet.dailyLimitMicros, actual.quickSign == wallet.quickSign,
@@ -56,20 +56,12 @@ extension VaultSession {
             done(nil)
         }
         func write() {
-            if let original {
-                #if PP_DIRECT
-                if wallet.paused || !wallet.quickSign || original.value(for: CryptoWallet.keystoreKey) != entry.value(for: CryptoWallet.keystoreKey) {
-                    store?.revoke(original)
-                }
-                #endif
-                changeEntry(entry.id, { [weak self] prior in
-                    guard self?.listPaths[entry.id] == path, prior == original else { return false }
-                    prior = entry
-                    return true
-                }, then: finish)
-            } else {
-                appendWallet(entry, to: path, then: finish)
+            #if PP_DIRECT
+            if let original, wallet.paused || !wallet.quickSign || original.value(for: CryptoWallet.keystoreKey) != entry.value(for: CryptoWallet.keystoreKey) {
+                store?.revoke(original)
             }
+            #endif
+            writeWallet(entry, replacing: original, in: path, then: finish)
         }
         #if PP_DIRECT
         if let password = bindingPassword {

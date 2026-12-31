@@ -80,11 +80,12 @@ func quickAccessCopyTarget(_ shortcut: QuickAccessShortcut, of entry: VaultEntry
 
 /// What ⇧⌘O puts in Large Type: the password. Nil for an item without one, so no empty window opens.
 func quickAccessLargeTypeText(of entry: VaultEntry) -> String? {
-    entry.password.isEmpty ? nil : entry.password
+    CryptoWallet.isWallet(entry) || entry.password.isEmpty ? nil : entry.password
 }
 
 /// ⌃⌘C copies the username. An item without one copies the first field the details view would show, except the one-time password.
 func quickAccessPrimaryCopy(_ entry: VaultEntry) -> CopyTarget? {
+    if CryptoWallet.isWallet(entry) { return .custom(CryptoWallet.addressKey) }
     if !entry.username.isEmpty { return .username }
     if !entry.password.isEmpty { return .password }
     if !entry.url.isEmpty { return .url }

@@ -516,7 +516,7 @@ final class AgentsDatabaseTests: XCTestCase {
         entry.title = "Wallet"
         let wallet = try CryptoWallet(address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", network: "Polygon")
         wallet.write(into: &entry, keystore: "not used for public reads")
-        session.saveEditing(entry)
+        session.changeDatabase(at: session.databaseURL.path) { $0.entries.append(entry); return true }
         await share(session, "Bank", in: "Personal.kdbx")
         let (access, windows) = try access(session) { _ in }
         let unrelated = Task { await access.broker.handle(try self.use("pp://Personal/Bank"), from: self.caller) }

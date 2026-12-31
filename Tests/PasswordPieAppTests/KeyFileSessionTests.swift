@@ -9,6 +9,8 @@ final class MemoryKeyFileKeychain: KeyFileKeychain {
     var items: [String: Data] = [:]
     var failSaves = false
 
+    func probe(account: String) -> OSStatus { load(account: account).status }
+
     func save(secret: Data, account: String) -> OSStatus {
         guard !failSaves else { return errSecNotAvailable }
         items[account] = secret

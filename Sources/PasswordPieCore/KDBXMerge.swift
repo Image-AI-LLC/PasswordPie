@@ -449,7 +449,13 @@ final class KDBXMerger {
             let a = VaultEntry(id: id, fields: target.fields(of: existing))
             let b = VaultEntry(id: id, fields: self.source.fields(of: source))
             let walletA = CryptoWallet.isWallet(a), walletB = CryptoWallet.isWallet(b)
-            if walletA != walletB { walletCollisions.insert(id) }
+            // An item grant follows a valid wallet address, not just a shared UUID. The
+            // initializer canonicalizes checksums and rejects incomplete/duplicate fields.
+            if walletA || walletB {
+                let first = try? CryptoWallet(entry: a).address
+                let second = try? CryptoWallet(entry: b).address
+                if first == nil || first != second { walletCollisions.insert(id) }
+            }
             if weFollow || theyFollow {
                 // A proven descendant may have tightened the policy on a Mac whose clock is behind.
                 if walletA || walletB { sourceWins = theyFollow }
@@ -751,8 +757,8 @@ final class KDBXMerger {
             case MovedAwayRecord.customDataKey:
                 setCustomData(key, to: movedAway, ours: mine)
             case AgentSharingRecord.customDataKey:
-                let sharing = AgentSharingRecord.merged(mine?.value, other?.value)
-                setCustomData(key, to: AgentSharingRecord.unsharing(walletCollisions, in: sharing), ours: mine)
+                let sharing = AgentSharingRecord.merged(mine?.value, other?.value, unsharing: walletCollisions)
+                setCustomData(key, to: sharing, ours: mine)
             case AgentAccessRecord.customDataKey:
                 setCustomData(key, to: AgentAccessRecord.merged(mine?.value, other?.value), ours: mine)
             case AgentGrantsRecord.customDataKey:

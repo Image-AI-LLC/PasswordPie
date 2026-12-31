@@ -173,6 +173,43 @@ final class KDBXMergeTests: XCTestCase {
         }
     }
 
+    func testWalletIdentityChangeRevokesSharingInBothDirectionsButCasingDoesNot() throws {
+        let id = mergeID(0xA1), key = AgentSharingRecord.customDataKey
+        let original = try wallet(10)
+        var shared = MergeCopy(items: [original])
+        shared.customData = [(key, try XCTUnwrap(AgentSharingRecord(states: [.item(id): .init(shared: true, at: 700)]).text), nil)]
+        let a = try shared.vault()
+        let slot = try XCTUnwrap(original.fields.firstIndex { $0.key == CryptoWallet.addressKey })
+        let same = original.fields[slot].value.lowercased()
+        for (address, keep) in [(same, true), ("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", false), ("broken", false)] {
+            var changed = try wallet(20, title: "Edited")
+            changed.fields[slot].value = address
+            let b = try MergeCopy(items: [changed]).vault()
+            for (local, remote) in [(a, b), (b, a)] {
+                let result = try merged(remote, into: local).vault
+                let state = try XCTUnwrap(AgentSharingRecord(text: result.customData[key])?.states[.item(id)])
+                XCTAssertEqual(state.shared, keep)
+                if !keep { XCTAssertGreaterThan(state.at, 700) }
+            }
+        }
+    }
+
+    func testUnreadableSharingDuringWalletCollisionIsPreservedVerbatim() throws {
+        let key = AgentSharingRecord.customDataKey
+        let unknown = #"{"version":99,"future":{"revocations":["retain-this"]}}"#
+        XCTAssertNil(AgentSharingRecord(text: unknown))
+        var login = MergeCopy(items: [MergeItem(0xA1, "Login", modified: 20)])
+        login.customData = [(key, unknown, nil)]
+        let a = try login.vault(), b = try MergeCopy(items: [wallet(10)]).vault()
+        for (local, remote) in [(a, b), (b, a)] {
+            let result = try merged(remote, into: local).vault
+            XCTAssertEqual(result.customData[key], unknown)
+            #if PP_DIRECT
+            XCTAssertTrue(AgentSharing(customData: result.customData).isEmpty)
+            #endif
+        }
+    }
+
     func testWalletCollisionRevokesLoginConsentWithoutTouchingOtherShares() throws {
         let id = mergeID(0xA1), other = mergeID(0xA2)
         let key = AgentSharingRecord.customDataKey

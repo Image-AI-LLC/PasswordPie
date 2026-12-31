@@ -215,7 +215,7 @@ final class SameDatabaseTwoMacsTests: XCTestCase {
         entry.title = "Wallet"
         var wallet = try CryptoWallet(address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", network: "Polygon", quickSign: true)
         wallet.write(into: &entry, keystore: "initial")
-        session.saveEditing(entry)
+        session.changeDatabase(at: session.databaseURL.path) { $0.entries.append(entry); return true }
         let id = try XCTUnwrap(session.entries.first?.id)
         wallet.paused = true
         wallet.quickSign = false

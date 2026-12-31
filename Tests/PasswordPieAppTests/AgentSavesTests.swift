@@ -140,6 +140,59 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertNil(windows.privateKey)
     }
 
+    func testFirstWalletEditRetargetsImportedDatabaseBeforeInstallingBinding() async throws {
+        let csv = directory.appendingPathComponent("Imported.csv")
+        let source = Data("name,url,username,password\nLogin,https://example.org,ada,fixture\n".utf8)
+        try source.write(to: csv)
+        // A sibling with the obvious name already exists: use the actual destination, not a guess.
+        let occupied = csv.deletingPathExtension().appendingPathExtension("kdbx")
+        try Data("untouched".utf8).write(to: occupied)
+        let destination = ImportDestination.url(source: csv, pending: nil)
+        setenv("PASSWORDPIE_DB", csv.path, 1)
+        defer { setenv("PASSWORDPIE_DB", database.path, 1) }
+        let session = VaultSession(keyFileMemory: MemoryKeyFileKeychain(), secretStore: MemoryKeyFileKeychain(), writes: .inline)
+        session.restore()
+        session.passwordDraft = "pw"
+        session.unlock()
+        let opened = await waitUntil { !session.locked && !session.unlocking }
+        XCTAssertTrue(opened)
+        XCTAssertEqual(session.databaseURL.path, csv.path)
+        let backing = TestWalletKeychain()
+        let service = WalletService(session: session, ledger: WalletSigningLedger(url: directory.appendingPathComponent("ledger.sqlite")))
+        service.quickSign = WalletQuickSignStore(folder: directory.appendingPathComponent("bindings"), backing: backing)
+        let windows = WalletWindows(session: session, present: { _ in })
+        session.walletWindows = windows
+        windows.edit(nil)
+        defer { windows.close() }
+        let editor = try XCTUnwrap(windows.editor)
+        editor.title = "First edit"
+        editor.quickSign = true
+        editor.password = "owner"
+        editor.confirmation = "owner"
+        guard editor.canSave else { return XCTFail("Editor cannot submit the wallet") }
+        let problem: String? = await withCheckedContinuation { continuation in
+            editor.submit { entry, password, verified, finish in
+                XCTAssertNotNil(password)
+                session.saveWallet(entry, replacing: nil, in: csv.path, bindingPassword: password, verified: verified,
+                                   stillValid: { windows.editor === editor }) { problem in
+                    XCTAssertTrue(windows.editor === editor, "Publishing the sibling must not dismiss the pending editor")
+                    finish(problem)
+                    continuation.resume(returning: problem)
+                }
+            }
+        }
+        XCTAssertNil(problem)
+        XCTAssertEqual(session.databaseURL.path, destination.path)
+        let saved = try KDBX.load(data: Data(contentsOf: destination), password: "pw")
+        let wallet = try XCTUnwrap(saved.entries.first(where: CryptoWallet.isWallet))
+        XCTAssertEqual(session.listPaths[wallet.id], destination.path)
+        XCTAssertTrue(try CryptoWallet(entry: wallet).quickSign)
+        XCTAssertEqual(backing.writes, 1)
+        XCTAssertTrue(service.store?.available(address: editor.address, keystore: wallet.value(for: CryptoWallet.keystoreKey)) == true)
+        XCTAssertEqual(try Data(contentsOf: csv), source)
+        XCTAssertEqual(try Data(contentsOf: occupied), Data("untouched".utf8))
+    }
+
     func testWalletCanBeFirstItemInANewDatabase() async throws {
         let session = VaultSession(writes: .inline)
         session.restore()
@@ -337,12 +390,46 @@ final class AgentSavesTests: XCTestCase {
         let wallet = try CryptoWallet(address: address, network: "Ethereum")
         wallet.write(into: &entry, keystore: try Web3Keystore.encrypt(privateKey: key, password: "owner", address: address))
         entry.setValue(address.lowercased(), for: CryptoWallet.addressKey)
-        session.saveEditing(entry) // Simulate a wallet imported without any local setup.
+        // Simulate a wallet imported without local setup, outside the generic login editor.
+        session.changeDatabase(at: session.databaseURL.path) { $0.entries.append(entry); return true }
         var request = AgentRequest(type: .walletSign, id: 1)
         request.walletRef = AgentReference.id(entry.id)
         request.transaction = #"{"chainId":1,"nonce":9,"gasPrice":"20000000000","gasLimit":21000,"to":"0x3535353535353535353535353535353535353535","value":1}"#
         request.wait = 0
         return (try XCTUnwrap(session.storedEntry(entry.id)), request)
+    }
+
+    func testWalletKeyboardAndReturnCopyValidateAndChecksumAddresses() async throws {
+        let board = FakePasteboard(), session = unlocked(pasteboard: board)
+        let (entry, _) = try syncedWallet(session)
+        let address = try CryptoWallet(entry: entry).address
+        let target = CopyTarget.custom(CryptoWallet.addressKey)
+        XCTAssertNotEqual(address, entry.value(for: CryptoWallet.addressKey))
+        XCTAssertEqual(session.value(of: target, in: entry), address)
+        XCTAssertEqual(session.runCopyShortcut(.copyPrimary, of: entry.id), .copied)
+        let details = DetailsModel(entry: entry, session: session, done: {})
+        details.activateFocused()
+        let copied = await waitUntil { board.writes.count == 2 }
+        XCTAssertTrue(copied)
+        XCTAssertEqual(board.writes, [address, address])
+
+        var mixed = entry
+        mixed.username = "login field"
+        mixed.password = "not a login"
+        XCTAssertEqual(quickAccessPrimaryCopy(mixed), target)
+        XCTAssertNil(quickAccessLargeTypeText(of: mixed))
+        session.changeEntry(entry.id) { current in
+            current.setValue("invalid address", for: CryptoWallet.addressKey)
+            return true
+        }
+        let invalid = try XCTUnwrap(session.storedEntry(entry.id))
+        XCTAssertNil(session.value(of: target, in: invalid))
+        session.copy(target, of: entry.id)
+        XCTAssertEqual(session.runCopyShortcut(.copyPrimary, of: entry.id), .nothingToCopy)
+        var incomplete = entry
+        incomplete.setValue("", for: CryptoWallet.keystoreKey, protected: true)
+        XCTAssertNil(session.value(of: target, in: incomplete))
+        XCTAssertEqual(board.writes, [address, address])
     }
 
     func testWalletCopyUsesTheDisplayedChecksumRatherThanTheStoredCase() throws {
@@ -660,7 +747,7 @@ final class AgentSavesTests: XCTestCase {
         var entry = VaultEntry(groupPath: ["Agents"])
         entry.title = "Studio"
         wallet.write(into: &entry, keystore: "bound")
-        session.saveEditing(entry)
+        session.changeDatabase(at: session.databaseURL.path) { $0.entries.append(entry); return true }
         let (broker, _) = broker(session, answer: .allow([0]))
         let ledger = WalletSigningLedger(url: directory.appendingPathComponent("ledger.sqlite"))
         let service = WalletService(session: session, ledger: ledger)
@@ -703,7 +790,7 @@ final class AgentSavesTests: XCTestCase {
         entry.password = "PLANTED-WALLET-PASSWORD"
         entry.setValue("Seed Phrase", for: "Mnemonic", protected: true)
         wallet.write(into: &entry, keystore: encrypted)
-        session.saveEditing(entry)
+        session.changeDatabase(at: session.databaseURL.path) { $0.entries.append(entry); return true }
         session.setFolderSharedWithAgents(["Agents"], true)
         let (broker, _) = broker(session, answer: .allow([0]))
         let ledger = WalletSigningLedger(url: directory.appendingPathComponent("ledger.sqlite"))
@@ -721,7 +808,7 @@ final class AgentSavesTests: XCTestCase {
         XCTAssertEqual(DetailsModel.detailFields(of: entry).map(\.value), [address, "Ethereum"])
         XCTAssertEqual(session.value(of: .custom(CryptoWallet.addressKey), in: entry), address)
         for target in [CopyTarget.password, .custom("Mnemonic"), .custom(CryptoWallet.keystoreKey)] {
-            XCTAssertTrue(session.value(of: target, in: entry).isEmpty)
+            XCTAssertNil(session.value(of: target, in: entry))
         }
         session.edit(entry.id)
         XCTAssertNil(session.editing)

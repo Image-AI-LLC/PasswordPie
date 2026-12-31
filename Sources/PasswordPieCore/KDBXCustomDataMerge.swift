@@ -116,27 +116,25 @@ struct AgentSharingRecord: Codable, Equatable, Sendable {
         return lhs.shared ? rhs : lhs
     }
 
-    /// A login's consent is not consent to sign with a wallet of the same UUID. Keep the
-    /// tombstone on replay, and use the record's clock, not the clock of the merging Mac.
-    static func unsharing(_ ids: Set<UUID>, in text: String?) -> String? {
-        guard !ids.isEmpty else { return text }
-        var states = AgentSharingRecord(text: text)?.states ?? [:]
-        for id in ids where states[.item(id)]?.shared != false {
-            let at = states[.item(id)]?.at ?? 0
-            states[.item(id)] = State(shared: false, at: max(at + 1, at.nextUp))
+    /// Per item and folder, the later decision wins. A wallet identity collision must
+    /// revoke consent even when only one side has a record. Opaque data already denies
+    /// access: keep it intact rather than replacing unknown grants or revocations.
+    static func merged(_ ours: String?, _ theirs: String?, unsharing ids: Set<UUID> = []) -> String? {
+        let mine = AgentSharingRecord(text: ours), other = AgentSharingRecord(text: theirs)
+        if ids.isEmpty {
+            guard other != nil else { return ours }
+            guard mine != nil else { return ours ?? theirs }
+        } else {
+            if ours != nil, mine == nil { return ours }
+            if theirs != nil, other == nil { return theirs }
         }
-        return AgentSharingRecord(states: states).text
-    }
-
-    /// For each item and folder the later of what the two copies say. One only a copy names stays as that copy has it.
-    static func merged(_ ours: String?, _ theirs: String?) -> String? {
-        guard let other = AgentSharingRecord(text: theirs) else { return ours }
-        guard let mine = AgentSharingRecord(text: ours) else {
-            // Nothing here: theirs. Something here this version cannot read: left alone.
-            return ours ?? theirs
+        let own = mine?.states ?? [:], their = other?.states ?? [:]
+        var merged = own.merging(their) { later($0, $1) }
+        // Preserve an existing tombstone on replay; do not depend on the Mac's clock.
+        for id in ids where merged[.item(id)]?.shared != false {
+            let at = merged[.item(id)]?.at ?? 0
+            merged[.item(id)] = State(shared: false, at: max(at + 1, at.nextUp))
         }
-        let (own, their) = (mine.states, other.states)
-        let merged = own.merging(their) { later($0, $1) }
         if merged == own { return ours }
         if merged == their { return theirs }
         return AgentSharingRecord(states: merged).text

@@ -112,6 +112,48 @@ final class BackgroundSaveTests: XCTestCase {
 
     // MARK: The editor
 
+    func testGenericEditorRechecksCurrentIdentityWhenQueuedSaveRuns() async throws {
+        let session = unlockedSession()
+        let login = try await saved("Original", in: session)
+        session.edit(login.id)
+        var draft = try XCTUnwrap(session.editing)
+        draft.title = "Stale login"
+        let wallet = try CryptoWallet(address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", network: "Polygon")
+        session.changeEntry(login.id) { current in
+            wallet.write(into: &current, keystore: "must survive")
+            return true
+        }
+        XCTAssertFalse(CryptoWallet.isWallet(try XCTUnwrap(session.storedEntry(login.id))))
+        session.saveEditing(draft)
+        await settle(session)
+        XCTAssertFalse(session.editorError.isEmpty)
+        XCTAssertNotNil(session.editing)
+        let saved = try XCTUnwrap(savedEntries().first)
+        XCTAssertEqual(saved.title, "Original")
+        XCTAssertEqual(saved.value(for: CryptoWallet.keystoreKey), "must survive")
+        XCTAssertEqual(try CryptoWallet(entry: saved), wallet)
+
+        // The generic "save a scan" paths also write via placeStored, without the editor.
+        var results: [Bool] = []
+        session.storeEntry(draft) { results.append($0) }
+        session.storeScannedCode("not a wallet field", in: login.id) { results.append($0) }
+        await settle(session)
+        XCTAssertEqual(results, [false, false])
+        XCTAssertEqual(try savedEntries().first, saved)
+    }
+
+    func testGenericEditorRejectsWalletDraftEvenOnNewItem() async throws {
+        let session = unlockedSession()
+        session.newEntry()
+        var draft = try XCTUnwrap(session.editing)
+        draft.setValue("protected", for: CryptoWallet.keystoreKey, protected: true)
+        session.saveEditing(draft)
+        await settle(session)
+        XCTAssertFalse(session.editorError.isEmpty)
+        XCTAssertNil(session.storedEntry(draft.id))
+        XCTAssertTrue(try savedEntries().isEmpty)
+    }
+
     func testSaveReturnsAtOnceAndTheEditorClosesWhenTheFileIsWritten() async throws {
         let session = unlockedSession()
         session.newEntry()

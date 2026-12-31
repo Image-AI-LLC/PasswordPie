@@ -27,6 +27,18 @@ final class EntryMergeTests: XCTestCase {
         entries.filter { !$0.trashed }
     }
 
+    func testWalletWithLoginFieldsIsNeverADeduplicationCandidate() throws {
+        let login = account("Login")
+        var wallet = account("Wallet")
+        let details = try CryptoWallet(address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", network: "Polygon")
+        details.write(into: &wallet, keystore: "protected")
+        var incomplete = account("Incomplete")
+        incomplete.setValue("unknown", for: "PasswordPie.Wallet.Other")
+        for entries in [[wallet, login, incomplete], [login, incomplete, wallet]] {
+            XCTAssertEqual(EntryMerge.merged(entries), entries)
+        }
+    }
+
     func testSameLoginBecomesOneAccountAndTheCopyIsTrashed() {
         let first = account("GitHub", id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)
         var second = account("GitHub", notes: "backup codes", id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!)
