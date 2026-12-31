@@ -155,6 +155,26 @@ final class CommandLineToolTests: XCTestCase {
 
     // MARK: wallet
 
+    func testUnavailableWalletPointsToWalletListAndIndividualSharing() async throws {
+        let service = TestWalletService()
+        service.shared = false
+        broker.wallets = service
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("tx.json"))
+        for action in ["address", "log", "sign"] {
+            let flags = action == "sign" ? ["--tx-file", "tx.json"] : []
+            let unshared = try await run(["wallet", action, "pp://Agents/Studio"] + flags)
+            let absent = try await run(["wallet", action, "pp://Agents/Absent"] + flags)
+            XCTAssertEqual(unshared.code, AgentErrorCode.notAvailable.exitCode)
+            XCTAssertEqual(absent.code, unshared.code)
+            XCTAssertEqual(unshared.err, absent.err)
+            XCTAssertTrue(unshared.err.contains("passwordpie wallet list"))
+            XCTAssertTrue(unshared.err.contains("Share with Agents"))
+            XCTAssertFalse(unshared.err.contains("passwordpie list"))
+            XCTAssertFalse(unshared.err.contains("folder"))
+            XCTAssertTrue(unshared.out.isEmpty && absent.out.isEmpty)
+        }
+    }
+
     func testWalletCLIRequestsAndOutputs() async throws {
         server.stop()
         server = AgentServer(handler: { [unowned self] request, _ in

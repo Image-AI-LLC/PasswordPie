@@ -56,6 +56,119 @@ final class KDBXMergeTests: XCTestCase {
         }
     }
 
+    // MARK: Concurrent wallet edits
+
+    private func wallet(_ time: Int, title: String = "Wallet", key: String = "original", limit: UInt64 = 1_000,
+                        paused: Bool = false, quick: Bool = true, history: [MergeItem] = []) throws -> MergeItem {
+        let wallet = try CryptoWallet(address: "0x9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F", network: "Polygon",
+                                      dailyLimitMicros: limit * 1_000_000, paused: paused, quickSign: quick)
+        var entry = VaultEntry()
+        wallet.write(into: &entry, keystore: key)
+        return MergeItem(0xA1, title, password: "", modified: time,
+                         fields: entry.fields.map { ($0.key, $0.value, $0.protected) }, history: history)
+    }
+
+    private func walletConflict(_ first: MergeItem, _ second: MergeItem) throws -> Vault {
+        let a = try MergeCopy(items: [first]).vault()
+        let b = try MergeCopy(items: [second]).vault()
+        let forward = try merged(a, into: b)
+        let reverse = try merged(b, into: a)
+        XCTAssertEqual(mergeContents(forward.vault), mergeContents(reverse.vault))
+        for outcome in [forward, reverse] {
+            XCTAssertEqual(outcome.report.changedOnBoth.map(\.id), [mergeID(0xA1)])
+            XCTAssertEqual(MergeConflictLog.records(in: outcome.vault.customData).map(\.item), [mergeID(0xA1)])
+            for old in [a, b] {
+                let replay = try VaultMerge.merge(old, into: outcome.vault)
+                XCTAssertFalse(replay.report.changed)
+                XCTAssertTrue(replay.report.changedOnBoth.isEmpty)
+                XCTAssertEqual(mergeContents(replay.vault), mergeContents(outcome.vault))
+            }
+        }
+        return forward.vault
+    }
+
+    func testConcurrentRenameCannotUndoPauseLowerLimitOrDisableQuickSigning() throws {
+        let initial = try wallet(0)
+        let rename = try wallet(20, title: "Renamed", history: [initial])
+        for restricted in [
+            try wallet(10, paused: true, history: [initial]),
+            try wallet(10, limit: 25, history: [initial]),
+            try wallet(10, quick: false, history: [initial])
+        ] {
+            let result = try walletConflict(rename, restricted)
+            let item = try XCTUnwrap(result.item(0xA1))
+            XCTAssertEqual(item.title, "Renamed")
+            XCTAssertEqual(item.fields.filter { $0.key.hasPrefix("Wallet ") }.map(\.value),
+                           restricted.fields.filter { $0.key.hasPrefix("Wallet ") }.map(\.value))
+            XCTAssertEqual(result.historyTimes(0xA1), [0, 10, 20])
+        }
+    }
+
+    func testConcurrentRenameKeepsRotatedKeystoreAndBothOriginalVersions() throws {
+        let original = try wallet(0)
+        let rename = try wallet(20, title: "Renamed", history: [original])
+        let rotation = try wallet(10, key: "rotated", history: [original])
+        let result = try walletConflict(rename, rotation)
+        let item = try XCTUnwrap(result.item(0xA1))
+        let state = try CryptoWallet(entry: item)
+        XCTAssertEqual(item.title, "Renamed")
+        XCTAssertEqual(item.value(for: CryptoWallet.keystoreKey), "rotated")
+        XCTAssertTrue(state.paused)
+        XCTAssertFalse(state.quickSign)
+        XCTAssertEqual(result.historyTimes(0xA1), [0, 10, 20])
+    }
+
+    func testSeveralSharedVersionsInOneSecondDoNotHideTheNewRotation() throws {
+        let older = try wallet(0, key: "first")
+        let newer = try wallet(0, key: "second")
+        // KDBX times do not distinguish these. A digest tie-break is not evidence of which key was current.
+        for history in [[older, newer], [newer, older]] {
+            let key = try XCTUnwrap(history.last?.fields.first { $0.key == CryptoWallet.keystoreKey }?.value)
+            let rename = try wallet(20, title: "New title", key: key, history: history)
+            let rotation = try wallet(10, key: "fresh", history: history)
+            let result = try walletConflict(rename, rotation)
+            XCTAssertEqual(result.item(0xA1)?.value(for: CryptoWallet.keystoreKey), "fresh")
+        }
+    }
+
+    func testConcurrentIndependentRotationsKeepBothProtectedKeystoresAndPause() throws {
+        let original = try wallet(0)
+        let a = try wallet(10, key: "one", limit: 100, history: [original])
+        let b = try wallet(10, key: "two", limit: 200, history: [original])
+        let result = try walletConflict(a, b)
+        let item = try XCTUnwrap(result.item(0xA1))
+        let state = try CryptoWallet(entry: item)
+        XCTAssertTrue(state.paused)
+        XCTAssertFalse(state.quickSign)
+        XCTAssertEqual(state.dailyLimitMicros, 100_000_000)
+        let history = result.versions(of: item.id).flatMap(\.fields).filter { $0.key == CryptoWallet.keystoreKey }
+        XCTAssertTrue(history.allSatisfy(\.protected))
+        XCTAssertEqual(Set(history.map(\.value)), ["original", "one", "two"])
+    }
+
+    func testConcurrentOrdinaryItemDoesNotReplaceOrPolluteWallet() throws {
+        let result = try walletConflict(wallet(10), MergeItem(0xA1, "Login", password: "other", modified: 20))
+        let item = try XCTUnwrap(result.item(0xA1))
+        let state = try CryptoWallet(entry: item)
+        XCTAssertEqual(item.title, "Wallet")
+        XCTAssertTrue(item.password.isEmpty)
+        XCTAssertTrue(state.paused)
+        XCTAssertFalse(state.quickSign)
+        XCTAssertEqual(result.historyPasswords(0xA1), ["", "other"])
+    }
+
+    func testLinearWalletEditMayResumeRaiseAndRotateInTheSameSecond() throws {
+        let initial = try wallet(10, limit: 10, paused: true, quick: false)
+        let edited = try wallet(10, key: "new", history: [initial])
+        let a = try MergeCopy(items: [initial]).vault()
+        let b = try MergeCopy(items: [edited]).vault()
+        for (base, other) in [(a, b), (b, a)] {
+            let result = try merged(other, into: base)
+            XCTAssertTrue(result.report.changedOnBoth.isEmpty)
+            XCTAssertEqual(mergeContents(result.vault), mergeContents(b))
+        }
+    }
+
     func testAnItemChangedOnOneCopyOnlyIsNotListed() throws {
         let original = MergeItem(0xA1, "Bank", password: "old")
         let unchanged = try MergeCopy(items: [original]).vault()

@@ -11,12 +11,13 @@ final class WalletSignApprovalTests: XCTestCase {
     private static let recipient = "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
     private static let contract = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"
 
-    private static func transfer(_ amount: UInt64, selector: String = "a9059cbb", chain: UInt64 = 137) throws -> DecodedSigningRequest {
+    private static func transfer(_ amount: UInt64, selector: String = "a9059cbb", chain: UInt64 = 137,
+                                 contract: String? = nil) throws -> DecodedSigningRequest {
         let token = try XCTUnwrap(WalletStablecoin.all.first { $0.chainID == chain && $0.symbol == "USDC" })
         let digits = String(amount, radix: 16)
         let data = "0x" + selector + String(repeating: "0", count: 24) + recipient.dropFirst(2)
             + String(repeating: "0", count: 64 - digits.count) + digits
-        let json = #"{"to":"\#(token.contract)","chainId":\#(chain),"gas":70000,"gasPrice":"60000000000","nonce":42,"data":"\#(data)"}"#
+        let json = #"{"to":"\#(contract ?? token.contract)","chainId":\#(chain),"gas":70000,"gasPrice":"60000000000","nonce":42,"data":"\#(data)"}"#
         return try DecodedSigningRequest(transaction: Data(json.utf8))
     }
 
@@ -68,6 +69,19 @@ final class WalletSignApprovalTests: XCTestCase {
         model.sign()
         XCTAssertEqual(answers.count, 1)
         guard case .touchID = answers.first else { return XCTFail("Touch ID confirmation was skipped") }
+    }
+
+    func testReconfirmationAddsANoticeWithoutReplacingReviewDetails() throws {
+        let initial = try Self.sample(overLimit: true)
+        XCTAssertNil(initial.reconfirmationNotice)
+        var prompt = initial.prompt
+        prompt.needsReconfirmation = true
+        let review = WalletSignApprovalModel(prompt: prompt) { _ in }
+        XCTAssertEqual(review.reconfirmationNotice, "Review again: spending or risks changed.")
+        XCTAssertEqual(review.fields.map(\.value), initial.fields.map(\.value))
+        XCTAssertEqual(review.warnings, initial.warnings)
+        XCTAssertEqual(review.dailyMath, initial.dailyMath)
+        XCTAssertFalse(review.canSign)
     }
 
     func testBaseAndOptimismShowOnlyExecutionFeeAsBounded() throws {
@@ -144,11 +158,28 @@ final class WalletSignApprovalTests: XCTestCase {
         let prompt = try Self.prompt(.walletPassword(reasons: [.approval]), request: approval, signed: false)
         let model = WalletSignApprovalModel(prompt: prompt) { _ in }
         XCTAssertTrue(model.title.contains("Approve"))
+        XCTAssertEqual(model.amount, "250.00 USDC")
         XCTAssertEqual(model.fields.first?.label, "Spender")
         XCTAssertEqual(model.fields.first?.value, Self.recipient)
         XCTAssertNil(model.dailyMath)
         XCTAssertFalse(model.verified)
         XCTAssertTrue(model.warnings.joined().contains("spend"))
+    }
+
+    func testUnverifiedApprovalShowsRawArgumentsAndBothPossibleMeanings() throws {
+        let contract = "0x3535353535353535353535353535353535353535"
+        let request = try Self.transfer(250_000_000, selector: "095ea7b3", contract: contract)
+        let prompt = try Self.prompt(.walletPassword(reasons: [.unverifiedApprove]), request: request)
+        let model = WalletSignApprovalModel(prompt: prompt) { _ in }
+        XCTAssertTrue(model.title.contains("unverified"))
+        XCTAssertEqual(model.amount, "approve · 0x095ea7b3")
+        XCTAssertTrue(model.fields.contains { $0.label == "Approved address" && $0.value == Self.recipient })
+        XCTAssertTrue(model.fields.contains { $0.label == "Raw uint256 argument" && $0.value == "250000000" })
+        XCTAssertTrue(model.fields.contains { $0.label == "Contract" && $0.value == contract })
+        XCTAssertTrue(model.warnings.joined().contains("ERC-20 spending allowance"))
+        XCTAssertTrue(model.warnings.joined().contains("ERC-721 NFT approval"))
+        XCTAssertNil(model.dailyMath)
+        XCTAssertFalse(model.canSign)
     }
 
     func testTypedDataShowsWholeDomainTypeAndMessage() throws {
@@ -182,8 +213,15 @@ final class WalletSignApprovalTests: XCTestCase {
         for dark in [false, true] {
             let base = try Self.prompt(.walletPassword(reasons: [.unboundedL1DataFee]),
                                        request: Self.transfer(250_000_000, chain: 8453))
+            let approval = try Self.transfer(12345, selector: "095ea7b3",
+                                             contract: "0x3535353535353535353535353535353535353535")
+            let ambiguous = try Self.prompt(.walletPassword(reasons: [.unverifiedApprove]), request: approval)
+            var renewed = try Self.sample(overLimit: true).prompt
+            renewed.needsReconfirmation = true
             let states = try [("touch", Self.sample(overLimit: false)), ("password", Self.sample(overLimit: true)),
-                              ("base", WalletSignApprovalModel(prompt: base) { _ in })]
+                              ("base", WalletSignApprovalModel(prompt: base) { _ in }),
+                              ("unverified", WalletSignApprovalModel(prompt: ambiguous) { _ in }),
+                              ("renewed", WalletSignApprovalModel(prompt: renewed) { _ in })]
             for (state, model) in states {
                 let host = NSHostingView(rootView: WalletSignApprovalView(model: model))
                 host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

@@ -14,7 +14,7 @@ public enum WalletChain {
 }
 
 public enum WalletAction: String, Codable, Sendable {
-    case nativeTransfer, erc20Transfer, erc20Approve, contractCall, eip712TypedData
+    case nativeTransfer, erc20Transfer, erc20Approve, unverifiedApprove, contractCall, eip712TypedData
 }
 
 /// Unsigned EIP-155 or EIP-1559 fields. No unprotected pre-EIP-155 signatures.
@@ -166,8 +166,10 @@ public struct DecodedSigningRequest: Sendable, Equatable {
     public let digest: Data
     public let action: WalletAction
     public let recipient: String?
-    /// Transfer or approval amount in base units, never rounded or converted through floating point.
-    public let amount: String?
+    private let uint256Argument: String?
+    /// ERC-20 base units. An unverified approve argument could be an NFT identifier instead.
+    public var amount: String? { action == .unverifiedApprove ? nil : uint256Argument }
+    public var rawApprovalArgument: String? { action == .unverifiedApprove ? uint256Argument : nil }
 
     public var chainID: UInt64? { transaction?.chainID ?? typedData?.chainID }
     public var chainName: String? { chainID.map(WalletChain.name) }
@@ -190,6 +192,7 @@ public struct DecodedSigningRequest: Sendable, Equatable {
         switch action {
         case .nativeTransfer: return "Transfer \(nativeValueWei) wei"
         case .contractCall: return "Contract call (\(dataLength) bytes)"
+        case .unverifiedApprove: return "Unverified approve (ERC-20 or ERC-721)"
         case .eip712TypedData: return "EIP-712 typed data"
         case .erc20Transfer, .erc20Approve:
             let verb = action == .erc20Transfer ? "Transfer" : "Approve"
@@ -208,16 +211,22 @@ public struct DecodedSigningRequest: Sendable, Equatable {
         if data.isEmpty && tx.to != nil {
             action = .nativeTransfer
             recipient = tx.to
-            amount = nil
-        } else if tx.to != nil, data.count == 68, method == "a9059cbb" || method == "095ea7b3",
+            uint256Argument = nil
+        } else if let contract = tx.to, data.count == 68, method == "a9059cbb" || method == "095ea7b3",
                   data.dropFirst(4).prefix(12).allSatisfy({ $0 == 0 }) {
-            action = method == "a9059cbb" ? .erc20Transfer : .erc20Approve
+            if method == "a9059cbb" {
+                action = .erc20Transfer
+            } else {
+                // ERC-20 and ERC-721 share approve(address,uint256), including the selector.
+                action = WalletStablecoin.lookup(chainID: tx.chainID, contract: contract) == nil
+                    ? .unverifiedApprove : .erc20Approve
+            }
             recipient = try EthereumAddress.checksummed("0x" + data.dropFirst(16).prefix(20).ethereumHex)
-            amount = EVMNumber.decimal(data.suffix(32))
+            uint256Argument = EVMNumber.decimal(data.suffix(32))
         } else {
             action = .contractCall
             recipient = nil
-            amount = nil
+            uint256Argument = nil
         }
     }
 
@@ -228,7 +237,7 @@ public struct DecodedSigningRequest: Sendable, Equatable {
         digest = data.digest
         action = .eip712TypedData
         recipient = nil
-        amount = nil
+        uint256Argument = nil
     }
 
     public func signedTransaction(signature: Data) throws -> Data? {

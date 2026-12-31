@@ -59,6 +59,42 @@ public struct CryptoWallet: Equatable, Sendable {
         entry.setValue(String(quickSign), for: Self.quickKey)
     }
 
+    /// Only for divergent edits. Keep one complete entry as the envelope: never graft wallet
+    /// secrets onto a login, or a keystore onto another address. A malformed peer cannot sign.
+    static func concurrentMerge(preferred: VaultEntry, other: VaultEntry, commonHistory: () -> [VaultEntry])
+        -> (useOther: Bool, fields: [VaultField])? {
+        guard isWallet(preferred) || isWallet(other) else { return nil }
+        let first = try? Self(entry: preferred)
+        let second = try? Self(entry: other)
+        let useOther = !isWallet(preferred) || (first == nil && second != nil)
+        var entry = useOther ? other : preferred
+        let peer = useOther ? preferred : other
+        guard var wallet = useOther ? second : first else {
+            // Neither copy is usable. Do not construct a valid wallet from incomplete pieces.
+            return (useOther, entry.fields)
+        }
+        let sibling = useOther ? first : second
+        var key = entry.value(for: keystoreKey)
+        let alternate = peer.value(for: keystoreKey)
+        let sameAddress = sibling?.address == wallet.address
+        let sameKey = sameAddress && key.utf8.elementsEqual(alternate.utf8)
+        wallet.paused = wallet.paused || sibling?.paused != false || !sameKey
+        wallet.quickSign = wallet.quickSign && sibling?.quickSign == true && sameKey
+        if let sibling { wallet.dailyLimitMicros = min(wallet.dailyLimitMicros, sibling.dailyLimitMicros) }
+
+        // A rename may be newer than a rotation. Only switch from a common old keystore
+        // to a new one. Several shared versions may have the exact same KDBX timestamp.
+        if sameAddress, !sameKey {
+            let shared = commonHistory().filter { (try? Self(entry: $0))?.address == wallet.address }
+            func known(_ value: String) -> Bool {
+                shared.contains { $0.value(for: keystoreKey).utf8.elementsEqual(value.utf8) }
+            }
+            if known(key), !known(alternate) { key = alternate }
+        }
+        wallet.write(into: &entry, keystore: key)
+        return (useOther, entry.fields)
+    }
+
     public static func parseUSD(_ text: String) throws -> UInt64 {
         let parts = text.split(separator: ".", omittingEmptySubsequences: false)
         let fraction = parts.count == 2 ? String(parts[1]) : ""

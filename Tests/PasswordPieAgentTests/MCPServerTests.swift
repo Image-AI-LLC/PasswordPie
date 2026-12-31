@@ -226,6 +226,28 @@ final class MCPServerTests: XCTestCase {
         XCTAssertTrue(sent.isEmpty)
     }
 
+    func testUnavailableWalletPointsToWalletListToolAndIndividualSharing() async throws {
+        let service = TestWalletService()
+        service.shared = false
+        broker?.wallets = service
+        try await connect()
+        for tool in ["passwordpie_wallet_address", "passwordpie_wallet_log", "passwordpie_wallet_sign"] {
+            var input = ["ref": "pp://Agents/Studio"]
+            if tool == "passwordpie_wallet_sign" { input["transaction"] = "{}" }
+            let unshared = try await call(tool, input)
+            input["ref"] = "pp://Agents/Absent"
+            let absent = try await call(tool, input)
+            XCTAssertTrue(unshared.isError && absent.isError)
+            XCTAssertEqual(unshared.structured["error"] as? String, "not-available")
+            XCTAssertEqual(unshared.text, absent.text)
+            XCTAssertTrue(unshared.text.contains("passwordpie_wallet_list"))
+            XCTAssertTrue(unshared.text.contains("Share with Agents"))
+            XCTAssertFalse(unshared.text.contains("passwordpie_list"))
+            XCTAssertFalse(unshared.text.contains("folder"))
+            XCTAssertTrue(unshared.text.hasSuffix(AgentConstants.mcpGuidance))
+        }
+    }
+
     func testWalletCLIMCPRequestsAndPublicRepliesOnly() async throws {
         server.stop()
         server = AgentServer(handler: { [unowned self] request, _ in

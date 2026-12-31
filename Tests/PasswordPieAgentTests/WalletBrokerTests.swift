@@ -70,7 +70,7 @@ final class WalletBrokerTests: XCTestCase {
 }
 
 @MainActor
-private final class TestWalletService: WalletSigningBroker {
+final class TestWalletService: WalletSigningBroker {
     var item = AgentItem(id: UUID(), database: FakeVault.path, folder: ["Agents"], title: "Studio", fields: [], attachments: [])
     var address = "0xabc"
     var shared = true
@@ -120,6 +120,29 @@ extension WalletBrokerTests {
         if action != .list { request.walletRef = "pp://Agents/Studio" }
         if action == nil { request.transaction = #"{"type":2,"data":"planted-payload"}"# }
         return request
+    }
+
+    @MainActor
+    func testUnavailableWalletGuidanceDoesNotRevealWhetherItExists() async throws {
+        let service = TestWalletService()
+        service.shared = false
+        let broker = VaultBroker(vault: FakeVault(), approver: FakeApprover(), grants: NoAgentGrants(), activity: MemoryActivity()) { true }
+        broker.wallets = service
+        for (client, list) in [("cli", "passwordpie wallet list"), ("mcp", "passwordpie_wallet_list")] {
+            for var request in [walletRequest(.address), walletRequest(.log), walletRequest()] {
+                request.client = client
+                let unshared = await broker.handle(request, from: Callers.make())
+                request.walletRef = "pp://Agents/Absent"
+                let absent = await broker.handle(request, from: Callers.make())
+                XCTAssertEqual(unshared.errorCode, .notAvailable)
+                XCTAssertEqual(unshared, absent)
+                let detail = try XCTUnwrap(unshared.detail)
+                XCTAssertTrue(detail.contains(list))
+                XCTAssertTrue(detail.contains("its Share with Agents switch"))
+                XCTAssertFalse(detail.contains("folder"))
+            }
+        }
+        XCTAssertEqual(service.calls, 0)
     }
 
     @MainActor

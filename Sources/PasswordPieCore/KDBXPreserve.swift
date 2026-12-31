@@ -489,7 +489,7 @@ final class KDBXPreserve: @unchecked Sendable {
         )
     }
 
-    private func fields(of element: XMLElement) -> [VaultField] {
+    func fields(of element: XMLElement) -> [VaultField] {
         direct(element, "String").map { stringElement in
             let key = direct(stringElement, "Key").first?.stringValue ?? ""
             let valueElement = direct(stringElement, "Value").first
@@ -581,7 +581,7 @@ final class KDBXPreserve: @unchecked Sendable {
         return model.groupPath != location.groupPath
     }
 
-    private func applyFields(_ fields: [VaultField], to entry: XMLElement) throws {
+    func applyFields(_ fields: [VaultField], to entry: XMLElement) throws {
         let strings = direct(entry, "String")
         var used = Set<ObjectIdentifier>()
         for field in fields where !field.key.isEmpty {

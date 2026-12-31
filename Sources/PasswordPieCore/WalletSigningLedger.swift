@@ -21,6 +21,21 @@ public struct WalletSigningLedger: Sendable {
         case unavailable, authorizationChanged, wrongKey
     }
 
+    /// Read the displayed spend and risks together. A review cannot authorize another request or wallet.
+    public struct Review: Equatable, Sendable {
+        public let signedToday: UInt64?
+        public let decision: WalletPolicyDecision
+        fileprivate let wallet: CryptoWallet
+        fileprivate let digest: Data
+
+        fileprivate init(wallet: CryptoWallet, request: DecodedSigningRequest, today: UInt64?, conflict: Bool) {
+            signedToday = today
+            decision = CryptoWalletPolicy.decide(wallet: wallet, request: request, today: today, conflict: conflict)
+            self.wallet = wallet
+            digest = request.digest
+        }
+    }
+
     struct Reservation {
         let ticket: String
     }
@@ -81,13 +96,13 @@ public struct WalletSigningLedger: Sendable {
     /// Fee bumps alone are not a new payment. Changing asset, destination, method, or either value is.
     private func intent(_ request: DecodedSigningRequest) -> String {
         var fields = [request.action.rawValue, request.contract ?? "", request.recipient ?? "", request.amount ?? "", request.nativeValueWei]
-        if request.action == .contractCall, let tx = request.transaction {
+        if request.action == .contractCall || request.action == .unverifiedApprove, let tx = request.transaction {
             fields.append(Keccak256.hash(tx.calldata).ethereumHex)
         }
         return fields.joined(separator: ":")
     }
 
-    private func decision(_ db: Database, wallet: CryptoWallet, request: DecodedSigningRequest, now: Date) throws -> WalletPolicyDecision {
+    private func review(_ db: Database, wallet: CryptoWallet, request: DecodedSigningRequest, now: Date) throws -> Review {
         let account = wallet.address.lowercased()
         let total = try db.total(account, now)
         var conflict = false
@@ -96,18 +111,28 @@ public struct WalletSigningLedger: Sendable {
                 SELECT 1 FROM signatures WHERE address = ? AND chain = ? AND nonce = ? AND intent <> ? LIMIT 1
                 """, [account, String(chain), nonce, intent(request)]).isEmpty
         }
-        return CryptoWalletPolicy.decide(wallet: wallet, request: request, today: total, conflict: conflict)
+        return Review(wallet: wallet, request: request, today: total, conflict: conflict)
+    }
+
+    public func review(wallet: CryptoWallet, request: DecodedSigningRequest, now: Date = Date()) -> Review {
+        do { return try transaction { try review($0, wallet: wallet, request: request, now: now) } }
+        catch { return Review(wallet: wallet, request: request, today: nil, conflict: false) }
     }
 
     public func evaluate(wallet: CryptoWallet, request: DecodedSigningRequest, now: Date = Date()) -> WalletPolicyDecision {
-        do { return try transaction { try decision($0, wallet: wallet, request: request, now: now) } }
-        catch { return CryptoWalletPolicy.decide(wallet: wallet, request: request, today: nil, conflict: false) }
+        review(wallet: wallet, request: request, now: now).decision
     }
 
-    func reserve(wallet: CryptoWallet, request: DecodedSigningRequest, authorized: WalletAuthorization, now: Date) throws -> Reservation {
+    func reserve(wallet: CryptoWallet, request: DecodedSigningRequest, authorized: WalletAuthorization,
+                 reviewed: Review, now: Date) throws -> Reservation {
         try transaction { db in
-            let policy = try decision(db, wallet: wallet, request: request, now: now)
-            guard policy != .paused, authorized == .walletPassword || policy == .touchID else { throw Problem.authorizationChanged }
+            // BEGIN IMMEDIATE covers the comparison AND insertion. A password is not a blanket
+            // override for risks or spending that appeared after the owner saw the prompt.
+            guard let current = try? review(db, wallet: wallet, request: request, now: now),
+                  current == reviewed, current.decision != .paused,
+                  authorized == .walletPassword || current.decision == .touchID else {
+                throw Problem.authorizationChanged
+            }
             let reservation = Reservation(ticket: UUID().uuidString)
             let amount = CryptoWalletPolicy.quote(request) ?? (request.action == .erc20Transfer && request.token != nil ? UInt64.max : 0)
             try db.run("""
@@ -136,9 +161,9 @@ public struct WalletSigningLedger: Sendable {
 
     /// No suspension between the final policy check and signing. The caller owns and wipes the input.
     public func sign(wallet: CryptoWallet, request: DecodedSigningRequest, authorized: WalletAuthorization,
-                     privateKey: Data, now: Date = Date()) throws -> Signature {
+                     reviewed: Review, privateKey: Data, now: Date = Date()) throws -> Signature {
         guard try Secp256k1.address(privateKey: privateKey) == wallet.address else { throw Problem.wrongKey }
-        let reservation = try reserve(wallet: wallet, request: request, authorized: authorized, now: now)
+        let reservation = try reserve(wallet: wallet, request: request, authorized: authorized, reviewed: reviewed, now: now)
         let bytes: Data
         do { bytes = try Secp256k1.sign(digest: request.digest, privateKey: privateKey) }
         catch {

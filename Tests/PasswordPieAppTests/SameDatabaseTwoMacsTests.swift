@@ -209,6 +209,46 @@ final class SameDatabaseTwoMacsTests: XCTestCase {
         session.filesChangedOnDisk()
     }
 
+    func testWalletRenamePreservesSyncedRotationAndStricterPolicyOnDisk() throws {
+        let session = unlockedSession([])
+        var entry = VaultEntry()
+        entry.title = "Wallet"
+        var wallet = try CryptoWallet(address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", network: "Polygon", quickSign: true)
+        wallet.write(into: &entry, keystore: "initial")
+        session.saveEditing(entry)
+        let id = try XCTUnwrap(session.entries.first?.id)
+        wallet.paused = true
+        wallet.quickSign = false
+        wallet.dailyLimitMicros = 100_000_000
+        let theirs = try otherMac { vault in
+            wallet.write(into: &vault.entries[0], keystore: "rotated")
+        }
+        Thread.sleep(forTimeInterval: 1.1) // Make the rename strictly newer in KDBX.
+        session.changeEntry(id, { $0.title = "Renamed"; return true }, then: { XCTAssertTrue($0) })
+        try arrive(theirs)
+        session.filesChangedOnDisk()
+
+        let current = try XCTUnwrap(session.storedEntry(id))
+        let saved = try XCTUnwrap(onDisk().entries.first { $0.id == id })
+        for version in [current, saved] {
+            XCTAssertEqual(version.title, "Renamed")
+            XCTAssertEqual(try CryptoWallet(entry: version), wallet)
+            XCTAssertEqual(version.value(for: CryptoWallet.keystoreKey), "rotated")
+        }
+        XCTAssertEqual(session.itemsChangedOnBoth().count, 1)
+    }
+
+    func testWalletBookkeepingDoesNotHideEditableLoginSettingsInHistory() {
+        var before = VaultEntry()
+        for name in [PasswordRotation.periodKey, PasswordRotation.resetLinkKey, AppLinks.key,
+                     PasswordRotation.changedKey, PreviousPasswords.key, CryptoWallet.keystoreKey, "passwordpie.WALLET.Other"] {
+            before.setValue("before", for: name)
+        }
+        let version = VaultEntryVersion(id: 0, modified: nil, fields: before.fields, tags: "")
+        XCTAssertEqual(VaultSession.differingFields(version, from: VaultEntry()),
+                       [PasswordRotation.periodKey, PasswordRotation.resetLinkKey, AppLinks.key])
+    }
+
     func testWalletHistoryCannotRestorePolicyOrKeysAndOmitsReservedFields() throws {
         let session = unlockedSession()
         let id = try XCTUnwrap(session.entries.first { $0.title == "Bank" }?.id)

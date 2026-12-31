@@ -56,7 +56,8 @@ public struct WalletStablecoin: Sendable {
 
 public enum WalletRisk: Equatable, Sendable {
     case overLimit(today: UInt64, amount: UInt64, limit: UInt64)
-    case nativeTransfer, unpricedToken, approval, contractCall, typedData, gasCap, unboundedL1DataFee, nativeValue
+    case nativeTransfer, unpricedToken, approval, unverifiedApprove, contractCall, typedData
+    case gasCap, unboundedL1DataFee, nativeValue
     case nonceConflict, quickSignDisabled, ledgerUnavailable, amountOutOfRange
 }
 
@@ -94,6 +95,7 @@ public enum CryptoWalletPolicy {
         switch request.action {
         case .nativeTransfer: risks.append(.nativeTransfer)
         case .erc20Approve: risks.append(.approval)
+        case .unverifiedApprove: risks.append(.unverifiedApprove)
         case .contractCall: risks.append(.contractCall)
         case .eip712TypedData: risks.append(.typedData)
         case .erc20Transfer:

@@ -92,7 +92,9 @@ final class WalletPolicyTests: XCTestCase {
         XCTAssertEqual(try decide(transfer()), .walletPassword(reasons: [.quickSignDisabled]))
         wallet.paused = true
         XCTAssertEqual(try decide(transfer()), .paused)
-        XCTAssertThrowsError(try ledger.reserve(wallet: wallet, request: transfer(), authorized: .walletPassword, now: day))
+        let paused = try transfer()
+        XCTAssertThrowsError(try ledger.reserve(wallet: wallet, request: paused, authorized: .walletPassword,
+                                                reviewed: ledger.review(wallet: wallet, request: paused, now: day), now: day))
     }
 
     func testBaseAndOptimismRejectQuickSigningBelowBothCaps() throws {
@@ -105,7 +107,8 @@ final class WalletPolicyTests: XCTestCase {
             let request = try DecodedSigningRequest(transaction: Data(json.utf8))
             XCTAssertEqual(ledger.evaluate(wallet: wallet, request: request, now: day),
                            .walletPassword(reasons: [.unboundedL1DataFee]))
-            XCTAssertThrowsError(try ledger.reserve(wallet: wallet, request: request, authorized: .touchID, now: day))
+            XCTAssertThrowsError(try ledger.reserve(wallet: wallet, request: request, authorized: .touchID,
+                                                    reviewed: ledger.review(wallet: wallet, request: request, now: day), now: day))
         }
     }
 
@@ -113,7 +116,8 @@ final class WalletPolicyTests: XCTestCase {
         let ledger = WalletSigningLedger(url: try file()), wallet = try makeWallet()
         try ledger.enroll(address: address)
         let request = try transfer(1, selector: "deadbeef")
-        let hold = try ledger.reserve(wallet: wallet, request: request, authorized: .walletPassword, now: day)
+        let hold = try ledger.reserve(wallet: wallet, request: request, authorized: .walletPassword,
+                                      reviewed: ledger.review(wallet: wallet, request: request, now: day), now: day)
         try ledger.commit(hold)
         let bump = try transfer(1, gasPrice: "2", selector: "deadbeef")
         let changed = try transfer(2, selector: "deadbeef")
@@ -123,18 +127,76 @@ final class WalletPolicyTests: XCTestCase {
                        .walletPassword(reasons: [.contractCall, .nonceConflict]))
     }
 
+    func testWalletPasswordReviewRejectsChangedTotalsAndRisksBeforeCharging() throws {
+        let first = try transfer(600_000_000, nonce: 1), next = try transfer(600_000_000, nonce: 2)
+        let small = try transfer(100_000_000, nonce: 3)
+        var wallet = try makeWallet()
+        wallet.quickSign = false
+        let ledger = WalletSigningLedger(url: try file())
+        try ledger.enroll(address: address)
+        let stale = ledger.review(wallet: wallet, request: next, now: day)
+        let sameTier = ledger.review(wallet: wallet, request: small, now: day)
+        let other = WalletSigningLedger(url: ledger.url)
+        let hold = try other.reserve(wallet: wallet, request: first, authorized: .walletPassword,
+                                     reviewed: other.review(wallet: wallet, request: first, now: day), now: day)
+        try other.commit(hold)
+        XCTAssertEqual(stale.signedToday, 0)
+        XCTAssertEqual(stale.decision, .walletPassword(reasons: [.quickSignDisabled]))
+        XCTAssertEqual(sameTier.decision, ledger.evaluate(wallet: wallet, request: small, now: day))
+        for (request, reviewed) in [(next, stale), (small, sameTier)] {
+            XCTAssertThrowsError(try ledger.reserve(wallet: wallet, request: request, authorized: .walletPassword,
+                                                    reviewed: reviewed, now: day)) { error in
+                XCTAssertEqual(error as? WalletSigningLedger.Problem, .authorizationChanged)
+            }
+        }
+        XCTAssertEqual(try ledger.signedToday(address: address, now: day), 600_000_000)
+        XCTAssertEqual(try ledger.log(address: address).count, 1)
+        let fresh = ledger.review(wallet: wallet, request: next, now: day)
+        XCTAssertEqual(fresh.signedToday, 600_000_000)
+        XCTAssertEqual(fresh.decision, .walletPassword(reasons: [
+            .overLimit(today: 600_000_000, amount: 600_000_000, limit: 1_000_000_000), .quickSignDisabled
+        ]))
+        _ = try ledger.reserve(wallet: wallet, request: next, authorized: .walletPassword, reviewed: fresh, now: day)
+        XCTAssertEqual(try ledger.signedToday(address: address, now: day), 1_200_000_000)
+    }
+
+    func testUnverifiedApprovalArgumentChangeInvalidatesReviewEvenWithIdenticalSpend() throws {
+        let unknown = "0x3535353535353535353535353535353535353535"
+        let first = try transfer(1, token: unknown, selector: "095ea7b3")
+        let next = try transfer(2, token: unknown, selector: "095ea7b3")
+        let wallet = try makeWallet(), ledger = WalletSigningLedger(url: try file())
+        try ledger.enroll(address: address)
+        let stale = ledger.review(wallet: wallet, request: next, now: day)
+        let hold = try ledger.reserve(wallet: wallet, request: first, authorized: .walletPassword,
+                                      reviewed: ledger.review(wallet: wallet, request: first, now: day), now: day)
+        try ledger.commit(hold)
+        let fresh = ledger.review(wallet: wallet, request: next, now: day)
+        XCTAssertEqual(stale.signedToday, fresh.signedToday)
+        guard case .walletPassword(let risks) = fresh.decision else { return XCTFail() }
+        XCTAssertTrue(risks.contains(.nonceConflict))
+        XCTAssertThrowsError(try ledger.reserve(wallet: wallet, request: next, authorized: .walletPassword,
+                                                reviewed: stale, now: day)) { error in
+            XCTAssertEqual(error as? WalletSigningLedger.Problem, .authorizationChanged)
+        }
+        XCTAssertEqual(try ledger.log(address: address).count, 1)
+        XCTAssertEqual(try ledger.signedToday(address: address, now: day), 0)
+    }
+
     func testReservationsPersistAndCannotRefundCommittedSignaturesOrSplitAcrossChains() throws {
         let path = try file(), wallet = try makeWallet(), first = try transfer(800_000_000)
         let ledger = WalletSigningLedger(url: path)
         try ledger.enroll(address: address)
         let second = WalletSigningLedger(url: path)
         let tx = try transfer(300_000_000, chain: 1, token: eth)
-        let hold = try ledger.reserve(wallet: wallet, request: first, authorized: .touchID, now: day)
-        XCTAssertThrowsError(try second.reserve(wallet: wallet, request: tx, authorized: .touchID, now: day))
+        let hold = try ledger.reserve(wallet: wallet, request: first, authorized: .touchID,
+                                      reviewed: ledger.review(wallet: wallet, request: first, now: day), now: day)
+        XCTAssertThrowsError(try second.reserve(wallet: wallet, request: tx, authorized: .touchID,
+                                                reviewed: second.review(wallet: wallet, request: tx, now: day), now: day))
         XCTAssertEqual(try second.signedToday(address: address.lowercased(), now: day), 800_000_000)
         try ledger.release(hold)
         XCTAssertEqual(try second.signedToday(address: address, now: day), 0)
-        let reserved = try second.reserve(wallet: wallet, request: first, authorized: .touchID, now: day)
+        let reserved = try second.reserve(wallet: wallet, request: first, authorized: .touchID,
+                                          reviewed: second.review(wallet: wallet, request: first, now: day), now: day)
         try second.commit(reserved)
         XCTAssertThrowsError(try second.release(reserved))
         XCTAssertEqual(try ledger.signedToday(address: address, now: day.addingTimeInterval(86399)), 800_000_000)
@@ -144,7 +206,8 @@ final class WalletPolicyTests: XCTestCase {
         for change in [try transfer(5), try transfer(800_000_000, recipient: "36")] {
             XCTAssertEqual(ledger.evaluate(wallet: wallet, request: change, now: next), .walletPassword(reasons: [.nonceConflict]))
         }
-        let over = try ledger.reserve(wallet: wallet, request: tx, authorized: .walletPassword, now: day)
+        let over = try ledger.reserve(wallet: wallet, request: tx, authorized: .walletPassword,
+                                      reviewed: ledger.review(wallet: wallet, request: tx, now: day), now: day)
         try ledger.commit(over)
         XCTAssertEqual(try ledger.signedToday(address: address, now: day), 1_100_000_000)
         XCTAssertEqual(try second.log(address: address).map(\.status), ["signed", "signed"])
@@ -157,18 +220,21 @@ final class WalletPolicyTests: XCTestCase {
         try ledger.enroll(address: address)
         try Data("not a database".utf8).write(to: path)
         XCTAssertEqual(ledger.evaluate(wallet: wallet, request: tx, now: day), .walletPassword(reasons: [.ledgerUnavailable]))
-        XCTAssertThrowsError(try ledger.reserve(wallet: wallet, request: tx, authorized: .touchID, now: day))
+        XCTAssertThrowsError(try ledger.reserve(wallet: wallet, request: tx, authorized: .touchID,
+                                                reviewed: ledger.review(wallet: wallet, request: tx, now: day), now: day))
     }
 
     func testSimultaneousApprovalsRecheckTheLimitInsideTheWrite() async throws {
         let path = try file(), wallet = try makeWallet(), tx = try transfer(600_000_000), now = day
         let ledger = WalletSigningLedger(url: path)
         try ledger.enroll(address: address)
+        let reviewed = ledger.review(wallet: wallet, request: tx, now: now)
         let successes = await withTaskGroup(of: Bool.self, returning: Int.self) { tasks in
             for _ in 0..<4 {
                 tasks.addTask {
                     let other = WalletSigningLedger(url: path)
-                    return (try? other.reserve(wallet: wallet, request: tx, authorized: .touchID, now: now)) != nil
+                    return (try? other.reserve(wallet: wallet, request: tx, authorized: .touchID,
+                                               reviewed: reviewed, now: now)) != nil
                 }
             }
             var count = 0
@@ -186,6 +252,7 @@ final class WalletPolicyTests: XCTestCase {
         try ledger.enroll(address: other)
         XCTAssertEqual(try ledger.signedToday(address: other, now: now), 0)
         XCTAssertThrowsError(try ledger.sign(wallet: wallet, request: tx, authorized: .walletPassword,
+                                             reviewed: ledger.review(wallet: wallet, request: tx, now: now),
                                              privateKey: Data(repeating: 1, count: 32), now: now))
         XCTAssertEqual(try ledger.log(address: address).count, 1)
     }

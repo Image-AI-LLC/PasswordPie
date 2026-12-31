@@ -101,16 +101,41 @@ final class WalletTransactionTests: XCTestCase {
 
     func testTransferAndApprovalRequireExactABI() throws {
         let call = { (data: String) in try self.decode(self.dynamic.replacingOccurrences(of: self.transfer, with: data)) }
-        let approval = try call(transfer.replacingOccurrences(of: "a9059cbb", with: "095ea7b3"))
+        let approve = transfer.replacingOccurrences(of: "a9059cbb", with: "095ea7b3")
+        let approval = try call(approve)
         XCTAssertEqual(approval.action, .erc20Approve)
         XCTAssertEqual(approval.recipient, to)
         XCTAssertEqual(approval.amount, "250000000")
-        for bytes in [transfer + "00", String(transfer.dropLast(2)), "0xa9059cbbff" + transfer.dropFirst(12), "0x1234", "0xdeadbeef"] {
+        XCTAssertNil(approval.rawApprovalArgument)
+        XCTAssertEqual(approval.summary, "Approve 250 USDC")
+        for bytes in [transfer + "00", String(transfer.dropLast(2)), "0xa9059cbbff" + transfer.dropFirst(12),
+                      approve + "00", "0x095ea7b3ff" + approve.dropFirst(12), "0x1234", "0xdeadbeef"] {
             let request = try call(bytes)
             XCTAssertEqual(request.action, .contractCall)
             XCTAssertNil(request.amount)
             XCTAssertEqual(request.selector, String(bytes.prefix(10)))
             XCTAssertEqual(request.dataLength, (bytes.count - 2) / 2)
+        }
+    }
+
+    func testUnverifiedApproveDoesNotAssumeAnERC20Amount() throws {
+        let wallet = try CryptoWallet(address: to, network: "Polygon", quickSign: true)
+        let max = "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+        let data = "0x095ea7b3" + String(transfer.dropFirst(10).dropLast(64)) + String(repeating: "f", count: 64)
+        let approve = dynamic.replacingOccurrences(of: transfer, with: data)
+        // Both a different contract on Polygon and the same address on another chain are unverified.
+        for input in [approve.replacingOccurrences(of: token, with: to),
+                      approve.replacingOccurrences(of: "0x89", with: "0x1")] {
+            let request = try decode(input)
+            XCTAssertEqual(request.action, .unverifiedApprove)
+            XCTAssertEqual(request.recipient, to)
+            XCTAssertEqual(request.rawApprovalArgument, max)
+            XCTAssertNil(request.amount)
+            XCTAssertNil(request.token)
+            XCTAssertNil(CryptoWalletPolicy.quote(request))
+            XCTAssertEqual(request.summary, "Unverified approve (ERC-20 or ERC-721)")
+            XCTAssertEqual(CryptoWalletPolicy.decide(wallet: wallet, request: request, today: 0, conflict: false),
+                           .walletPassword(reasons: [.unverifiedApprove]))
         }
     }
 

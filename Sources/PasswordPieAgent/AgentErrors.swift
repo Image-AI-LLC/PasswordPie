@@ -83,6 +83,8 @@ public enum AgentRefusal {
         case .usage:
             return (detail ?? "The command was not understood.") + (mcp ? " Check the tool's input schema." : " Run `passwordpie help` for the syntax.")
         case .notAvailable:
+            // Wallet references use a separate list and cannot inherit sharing from a folder.
+            if let detail { return detail }
             let what = ref.map { "Nothing shared with agents matches \($0)." } ?? "Nothing shared with agents matches that reference."
             let check = mcp ? "Check the name with passwordpie_list" : "Check the name with `passwordpie list`"
             return what + " \(check); if the item exists, ask the owner to choose Share with Agents on it (or its folder) in PasswordPie."

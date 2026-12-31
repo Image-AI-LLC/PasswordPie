@@ -15,6 +15,7 @@ struct WalletApproval {
     let reason: String?
     let via: String?
     let verifyPassword: @MainActor (String) async -> Bool
+    var needsReconfirmation = false
 }
 
 enum WalletApprovalDecision {
@@ -143,9 +144,7 @@ final class WalletService: WalletSigningBroker {
         let id = intent.id
         let keystore = entry.value(for: CryptoWallet.keystoreKey)
         pending[id] = (item, entry)
-        var unlocked: WalletKeyBuffer?
         defer {
-            unlocked = nil
             pending[id] = nil
             confirming[id] = nil
         }
@@ -158,60 +157,77 @@ final class WalletService: WalletSigningBroker {
                 throw AgentErrorCode.appUnavailable
             }
         }
-        let now = Date()
-        let decision = ledger.evaluate(wallet: wallet, request: request, now: now)
-        guard let today = try? ledger.signedToday(address: wallet.address, now: now) else { throw AgentErrorCode.appUnavailable }
-        if case .walletPassword(let risks) = decision, risks.contains(.ledgerUnavailable) {
-            throw AgentErrorCode.appUnavailable
-        }
-        func ask(_ policy: WalletPolicyDecision) async throws -> WalletApprovalDecision {
+        var effective = wallet
+        var renewed = false
+        let signed: WalletSigningLedger.Signature
+        while true {
             try check()
+            let review = ledger.review(wallet: effective, request: request)
+            guard let today = review.signedToday else { throw AgentErrorCode.appUnavailable }
+            if review.decision == .touchID, quickSign?.available(address: wallet.address, keystore: keystore) != true {
+                effective.quickSign = false
+                continue
+            }
+
+            // Scope the proof and password callback to this panel, not to the request ID. A
+            // re-review reuses the ID for withdrawal but must never reuse the old confirmation.
+            var accepting = true
+            var unlocked: WalletKeyBuffer?
+            var key = Data()
+            defer {
+                accepting = false
+                unlocked = nil
+                Secp256k1.wipe(&key)
+            }
             let verify: @MainActor (String) async -> Bool = { [weak self] password in
-                guard case .walletPassword = policy, let self, !password.isEmpty, self.pending[id] != nil,
-                      !Task.isCancelled, permitted(), self.session.sharedWalletEntry(item) == entry,
+                guard accepting, case .walletPassword = review.decision, let self, !password.isEmpty,
+                      !Task.isCancelled, self.pending[id] != nil, permitted(), self.session.sharedWalletEntry(item) == entry,
                       let proof = try? await self.openKey(keystore, password, wallet.address),
-                      !Task.isCancelled, self.pending[id] != nil, permitted(),
+                      accepting, !Task.isCancelled, self.pending[id] != nil, permitted(),
                       self.session.sharedWalletEntry(item) == entry else { return false }
                 unlocked = proof
                 return true
             }
-            let answer = await approver.present(WalletApproval(id: id, item: item, wallet: wallet, signedToday: today, decision: policy,
-                                                              request: request, caller: intent.caller, reason: intent.reason,
-                                                              via: intent.via, verifyPassword: verify))
+            let prompt = WalletApproval(id: id, item: item, wallet: effective, signedToday: today, decision: review.decision,
+                                        request: request, caller: intent.caller, reason: intent.reason, via: intent.via,
+                                        verifyPassword: verify, needsReconfirmation: renewed)
+            let answer = await approver.present(prompt)
+            accepting = false
             try check()
+            let authorized: WalletAuthorization
             switch answer {
             case .deny: throw AgentErrorCode.denied
             case .dismissed: throw AgentErrorCode.appUnavailable
-            default: return answer
-            }
-        }
-
-        var key = Data()
-        defer { Secp256k1.wipe(&key) }
-        var authorized = WalletAuthorization.walletPassword
-        if decision == .touchID, let quickSign, quickSign.available(address: wallet.address, keystore: keystore) {
-            guard case .touchID = try await ask(.touchID) else { throw AgentErrorCode.appUnavailable }
-            let confirmation = makeConfirmation()
-            confirming[id] = confirmation
-            let confirmed = await confirmation.confirm(reason: "sign \(request.summary) from \(wallet.address)")
-            try check()
-            confirming[id] = nil
-            guard confirmed else { throw AgentErrorCode.appUnavailable }
-            if let bound = try? quickSign.privateKey(address: wallet.address, keystore: keystore) {
-                key = bound
+            case .touchID:
+                guard review.decision == .touchID, let quickSign else { throw AgentErrorCode.appUnavailable }
+                let confirmation = makeConfirmation()
+                confirming[id] = confirmation
+                let confirmed = await confirmation.confirm(reason: "sign \(request.summary) from \(wallet.address)")
+                confirming[id] = nil
+                try check()
+                guard confirmed else { throw AgentErrorCode.appUnavailable }
+                do { key = try quickSign.privateKey(address: wallet.address, keystore: keystore) }
+                catch {
+                    effective.quickSign = false
+                    continue
+                }
                 authorized = .touchID
+            case .walletPassword:
+                guard let proof = unlocked else { throw AgentErrorCode.appUnavailable }
+                key = proof.take()
+                authorized = .walletPassword
+            }
+            try check()
+            defer { NotificationCenter.default.post(name: Self.ledgerChanged, object: self) }
+            do {
+                signed = try ledger.sign(wallet: effective, request: request, authorized: authorized, reviewed: review, privateKey: key)
+                break
+            } catch WalletSigningLedger.Problem.authorizationChanged {
+                renewed = true
+            } catch {
+                throw AgentErrorCode.appUnavailable
             }
         }
-        if authorized == .walletPassword {
-            let policy = decision == .touchID ? WalletPolicyDecision.walletPassword(reasons: [.quickSignDisabled]) : decision
-            guard case .walletPassword = try await ask(policy), let proof = unlocked else { throw AgentErrorCode.appUnavailable }
-            key = proof.take()
-        }
-        try check()
-        defer { NotificationCenter.default.post(name: Self.ledgerChanged, object: self) }
-        let signed: WalletSigningLedger.Signature
-        do { signed = try ledger.sign(wallet: wallet, request: request, authorized: authorized, privateKey: key) }
-        catch { throw AgentErrorCode.appUnavailable }
         // Ethereum typed-data consumers expect v, while transaction serialization takes yParity.
         var signature = signed.bytes
         if request.action == .eip712TypedData { signature[64] += 27 }

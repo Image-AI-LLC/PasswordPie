@@ -276,7 +276,8 @@ extension VaultSession {
 
     /// PasswordPie's own bookkeeping fields are not something a person changed.
     private static func isBookkeeping(_ key: String) -> Bool {
-        EntryMerge.isReservedKey(key)
+        key == PreviousPasswords.key || key.caseInsensitiveCompare(PasswordRotation.changedKey) == .orderedSame
+            || key.lowercased().hasPrefix("passwordpie.wallet.")
     }
 
     static func differingFields(_ version: VaultEntryVersion, from entry: VaultEntry) -> [String] {

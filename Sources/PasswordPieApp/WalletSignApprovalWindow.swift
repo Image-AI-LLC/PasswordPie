@@ -124,11 +124,16 @@ final class WalletSignApprovalModel: ObservableObject {
 
     private var request: DecodedSigningRequest { prompt.request }
 
+    var reconfirmationNotice: String? {
+        prompt.needsReconfirmation ? "Review again: spending or risks changed." : nil
+    }
+
     var title: String {
         switch request.action {
         case .nativeTransfer: return "Sign a native transfer?"
         case .erc20Transfer: return request.token.map { "Sign a \($0.symbol) transfer?" } ?? "Sign a token transfer?"
         case .erc20Approve: return "Approve token spending?"
+        case .unverifiedApprove: return "Sign an unverified approval?"
         case .contractCall: return request.contract == nil ? "Sign contract creation?" : "Sign a contract call?"
         case .eip712TypedData: return "Sign typed data?"
         }
@@ -155,6 +160,7 @@ final class WalletSignApprovalModel: ObservableObject {
         switch request.action {
         case .nativeTransfer: return nativeValue
         case .contractCall: return request.selector ?? "Contract call"
+        case .unverifiedApprove: return "approve · 0x095ea7b3"
         case .eip712TypedData: return "EIP-712"
         case .erc20Transfer, .erc20Approve:
             guard let raw = request.amount else { return "Unknown amount" }
@@ -169,7 +175,10 @@ final class WalletSignApprovalModel: ObservableObject {
 
     var fields: [Field] {
         var rows: [Field] = []
-        if let recipient = request.recipient {
+        if let recipient = request.recipient, let raw = request.rawApprovalArgument {
+            rows.append(Field("Approved address", recipient))
+            rows.append(Field("Raw uint256 argument", raw))
+        } else if let recipient = request.recipient {
             rows.append(Field(request.action == .erc20Approve ? "Spender" : "To", recipient))
         }
         rows.append(Field("From · " + Self.singleLine(prompt.item.title), prompt.wallet.address))
@@ -209,6 +218,8 @@ final class WalletSignApprovalModel: ObservableObject {
             case .nativeTransfer: return "Native transfers can’t be priced offline."
             case .unpricedToken: return "This token is not on the stablecoin list for this chain."
             case .approval: return "The spender can use this allowance without another signature."
+            case .unverifiedApprove:
+                return "This could be an ERC-20 spending allowance or an ERC-721 NFT approval. The contract is unverified."
             case .contractCall: return "PasswordPie can’t verify what this contract call will do."
             case .typedData: return "An EIP-712 signature can authorize spending or an order."
             case .unboundedL1DataFee: return "The L1 data fee is additional and can’t be bounded offline."
@@ -264,6 +275,9 @@ struct WalletSignApprovalView: View {
                     Text("PasswordPie · Decoded on this Mac")
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(secondary)
                     Text(model.title).font(.system(size: 16, weight: .semibold))
+                    if let notice = model.reconfirmationNotice {
+                        Text(notice).font(.system(size: 12, weight: .medium)).foregroundStyle(risk)
+                    }
                 }
             }
             card
@@ -314,7 +328,7 @@ struct WalletSignApprovalView: View {
                     VStack(alignment: .leading, spacing: 4) { amount; chain }
                 }
                 ForEach(Array(model.fields.enumerated()), id: \.offset) { _, row in
-                    field(row.label, row.value, prominent: row.label == "To" || row.label == "Spender")
+                    field(row.label, row.value, prominent: ["To", "Spender", "Approved address"].contains(row.label))
                 }
                 if let tx = model.prompt.request.transaction {
                     Rectangle().fill(ink.opacity(0.10)).frame(height: 0.7)

@@ -33,7 +33,11 @@ extension VaultBroker {
         } catch {
             let code = error as? AgentErrorCode ?? .appUnavailable
             answer = .error(code, id: request.id)
-            if code == .appUnavailable {
+            if code == .notAvailable {
+                let list = request.client == "mcp" ? "passwordpie_wallet_list" : "`passwordpie wallet list`"
+                answer.detail = "No shared wallet matches that reference. Check the reference with \(list). "
+                    + "If the wallet exists, ask the owner to open it in PasswordPie and turn on its Share with Agents switch."
+            } else if code == .appUnavailable {
                 answer.detail = "Wallet access was interrupted. Check the wallet’s local signing ledger in PasswordPie and try again."
             }
         }

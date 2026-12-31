@@ -101,7 +101,8 @@ final class AgentSavesTests: XCTestCase {
                 + String(format: "%064x", raw)
             let tx = #"{"chainId":137,"nonce":\#(nonce),"gasPrice":1,"gasLimit":65000,"to":"0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359","data":"\#(data)"}"#
             let request = try DecodedSigningRequest(transaction: Data(tx.utf8))
-            _ = try ledger.sign(wallet: wallet, request: request, authorized: .walletPassword, privateKey: key)
+            let review = ledger.review(wallet: wallet, request: request)
+            _ = try ledger.sign(wallet: wallet, request: request, authorized: .walletPassword, reviewed: review, privateKey: key)
         }
         XCTAssertEqual(try ledger.signedToday(address: address), 120_000_000)
         let details = DetailsModel(entry: entry, session: session, done: {})
@@ -430,6 +431,91 @@ final class AgentSavesTests: XCTestCase {
             XCTAssertEqual(answer.errorCode, .duplicate, ref)
         }
         XCTAssertNil(ui.last)
+    }
+
+    /// The first prompt stays open while another request is approved for the same wallet.
+    /// Both use the wallet password; even that stronger authorization is specific to one review.
+    func testWalletConcurrentPasswordApprovalsReconfirmOverLimitSpend() async throws {
+        try await concurrentApprovals(conflict: false)
+    }
+
+    func testWalletConcurrentPasswordApprovalsCanDenyNewNonceConflict() async throws {
+        try await concurrentApprovals(conflict: true)
+    }
+
+    private func concurrentApprovals(conflict: Bool) async throws {
+        let session = unlocked()
+        let (entry, template) = try syncedWallet(session)
+        let wallet = try CryptoWallet(entry: entry)
+        let ledger = WalletSigningLedger(url: directory.appendingPathComponent(UUID().uuidString))
+        let service = WalletService(session: session, ledger: ledger)
+        session.setSharedWithAgents(entry.id, true)
+        let (first, _) = broker(session, answer: .deny)
+        let (other, _) = broker(session, answer: .deny)
+        first.wallets = service
+        other.wallets = service
+        func payment(_ nonce: Int) -> String {
+            let data = "0xa9059cbb" + String(repeating: "0", count: 24) + String(repeating: "35", count: 20)
+                + String(format: "%064x", 600_000_000)
+            return #"{"chainId":137,"nonce":\#(nonce),"gasPrice":1,"gasLimit":65000,"to":"0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359","data":"\#(data)"}"#
+        }
+        var original = template, concurrent = template
+        if conflict {
+            concurrent.transaction = template.transaction?.replacingOccurrences(of: #""value":1"#, with: #""value":2"#)
+        } else {
+            original.transaction = payment(1)
+            concurrent.transaction = payment(2)
+        }
+        let caller = self.caller
+        var seen = [WalletApproval]()
+        var decryptions = 0
+        let open = service.openKey
+        service.openKey = { json, password, address in
+            decryptions += 1
+            return try await open(json, password, address)
+        }
+        service.approver = WalletSignApprovalWindow { model in
+            seen.append(model.prompt)
+            let index = seen.count
+            Task { @MainActor in
+                XCTAssertTrue(model.password.isEmpty)
+                XCTAssertFalse(model.canSign)
+                if index == 1 {
+                    let result = await other.handle(concurrent, from: caller)
+                    XCTAssertNotNil(result.walletSignature)
+                } else if index == 3 {
+                    XCTAssertEqual(try? ledger.log(address: wallet.address).count, 1)
+                    XCTAssertTrue(model.prompt.needsReconfirmation)
+                    let expired = await seen[0].verifyPassword("owner")
+                    XCTAssertFalse(expired, "A previous panel cannot authorize a renewed review")
+                    if conflict { model.deny(); return }
+                } else if index > 3 {
+                    XCTFail("Repeated an unchanged review")
+                    model.deny()
+                    return
+                }
+                model.password = "owner"
+                await model.sign()?.value
+                model.deny()
+            }
+            return {}
+        }
+        let result = await first.handle(original, from: caller)
+        guard seen.count == 3 else { return XCTFail("Expected two initial approvals and one renewed approval") }
+        XCTAssertFalse(seen[0].needsReconfirmation)
+        XCTAssertEqual(seen[0].id, seen[2].id)
+        XCTAssertEqual(seen[0].signedToday, 0)
+        XCTAssertEqual(seen[1].signedToday, 0)
+        XCTAssertEqual(seen[2].signedToday, conflict ? 0 : 600_000_000)
+        let risk: WalletRisk = conflict ? .nonceConflict : .overLimit(today: 600_000_000, amount: 600_000_000, limit: 1_000_000_000)
+        guard case .walletPassword(let warnings) = seen[2].decision else { return XCTFail() }
+        XCTAssertTrue(warnings.contains(risk))
+        XCTAssertEqual(decryptions, conflict ? 2 : 3)
+        XCTAssertEqual(result.errorCode, conflict ? .denied : nil)
+        XCTAssertEqual(result.walletSignature?.signedTodayUsd, conflict ? nil : "1200")
+        XCTAssertEqual(try ledger.log(address: wallet.address).count, conflict ? 1 : 2)
+        service.approver = nil
+        session.lock()
     }
 
     func testWalletLockDuringPasswordVerificationDiscardsTheResult() async throws {
