@@ -291,6 +291,9 @@ extension VaultSession {
             let name = fieldName(key)
             if !names.contains(name) { names.append(name) }
         }
+        let oldKeystore = version.fields.first { $0.key == CryptoWallet.keystoreKey }?.value ?? ""
+        let newKeystore = entry.fields.first { $0.key == CryptoWallet.keystoreKey }?.value ?? ""
+        if oldKeystore != newKeystore { names.append("Wallet key") }
         if version.tags != entry.tags { names.append("Tags") }
         return names
     }

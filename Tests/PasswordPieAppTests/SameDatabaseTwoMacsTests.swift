@@ -246,7 +246,7 @@ final class SameDatabaseTwoMacsTests: XCTestCase {
         }
         let version = VaultEntryVersion(id: 0, modified: nil, fields: before.fields, tags: "")
         XCTAssertEqual(VaultSession.differingFields(version, from: VaultEntry()),
-                       [PasswordRotation.periodKey, PasswordRotation.resetLinkKey, AppLinks.key])
+                       [PasswordRotation.periodKey, PasswordRotation.resetLinkKey, AppLinks.key, "Wallet key"])
     }
 
     func testWalletHistoryCannotRestorePolicyOrKeysAndOmitsReservedFields() throws {

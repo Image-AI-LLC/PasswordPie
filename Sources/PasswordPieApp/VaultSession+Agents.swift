@@ -459,14 +459,24 @@ extension VaultSession: AgentVault {
     /// Shares or unshares an item in the database that holds it: one write of that file, and of no other.
     func setSharedWithAgents(_ listID: UUID, _ shared: Bool, then done: @escaping (Bool) -> Void = { _ in }) {
         guard let stored = agentStoredID(listID) else { return done(false) }
+        var expectedWalletAddress: String?
         if shared, let entry = storedEntry(listID), CryptoWallet.isWallet(entry) {
             guard !agentSharing(in: stored.path).items.contains(stored.id),
                   let wallet = try? CryptoWallet(entry: entry),
                   let service = walletService else { return done(false) }
             do { try service.enroll(wallet.address) }
             catch { return done(false) }
+            expectedWalletAddress = wallet.address
         }
-        changeAgentSharing(in: stored.path, { $0.set(item: stored.id, shared: shared) }, then: done)
+        changeAgentSharing(in: stored.path, guardVault: { vault in
+            guard shared else { return true }
+            let live = vault.entries.filter { $0.id == stored.id && !$0.trashed }
+            guard live.count == 1, let entry = live.first else { return false }
+            if let expectedWalletAddress {
+                return (try? CryptoWallet(entry: entry).address) == expectedWalletAddress
+            }
+            return !CryptoWallet.isWallet(entry)
+        }, { $0.set(item: stored.id, shared: shared) }, then: done)
     }
 
     /// Shares or unshares a folder of the database at `database` (nil: the default database for agent saves).
@@ -495,10 +505,11 @@ extension VaultSession: AgentVault {
 
     /// Unsharing an item or a folder also ends every standing permission of that file that names an item no longer
     /// shared, in the same write. Only while agents may use the database.
-    private func changeAgentSharing(in path: String, _ change: @escaping (inout AgentSharing) -> Void, then done: @escaping (Bool) -> Void) {
+    private func changeAgentSharing(in path: String, guardVault: ((Vault) -> Bool)? = nil, _ change: @escaping (inout AgentSharing) -> Void, then done: @escaping (Bool) -> Void) {
         guard agentFile(path) != nil else { return done(false) }
         changeDatabase(at: path, { vault in
             guard AgentDatabaseAccess(customData: vault.customData).enabled else { return false }
+            if let guardVault, !guardVault(vault) { return false }
             var sharing = AgentSharing(customData: vault.customData)
             let before = sharing
             change(&sharing)

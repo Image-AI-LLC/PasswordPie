@@ -37,9 +37,8 @@ extension VaultSession {
             // A successful file write can still have merged a different key or a stricter policy.
             // Check the republished catalog, not the draft, before reporting success or binding.
             guard generation == self.catalogGeneration, !self.locked, self.listPaths[entry.id] == savedPath,
-                  let stored = self.storedEntry(entry.id), let actual = try? CryptoWallet(entry: stored),
-                  actual.address == wallet.address, actual.paused == wallet.paused,
-                  actual.dailyLimitMicros == wallet.dailyLimitMicros, actual.quickSign == wallet.quickSign,
+                  let stored = self.storedEntry(entry.id), !stored.trashed, stored.title == entry.title,
+                  let actual = try? CryptoWallet(entry: stored), actual == wallet,
                   stored.value(for: CryptoWallet.keystoreKey).utf8.elementsEqual(entry.value(for: CryptoWallet.keystoreKey).utf8) else {
                 #if PP_DIRECT
                 if let original { store?.revoke(original) }
@@ -84,16 +83,25 @@ extension VaultSession {
 
     func trashWallet(_ entry: VaultEntry, then done: @escaping (Bool) -> Void) {
         guard !locked, CryptoWallet.isWallet(entry), storedEntry(entry.id) == entry else { return done(false) }
+        let generation = catalogGeneration
         #if PP_DIRECT
         let address = entry.value(for: CryptoWallet.addressKey)
         guard walletService?.beginChange(address) != false else { return done(false) }
         walletService?.store?.revoke(entry)
         let finish: (Bool) -> Void = { [weak self] saved in
-            self?.walletService?.endChange(address)
-            done(saved)
+            guard let self else { return done(false) }
+            if generation == self.catalogGeneration { self.walletService?.endChange(address) }
+            let trashed = saved && generation == self.catalogGeneration && !self.locked
+                && (self.storedEntry(entry.id)?.trashed ?? true)
+            done(trashed)
         }
         #else
-        let finish = done
+        let finish: (Bool) -> Void = { [weak self] saved in
+            guard let self else { return done(false) }
+            let trashed = saved && generation == self.catalogGeneration && !self.locked
+                && (self.storedEntry(entry.id)?.trashed ?? true)
+            done(trashed)
+        }
         #endif
         changeEntry(entry.id, { current in
             guard current == entry else { return false }
