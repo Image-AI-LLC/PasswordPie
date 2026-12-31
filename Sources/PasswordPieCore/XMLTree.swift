@@ -980,6 +980,9 @@ final class XMLTreeDocument: @unchecked Sendable {
         guard let docPtr = storage.docPtr, let buffer = xmlBufferCreate() else {
             throw XMLTreeError.saveFailed
         }
+        if let root = xmlDocGetRootElement(docPtr), storage.hasExactTextOverrides(inSubtreeRootedAt: root) {
+            throw XMLTreeError.saveFailed
+        }
         defer { xmlBufferFree(buffer) }
         guard let saveCtxt = xmlSaveToBuffer(buffer, "UTF-8", 0) else {
             throw XMLTreeError.saveFailed

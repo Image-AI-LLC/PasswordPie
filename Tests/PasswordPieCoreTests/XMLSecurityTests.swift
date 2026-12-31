@@ -889,5 +889,17 @@ final class XMLSecurityTests: XCTestCase {
         let protectedSpaces = try makeVault(notesTag: "<Value/>", tagsTag: "<Tags/>", passwordValue: "   ")
         let diffMerge = try VaultMerge.merge(protectedSpaces, into: empty)
         XCTAssertTrue(diffMerge.report.changed)
+
+        let nbsp = try makeVault(notesTag: "<Value>\u{00A0}</Value>", tagsTag: "<Tags/>", passwordValue: "")
+        XCTAssertTrue(try VaultMerge.merge(nbsp, into: empty).report.changed)
+
+        var customSpace = empty, customEmpty = empty
+        customSpace.customData = ["k": " "]
+        customEmpty.customData = ["k": ""]
+        XCTAssertTrue(try VaultMerge.merge(customSpace, into: customEmpty).report.changed)
+
+        var badCustom = empty
+        badCustom.customData = ["bad": "a\u{0}b"]
+        XCTAssertThrowsError(try KDBX.save(vault: &badCustom, password: "pw"))
     }
 }

@@ -1022,16 +1022,16 @@ private struct Canon {
     mutating func add(_ element: XMLTreeElement) {
         let attributes = (element.attributes ?? []).map { "\($0.name ?? "")=\($0.stringValue ?? "")" }.sorted()
         line("<\(element.name ?? "") \(attributes.joined(separator: " "))")
-        let preserveWhitespaceOnly = element.name == "Value" && isInnerProtected(element)
+        let children = element.children ?? []
+        let dropXMLWS = children.contains { $0.kind == .element } || Self.normalizesXMLWhitespace(element)
         var pendingText = ""
         func flushText() {
             guard !pendingText.isEmpty else { return }
-            if preserveWhitespaceOnly || !pendingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                line("=\(pendingText)")
-            }
+            let onlyXMLWS = pendingText.unicodeScalars.allSatisfy { [0x20, 0x09, 0x0A, 0x0D].contains($0.value) }
+            if !dropXMLWS || !onlyXMLWS { line("=\(pendingText)") }
             pendingText = ""
         }
-        for child in element.children ?? [] {
+        for child in children {
             if child.kind == .text {
                 pendingText += child.stringValue ?? ""
                 continue
@@ -1045,6 +1045,14 @@ private struct Canon {
         }
         flushText()
         line(">")
+    }
+
+    private static func normalizesXMLWhitespace(_ element: XMLTreeElement) -> Bool {
+        switch (element.parent?.name, element.name) {
+        case ("Meta", "DatabaseName"), ("Group", "Name"), ("Entry", "Tags"), ("String", "Key"): return true
+        case ("String", "Value"): return !isInnerProtected(element)
+        default: return false
+        }
     }
 
     mutating func finish() -> String {
