@@ -74,6 +74,10 @@ struct OpenedFile {
     /// Goes up on every write. A background write that finds it moved was overtaken.
     var revision: Int
 
+    var isWritableKDBX: Bool {
+        VaultFormat.writesKDBX(url) && !vault.isLegacyKDBX3
+    }
+
     init(url: URL, vault: Vault, password: String, keyFile: Data?, pendingSaveURL: URL? = nil, revision: Int = 0) {
         self.url = url
         self.vault = vault
@@ -1489,7 +1493,9 @@ final class VaultSession: ObservableObject {
     /// Writes the file when a merge folded accounts. A database with nothing to fold is left untouched.
     private func autoMergeFile(at path: String) {
         enqueueWrite { [weak self] in
-            guard let self, let index = self.openedFiles.firstIndex(where: { $0.url.path == path }) else { return nil }
+            guard let self,
+                  let index = self.openedFiles.firstIndex(where: { $0.url.path == path }),
+                  !self.openedFiles[index].vault.isLegacyKDBX3 else { return nil }
             let merged = EntryMerge.merged(self.openedFiles[index].vault.entries)
             // A password another app changed leaves a reminder without a date: writing dates it again.
             let undated = merged.contains { !$0.trashed && PasswordRotation.period(of: $0) != nil && PasswordRotation.changed(of: $0) == nil }

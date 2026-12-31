@@ -428,6 +428,46 @@ final class KeyFileSessionTests: XCTestCase {
         XCTAssertEqual(session.keyFileStatus, "Unlock the database first.")
     }
 
+    func testKDBX31DisablesKeyChangesAndSkipsAutoMerge() async throws {
+        let rootUUID = base64UUID(UUID(uuidString: "11111111-1111-1111-1111-111111111111")!)
+        let entry1UUID = base64UUID(UUID(uuidString: "22222222-2222-2222-2222-222222222222")!)
+        let entry2UUID = base64UUID(UUID(uuidString: "33333333-3333-3333-3333-333333333333")!)
+        let legacyXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>LegacyApp</DatabaseName></Meta>
+        <Root><Group><UUID>\(rootUUID)</UUID><Name>Root</Name>
+        <Entry><UUID>\(entry1UUID)</UUID>
+        <String><Key>Title</Key><Value>Dup</Value></String>
+        <String><Key>UserName</Key><Value>alice</Value></String>
+        <String><Key>Password</Key><Value Protected="True">pw</Value></String>
+        <String><Key>\(PasswordRotation.periodKey)</Key><Value>30</Value></String>
+        </Entry>
+        <Entry><UUID>\(entry2UUID)</UUID>
+        <String><Key>Title</Key><Value>Dup</Value></String>
+        <String><Key>UserName</Key><Value>alice</Value></String>
+        <String><Key>Password</Key><Value Protected="True">pw</Value></String>
+        </Entry>
+        </Group></Root></KeePassFile>
+        """
+        let legacyBytes = try KDBX.testingKDBX3Database(xml: legacyXML, password: "pw")
+        try legacyBytes.write(to: database)
+
+        let session = makeSession()
+        try await unlock(session, password: "pw")
+        XCTAssertFalse(session.locked, session.message)
+        XCTAssertFalse(session.canChangeKeys)
+        XCTAssertTrue(session.message.isEmpty, "autoMergeFile must skip read-only KDBX 3.1 vaults, got: \(session.message)")
+        XCTAssertEqual(try Data(contentsOf: database), legacyBytes)
+
+        let keyURL = keys.appendingPathComponent("should-not-exist.keyx")
+        prompts.choices = [0]
+        prompts.saveLocations = [keyURL]
+        session.addKeyFile()
+        XCTAssertTrue(prompts.titles.isEmpty)
+        XCTAssertEqual(session.keyFileStatus, "KDBX 3.1 databases are read-only. Create a KDBX 4 copy to change keys.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: keyURL.path))
+    }
+
     // MARK: Helpers
 
     private func makeSession() -> VaultSession {

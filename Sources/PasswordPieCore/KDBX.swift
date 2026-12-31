@@ -197,7 +197,7 @@ public enum KDBX {
            let hashNode = direct(meta, "HeaderHash").first,
            let text = hashNode.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
            !text.isEmpty {
-            guard let expectedHash = Data(base64Encoded: text, options: .ignoreUnknownCharacters),
+            guard let expectedHash = strictBase64Decode(text),
                   expectedHash == sha256(parsed.header) else {
                 throw KDBXError.crypto("The header hash does not match.")
             }
@@ -275,12 +275,11 @@ public enum KDBX {
         guard source.isLegacyKDBX3 else {
             throw KDBXError.unsupported("Only KDBX 3.1 databases can be upgraded to KDBX 4.")
         }
-        let originalKDF: KDFParameters
-        if let roundsPayload = source.headerFields.last(where: { $0.type == 6 })?.payload, roundsPayload.count == 8 {
-            originalKDF = KDFParameters(kind: .aes(rounds: readU64(roundsPayload, 0)))
-        } else {
-            originalKDF = vault.kdf
+        guard let roundsPayload = source.headerFields.last(where: { $0.type == 6 })?.payload,
+              roundsPayload.count == 8 else {
+            throw KDBXError.crypto("AES-KDF parameters are incomplete.")
         }
+        let originalKDF = KDFParameters(kind: .aes(rounds: readU64(roundsPayload, 0)))
         let baseline = source.makeVault(kdf: originalKDF)
         guard !hasUnsavedEdits(vault, relativeTo: baseline) else {
             throw KDBXError.unsupported("KDBX 3.1 databases are read-only and contain unsaved changes. Create a KDBX 4 copy before editing.")
@@ -379,7 +378,8 @@ public enum KDBX {
         cipher: KDBXOuterCipher = .aes256,
         innerAlgorithm: KDBXInnerStreamAlgorithm = .salsa20,
         compressed: Bool = true,
-        includeHeaderHash: Bool = true
+        includeHeaderHash: Bool = true,
+        headerHashPrefix: String = ""
     ) throws -> Data {
         try packKDBX3Database(
             xml: xml,
@@ -390,7 +390,8 @@ public enum KDBX {
             cipher: cipher,
             innerAlgorithm: innerAlgorithm,
             compressed: compressed,
-            includeHeaderHash: includeHeaderHash
+            includeHeaderHash: includeHeaderHash,
+            headerHashPrefix: headerHashPrefix
         )
     }
 
@@ -431,6 +432,7 @@ public enum KDBX {
         innerAlgorithm: KDBXInnerStreamAlgorithm,
         compressed: Bool,
         includeHeaderHash: Bool,
+        headerHashPrefix: String = "",
         extraHeaderFields: [HeaderField] = [],
         omitFieldTypes: Set<UInt8> = []
     ) throws -> Data {
@@ -471,7 +473,7 @@ public enum KDBX {
             if includeHeaderHash, let root = document.rootElement(), let meta = direct(root, "Meta").first {
                 for existing in direct(meta, "HeaderHash") { existing.detach() }
                 let hashElement = XMLTreeElement(name: "HeaderHash")
-                hashElement.stringValue = sha256(header).base64EncodedString()
+                hashElement.stringValue = headerHashPrefix + sha256(header).base64EncodedString()
                 meta.addChild(hashElement)
             }
             try cryptProtectedValues(in: document, streamKey: protectedStreamKey, algorithm: innerAlgorithm, encrypting: true)

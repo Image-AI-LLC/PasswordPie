@@ -166,7 +166,7 @@ extension VaultSession {
     /// Only a KeePass 2 database that is saved in place. An import is written beside its source, which is never
     /// rewritten.
     static func follows(_ file: OpenedFile) -> Bool {
-        VaultFormat.writesKDBX(file.url) && file.pendingSaveURL == nil && file.vault.fileBaseline != nil && !file.vault.isLegacyKDBX3
+        file.isWritableKDBX && file.pendingSaveURL == nil && file.vault.fileBaseline != nil
     }
 
     private func follow(_ path: String) {

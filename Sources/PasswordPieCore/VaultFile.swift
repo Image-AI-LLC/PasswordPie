@@ -370,6 +370,19 @@ public enum VaultFile {
         #endif
     }
 
+    static func isLegacyKDBX3Header(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        var bytes = [UInt8](repeating: 0, count: 12)
+        data.copyBytes(to: &bytes, count: 12)
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(bytes[offset])
+                | (UInt32(bytes[offset + 1]) << 8)
+                | (UInt32(bytes[offset + 2]) << 16)
+                | (UInt32(bytes[offset + 3]) << 24)
+        }
+        return u32(0) == 0x9AA2D903 && u32(4) == 0xB54BFB67 && (u32(8) & 0xFFFF0000) == 0x00030000
+    }
+
     static func replace(
         _ url: URL,
         with data: Data,
@@ -387,7 +400,8 @@ public enum VaultFile {
         afterCommit: () throws -> Void = {},
         exchange: (URL, URL) -> Int32 = { renamex_np($0.path, $1.path, UInt32(RENAME_SWAP)) },
         exclusiveRename: (URL, URL) -> Int32 = { renamex_np($0.path, $1.path, UInt32(RENAME_EXCL)) },
-        coordinatedWriter: (Int32, Data) throws -> Void = { try writeAll(fd: $0, bytes: $1) }
+        coordinatedWriter: (Int32, Data) throws -> Void = { try writeAll(fd: $0, bytes: $1) },
+        coordinatedReader: (Int32) throws -> Data = { try readAll(fd: $0) }
     ) throws {
         let manager = FileManager.default
         if isSymlink(url) {
@@ -402,6 +416,19 @@ public enum VaultFile {
         }
         if baseline != nil, !exists {
             throw VaultWriteError("The database is no longer on disk.")
+        }
+        let legacyReadOnly = KDBXError.unsupported("KDBX 3.1 databases are read-only. Create a KDBX 4 copy to save changes.")
+        if isLegacyKDBX3Header(data) || expected.isLegacyKDBX3 {
+            throw legacyReadOnly
+        }
+        if let baseline, isLegacyKDBX3Header(baseline) {
+            throw legacyReadOnly
+        }
+        if exists {
+            let existingHeader = try readVaultBytes(at: url, coordinated: backupDirectory != nil, noFollow: true, maxBytes: 12)
+            if isLegacyKDBX3Header(existingHeader) {
+                throw legacyReadOnly
+            }
         }
         if let baseline, keepingSnapshot, try readVaultBytes(at: url, coordinated: backupDirectory != nil, noFollow: true) != baseline {
             throw changedOnDisk
@@ -465,7 +492,8 @@ public enum VaultFile {
                 reference: reference,
                 forMerging: forMerging,
                 recoveryPath: recoveryPath,
-                writer: coordinatedWriter
+                writer: coordinatedWriter,
+                reader: coordinatedReader
             )
             // `temp` stays in `backupDirectory` and is removed by defer.
         } else if createOnly {
@@ -493,9 +521,9 @@ public enum VaultFile {
         }
     }
 
-    static func readVaultBytes(at url: URL, coordinated: Bool, noFollow: Bool = false) throws -> Data {
+    static func readVaultBytes(at url: URL, coordinated: Bool, noFollow: Bool = false, maxBytes: Int? = nil) throws -> Data {
         func readFile(at target: URL) throws -> Data {
-            guard noFollow else {
+            guard noFollow || maxBytes != nil else {
                 return try Data(contentsOf: target)
             }
             let fd = open(target.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
@@ -510,7 +538,7 @@ public enum VaultFile {
             guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
                 throw VaultWriteError("The database path is not a regular file, so nothing was changed.")
             }
-            return try readAll(fd: fd)
+            return try readAll(fd: fd, maxBytes: maxBytes)
         }
         guard coordinated else {
             return try readFile(at: url)
@@ -553,7 +581,8 @@ public enum VaultFile {
         reference: Data?,
         forMerging: Bool,
         recoveryPath: String?,
-        writer: (Int32, Data) throws -> Void
+        writer: (Int32, Data) throws -> Void,
+        reader: (Int32) throws -> Data
     ) throws {
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
@@ -588,8 +617,12 @@ public enum VaultFile {
                     guard fsync(fd) == 0 else {
                         throw VaultWriteError("The database could not be flushed to disk (\(errno)).")
                     }
-                    guard pathMatches(coordinatedURL.path, descriptor: info),
-                          (try? readAll(fd: fd)) == bytes else {
+                    guard pathMatches(coordinatedURL.path, descriptor: info) else {
+                        stillOwnsPath = false
+                        throw changedOnDisk
+                    }
+                    let committed = try reader(fd)
+                    guard committed == bytes else {
                         stillOwnsPath = false
                         throw changedOnDisk
                     }
@@ -612,7 +645,10 @@ public enum VaultFile {
                     guard pathMatches(coordinatedURL.path, descriptor: info) else {
                         throw changedOnDisk
                     }
-                    let original = try readAll(fd: fd)
+                    let original = try reader(fd)
+                    if isLegacyKDBX3Header(original) {
+                        throw KDBXError.unsupported("KDBX 3.1 databases are read-only. Create a KDBX 4 copy to save changes.")
+                    }
                     if let reference, original != reference {
                         throw changedOnDisk
                     }
@@ -621,8 +657,19 @@ public enum VaultFile {
                     }
                     do {
                         try writer(fd, bytes)
-                        guard pathMatches(coordinatedURL.path, descriptor: info),
-                              (try? readAll(fd: fd))?.prefix(bytes.count) == bytes else {
+                        guard pathMatches(coordinatedURL.path, descriptor: info) else {
+                            throw changedOnDisk
+                        }
+                        let writtenNow = try reader(fd)
+                        let expectedNow: Bool
+                        if bytes.count >= original.count {
+                            expectedNow = writtenNow == bytes
+                        } else {
+                            expectedNow = writtenNow.count == original.count
+                                && writtenNow.prefix(bytes.count) == bytes
+                                && writtenNow.suffix(original.count - bytes.count) == original.suffix(original.count - bytes.count)
+                        }
+                        guard expectedNow else {
                             throw changedOnDisk
                         }
                         guard ftruncate(fd, Int64(bytes.count)) == 0 else {
@@ -658,8 +705,11 @@ public enum VaultFile {
                         }
                         throw error
                     }
-                    guard pathMatches(coordinatedURL.path, descriptor: info),
-                          (try? readAll(fd: fd)) == bytes else {
+                    guard pathMatches(coordinatedURL.path, descriptor: info) else {
+                        throw changedOnDisk
+                    }
+                    let committed = try reader(fd)
+                    guard committed == bytes else {
                         throw changedOnDisk
                     }
                 }
@@ -701,16 +751,24 @@ public enum VaultFile {
         throw VaultWriteError("The database could not be created (\(errno)).")
     }
 
-    private static func readAll(fd: Int32) throws -> Data {
+    private static func readAll(fd: Int32, maxBytes: Int? = nil) throws -> Data {
         guard lseek(fd, 0, SEEK_SET) == 0 else {
             throw VaultWriteError("The database could not be read (\(errno)).")
         }
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 65536)
         while true {
+            let toRead: Int
+            if let maxBytes {
+                let remaining = maxBytes - data.count
+                guard remaining > 0 else { return data }
+                toRead = min(buffer.count, remaining)
+            } else {
+                toRead = buffer.count
+            }
             let count = buffer.withUnsafeMutableBytes { raw -> Int in
                 guard let base = raw.baseAddress else { return 0 }
-                return Darwin.read(fd, base, raw.count)
+                return Darwin.read(fd, base, toRead)
             }
             if count > 0 {
                 data.append(buffer, count: count)

@@ -1053,6 +1053,122 @@ final class KDBXCompatTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: legacyURL), legacyBytes)
     }
 
+    func testStrictBase64CRLFAndHeaderHashAndMultiMemberGzip() throws {
+        // 1. CRLF-wrapped base64 attachment in KDBX 3.1 decodes and upgrades losslessly.
+        let payload = Data("crlf-wrapped-attachment-payload-bytes".utf8)
+        let b64 = payload.base64EncodedString()
+        let split = b64.index(b64.startIndex, offsetBy: 12)
+        let wrapped = "\(b64[..<split])&#xD;\n\(b64[split...])"
+        let crlfXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>CRLF</DatabaseName>
+        <Binaries><Binary ID="0" Compressed="False">\(wrapped)</Binary></Binaries></Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>CRLFItem</Value></String>
+        <Binary><Key>note.txt</Key><Value Ref="0"/></Binary></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let crlfLegacyBytes = try KDBX.testingKDBX3Database(xml: crlfXML, password: "secret")
+        let crlfLegacy = try KDBX.load(data: crlfLegacyBytes, password: "secret")
+        XCTAssertEqual(crlfLegacy.attachment(named: "note.txt", of: crlfLegacy.entries[0].id), payload)
+        let crlfUpgradedBytes = try KDBX.upgradeToKDBX4(vault: crlfLegacy, password: "secret", keyFile: nil, kdf: .fastTest)
+        let crlfUpgraded = try KDBX.load(data: crlfUpgradedBytes, password: "secret")
+        XCTAssertEqual(crlfUpgraded.attachment(named: "note.txt", of: crlfUpgraded.entries[0].id), payload)
+
+        // 2. <Meta><HeaderHash> rejects non-base64 garbage instead of ignoring unknown characters.
+        let badHashDB = try KDBX.testingKDBX3Database(
+            xml: try sampleKDBX3XML(headerHashPlaceholder: false),
+            password: "secret",
+            includeHeaderHash: true,
+            headerHashPrefix: "!"
+        )
+        XCTAssertThrowsError(try KDBX.load(data: badHashDB, password: "secret")) { error in
+            guard case KDBXError.crypto = error else {
+                return XCTFail("Expected KDBXError.crypto, got \(error)")
+            }
+        }
+        XCTAssertNil(strictBase64Decode("!AAAA"))
+        XCTAssertNotNil(strictBase64Decode("AA\r\nAA"))
+
+        // 3. Multi-member gzip concatenation, cumulative limit, trailing junk, truncated member, and empty input.
+        let member1 = try gzipCompress(Data("Hello".utf8))
+        let member2 = try gzipCompress(Data("World".utf8))
+        let combined = member1 + member2
+        XCTAssertEqual(try gzipDecompress(combined), Data("HelloWorld".utf8))
+        XCTAssertThrowsError(try gzipDecompress(combined, limit: 8)) { error in
+            XCTAssertEqual(error as? VaultOpenError, VaultOpenError.unsupported("This file is too large to read."))
+        }
+        XCTAssertThrowsError(try gzipDecompress(member1 + Data([0xDE, 0xAD]))) { error in
+            guard case GzipError.failed = error else { return XCTFail("Expected GzipError.failed, got \(error)") }
+        }
+        XCTAssertThrowsError(try gzipDecompress(member1 + Data([0x1F]))) { error in
+            guard case GzipError.failed = error else { return XCTFail("Expected GzipError.failed, got \(error)") }
+        }
+        XCTAssertThrowsError(try gzipDecompress(Data())) { error in
+            guard case GzipError.failed = error else { return XCTFail("Expected GzipError.failed, got \(error)") }
+        }
+
+        // KDBX 3.1 attachment containing concatenated gzip members upgrades losslessly to "HelloWorld".
+        let multiXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>MultiGzip</DatabaseName>
+        <Binaries><Binary ID="0" Compressed="True">\(combined.base64EncodedString())</Binary></Binaries></Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>GzipItem</Value></String>
+        <Binary><Key>msg.txt</Key><Value Ref="0"/></Binary></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let multiLegacy = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: multiXML, password: "secret"), password: "secret")
+        XCTAssertEqual(multiLegacy.attachment(named: "msg.txt", of: multiLegacy.entries[0].id), Data("HelloWorld".utf8))
+        let multiUpgraded = try KDBX.load(data: try KDBX.upgradeToKDBX4(vault: multiLegacy, password: "secret", keyFile: nil, kdf: .fastTest), password: "secret")
+        XCTAssertEqual(multiUpgraded.attachment(named: "msg.txt", of: multiUpgraded.entries[0].id), Data("HelloWorld".utf8))
+
+        // KDBX 3.1 attachment with trailing non-gzip junk fails upgrade rather than silently truncating.
+        let junkXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>JunkGzip</DatabaseName>
+        <Binaries><Binary ID="0" Compressed="True">\((member1 + Data([0xDE, 0xAD])).base64EncodedString())</Binary></Binaries></Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>JunkItem</Value></String>
+        <Binary><Key>msg.txt</Key><Value Ref="0"/></Binary></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let junkLegacy = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: junkXML, password: "secret"), password: "secret")
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: junkLegacy, password: "secret", keyFile: nil, kdf: .fastTest))
+    }
+
+    func testKDBX4IgnoresLegacyMetaBinariesAndPreventsHijack() throws {
+        let legacyPayload = Data("legacy-meta-bytes".utf8)
+        let newPayload = Data("new-v4-bytes".utf8)
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>V4Meta</DatabaseName>
+        <Binaries><Binary ID="0" Compressed="False">\(legacyPayload.base64EncodedString())</Binary></Binaries></Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>LegacyRef</Value></String>
+        <Binary><Key>legacy.bin</Key><Value Ref="0"/></Binary></Entry>
+        <Entry><UUID>\(id("33333333-3333-3333-3333-333333333333"))</UUID><String><Key>Title</Key><Value>Other</Value></String></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let bytes = try KDBX.testingDatabase(xml: xml, password: "secret")
+        var vault = try KDBX.load(data: bytes, password: "secret")
+        let legacyEntryID = try XCTUnwrap(vault.entries.first { $0.title == "LegacyRef" }?.id)
+        let otherIndex = try XCTUnwrap(vault.entries.firstIndex { $0.title == "Other" })
+
+        XCTAssertEqual(vault.preserve?.metaBinaries(), [:])
+        XCTAssertNil(vault.attachment(named: "legacy.bin", of: legacyEntryID))
+        XCTAssertEqual(vault.attachmentNames(of: legacyEntryID), [])
+
+        vault.entries[otherIndex].attachments = [VaultAttachment(name: "new.bin", data: newPayload)]
+        let saved = try KDBX.save(vault: &vault, password: "secret")
+        let reloaded = try KDBX.load(data: saved, password: "secret")
+        XCTAssertEqual(reloaded.preserve?.metaBinaries(), [:])
+        let reloadedOtherID = try XCTUnwrap(reloaded.entries.first { $0.title == "Other" }?.id)
+        let reloadedLegacyID = try XCTUnwrap(reloaded.entries.first { $0.title == "LegacyRef" }?.id)
+        XCTAssertEqual(reloaded.attachment(named: "new.bin", of: reloadedOtherID), newPayload)
+        XCTAssertNotEqual(reloaded.attachment(named: "legacy.bin", of: reloadedLegacyID), legacyPayload)
+    }
+
     private func id(_ uuidString: String) -> String {
         base64UUID(UUID(uuidString: uuidString)!)
     }

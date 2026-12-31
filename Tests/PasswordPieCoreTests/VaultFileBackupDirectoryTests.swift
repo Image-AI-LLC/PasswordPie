@@ -658,6 +658,115 @@ final class VaultFileBackupDirectoryTests: XCTestCase {
     }
     #endif
 
+    func testPublicReplaceRefusesOverwritingKDBX31InPlace() throws {
+        let dir = rootDirectory.appendingPathComponent("refuse-kdbx3-replace", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let legacyXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>Legacy</DatabaseName></Meta>
+        <Root><Group><UUID>\(base64UUID(UUID(uuidString: "11111111-1111-1111-1111-111111111111")!))</UUID><Name>Root</Name>
+        <Entry><UUID>\(base64UUID(UUID(uuidString: "22222222-2222-2222-2222-222222222222")!))</UUID>
+        <String><Key>Title</Key><Value>Alpha</Value></String></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let legacyBytes = try KDBX.testingKDBX3Database(xml: legacyXML, password: "secret")
+        let legacyVault = try KDBX.load(data: legacyBytes, password: "secret")
+        let upgradedBytes = try KDBX.upgradeToKDBX4(vault: legacyVault, password: "secret", keyFile: nil, kdf: .fastTest)
+        let upgradedVault = try KDBX.load(data: upgradedBytes, password: "secret")
+
+        let url = dir.appendingPathComponent("Legacy.kdbx")
+        try legacyBytes.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+
+        for backupDir: URL? in [nil, backupDirectory] {
+            XCTAssertThrowsError(try VaultFile.replace(url, with: upgradedBytes, password: "secret", keyFile: nil, expecting: upgradedVault, backupDirectory: backupDir)) { error in
+                guard case KDBXError.unsupported = error else {
+                    return XCTFail("Expected KDBXError.unsupported, got \(error)")
+                }
+            }
+            XCTAssertThrowsError(try VaultFile.replace(url, with: upgradedBytes, password: "secret", keyFile: nil, expecting: upgradedVault, baseline: legacyBytes, backupDirectory: backupDir)) { error in
+                guard case KDBXError.unsupported = error else {
+                    return XCTFail("Expected KDBXError.unsupported, got \(error)")
+                }
+            }
+            XCTAssertEqual(try Data(contentsOf: url), legacyBytes)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["Legacy.kdbx"])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: VaultFile.snapshotURL(for: url, backupDirectory: backupDir).path))
+        }
+    }
+
+    func testCoordinatedVerificationReadErrorRollsBackAndShrinkTailMismatchDetectsConflict() throws {
+        let dir = rootDirectory.appendingPathComponent("verify-read-and-tail", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("Passwords.kdbx")
+
+        // Ensure original is larger than replacement (incompressible original, fresh smaller replacement) so pre-ftruncate tail semantics are exercised.
+        let incompressible = (0..<24).map { _ in UUID().uuidString }.joined()
+        var v1 = makeVault(name: "LongOriginalDatabase", title: "AlphaLongEntry", password: incompressible)
+        let bytes1 = try KDBX.save(vault: &v1, password: "secret")
+        var v2 = makeVault(name: "Short", title: "Alpha", password: "short")
+        let bytes2 = try KDBX.save(vault: &v2, password: "secret")
+        XCTAssertLessThan(bytes2.count, bytes1.count)
+
+        try bytes1.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+
+        // 1. Pre-ftruncate readAll I/O error must propagate (not changedOnDisk) and roll back to original bytes.
+        var readCount = 0
+        XCTAssertThrowsError(try VaultFile.replace(
+            url,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: true,
+            backupDirectory: backupDirectory,
+            beforeReplace: {},
+            coordinatedWriter: { fd, data in
+                try VaultFile.writeAll(fd: fd, bytes: data)
+            },
+            coordinatedReader: { fd in
+                readCount += 1
+                if readCount == 2 {
+                    throw VaultWriteError("simulated EIO")
+                }
+                return try VaultFile.readVaultBytes(at: url, coordinated: false, noFollow: true)
+            }
+        )) { error in
+            XCTAssertEqual(error as? VaultWriteError, VaultWriteError("simulated EIO"))
+        }
+        XCTAssertEqual(try Data(contentsOf: url), bytes1)
+
+        // 2. Concurrent tail modification beyond bytes2.count when shrinking must be detected as changedOnDisk without truncating.
+        XCTAssertThrowsError(try VaultFile.replace(
+            url,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: true,
+            backupDirectory: backupDirectory,
+            beforeReplace: {},
+            coordinatedWriter: { fd, data in
+                try VaultFile.writeAll(fd: fd, bytes: data)
+                let otherFD = open(url.path, O_RDWR)
+                XCTAssertGreaterThanOrEqual(otherFD, 0)
+                defer { _ = close(otherFD) }
+                let tailOffset = off_t(bytes1.count - 1)
+                XCTAssertEqual(lseek(otherFD, tailOffset, SEEK_SET), tailOffset)
+                var flipped = bytes1[bytes1.count - 1] ^ 0xFF
+                XCTAssertEqual(Darwin.write(otherFD, &flipped, 1), 1)
+            }
+        )) { error in
+            XCTAssertEqual(error as? VaultWriteError, VaultFile.changedOnDisk)
+        }
+        let afterTailRace = try Data(contentsOf: url)
+        XCTAssertEqual(afterTailRace.count, bytes1.count)
+        XCTAssertEqual(afterTailRace[bytes1.count - 1], bytes1[bytes1.count - 1] ^ 0xFF)
+    }
+
     // MARK: - Helpers
 
     private func makeVault(name: String, title: String, password: String) -> Vault {
