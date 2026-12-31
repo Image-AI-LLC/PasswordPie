@@ -36,7 +36,7 @@ func rawInflate(_ source: Data, limit: Int = .max) throws -> Data {
     return try transform(source, stream: &stream, finish: true, inflate: true, limit: limit)
 }
 
-func gzipDecompress(_ source: Data) throws -> Data {
+func gzipDecompress(_ source: Data, limit: Int = 256 * 1024 * 1024) throws -> Data {
     var stream = z_stream()
     let status = inflateInit2_(
         &stream,
@@ -46,7 +46,7 @@ func gzipDecompress(_ source: Data) throws -> Data {
     )
     guard status == Z_OK else { throw GzipError.failed(status) }
     defer { inflateEnd(&stream) }
-    return try transform(source, stream: &stream, finish: true, inflate: true)
+    return try transform(source, stream: &stream, finish: true, inflate: true, limit: limit)
 }
 
 private func transform(_ source: Data, stream: inout z_stream, finish: Bool, inflate: Bool, limit: Int = .max) throws -> Data {
@@ -72,7 +72,7 @@ private func transform(_ source: Data, stream: inout z_stream, finish: Bool, inf
             }
             let produced = chunk - Int(stream.avail_out)
             if produced > 0 {
-                guard output.count + produced <= limit else {
+                guard produced <= limit - output.count else {
                     throw VaultOpenError.unsupported("This file is too large to read.")
                 }
                 output.append(buffer, count: produced)

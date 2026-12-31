@@ -116,8 +116,14 @@ extension VaultFile {
         afterRead: () throws -> Void,
         beforeReplace: () throws -> Void
     ) throws -> VaultFileSave {
+        if vault.isLegacyKDBX3 {
+            throw KDBXError.unsupported("KDBX 3.1 databases are read-only. Create a KDBX 4 copy to save changes.")
+        }
+        if isSymlink(url) {
+            throw VaultWriteError("The database path is a symbolic link, so nothing was changed.")
+        }
         let onDisk: Data?
-        if FileManager.default.fileExists(atPath: url.path) {
+        if pathExistsOrSymlink(url) {
             onDisk = try readVaultBytes(at: url, coordinated: backupDirectory != nil)
         } else {
             onDisk = nil
@@ -215,7 +221,7 @@ extension VaultFile {
             )
         } else {
             // A file that arrived since it was read is not written over: the next round reads it.
-            guard !FileManager.default.fileExists(atPath: url.path) else { throw changedOnDisk }
+            guard !pathExistsOrSymlink(url) else { throw changedOnDisk }
             try replace(
                 url,
                 with: data,
@@ -223,6 +229,7 @@ extension VaultFile {
                 keyFile: keyFile,
                 expecting: written,
                 backupDirectory: backupDirectory,
+                createOnly: true,
                 forMerging: merged,
                 beforeReplace: beforeReplace
             )

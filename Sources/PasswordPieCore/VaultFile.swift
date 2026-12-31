@@ -19,16 +19,45 @@ public enum VaultFile {
         guard let backupDirectory else {
             return url.deletingLastPathComponent()
         }
-        let digest = SHA256.hash(data: Data(url.standardizedFileURL.path.utf8))
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let digest = SHA256.hash(data: Data(resolved.utf8))
         let tag = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
         return backupDirectory.appendingPathComponent(tag, isDirectory: true)
     }
 
     static func ensureBackupFolder(_ folder: URL) throws {
         let manager = FileManager.default
-        if !manager.fileExists(atPath: folder.path) {
-            try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var info = stat()
+        if lstat(folder.path, &info) == 0 {
+            guard (info.st_mode & S_IFMT) == S_IFDIR else {
+                throw VaultWriteError("The backup folder is not a regular directory.")
+            }
+            guard chmod(folder.path, 0o700) == 0 else {
+                throw VaultWriteError("The backup folder permissions could not be restricted (\(errno)).")
+            }
+            return
         }
+        guard errno == ENOENT else {
+            throw VaultWriteError("The backup folder could not be inspected (\(errno)).")
+        }
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard lstat(folder.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
+            throw VaultWriteError("The backup folder is not a regular directory.")
+        }
+        guard chmod(folder.path, 0o700) == 0 else {
+            throw VaultWriteError("The backup folder permissions could not be restricted (\(errno)).")
+        }
+    }
+
+    static func pathExistsOrSymlink(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
+    static func isSymlink(_ url: URL) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return false }
+        return (info.st_mode & S_IFMT) == S_IFLNK
     }
 
     /// `Passwords.kdbx` becomes `Passwords.kdbx.snapshot`, beside the database (or inside `backupDirectory` when given).
@@ -77,12 +106,12 @@ public enum VaultFile {
         )
     }
 
-    static func replace(_ url: URL, with data: Data, password: String, expecting vault: Vault, backupDirectory: URL? = nil) throws {
-        try replace(url, with: data, password: password, keyFile: nil, expecting: vault, backupDirectory: backupDirectory)
+    static func replace(_ url: URL, with data: Data, password: String, expecting vault: Vault) throws {
+        try replace(url, with: data, password: password, keyFile: nil, expecting: vault)
     }
 
-    static func replace(_ url: URL, with data: Data, password: String, expecting vault: Vault, baseline: Data, backupDirectory: URL? = nil) throws {
-        try replace(url, with: data, password: password, keyFile: nil, expecting: vault, baseline: baseline, backupDirectory: backupDirectory)
+    static func replace(_ url: URL, with data: Data, password: String, expecting vault: Vault, baseline: Data) throws {
+        try replace(url, with: data, password: password, keyFile: nil, expecting: vault, baseline: baseline)
     }
 
     /// A non-colliding `Name (KDBX 4).kdbx` path beside a legacy KDBX 3.1 file. Never returns `source` and never
@@ -107,8 +136,8 @@ public enum VaultFile {
         return directory.appendingPathComponent("\(base) (KDBX 4) \(UUID().uuidString).kdbx")
     }
 
-    /// Creates a new lossless KDBX 4 copy of `vault` at `destinationURL`, verifies read-back, and leaves any original
-    /// KDBX 3.1 file untouched. Refuses to overwrite an existing file at `destinationURL`.
+    /// Creates a new lossless KDBX 4 copy of a KDBX 3.1 `vault` at `destinationURL`, verifies read-back, and leaves any
+    /// original KDBX 3.1 file untouched. Refuses to overwrite an existing file or symbolic link at `destinationURL`.
     @discardableResult
     public static func createKDBX4Copy(
         from vault: Vault,
@@ -119,22 +148,51 @@ public enum VaultFile {
         cipher: KDBXOuterCipher? = nil,
         backupDirectory: URL? = nil
     ) throws -> Vault {
+        try createKDBX4Copy(
+            from: vault,
+            to: destinationURL,
+            password: password,
+            keyFile: keyFile,
+            kdf: kdf,
+            cipher: cipher,
+            backupDirectory: backupDirectory,
+            beforeReplace: {}
+        )
+    }
+
+    @discardableResult
+    static func createKDBX4Copy(
+        from vault: Vault,
+        to destinationURL: URL,
+        password: String,
+        keyFile: Data?,
+        kdf: KDFParameters = .default,
+        cipher: KDBXOuterCipher? = nil,
+        backupDirectory: URL? = nil,
+        beforeReplace: () throws -> Void
+    ) throws -> Vault {
         guard writesKDBXFile(destinationURL) else {
             throw VaultWriteError("The upgraded copy must have a .kdbx file extension.")
         }
-        guard !FileManager.default.fileExists(atPath: destinationURL.path) else {
+        guard !pathExistsOrSymlink(destinationURL) else {
             throw VaultWriteError("\(destinationURL.lastPathComponent) already exists, so nothing was overwritten.")
         }
         let data = try KDBX.upgradeToKDBX4(vault: vault, password: password, keyFile: keyFile, kdf: kdf, cipher: cipher)
         var upgraded = try KDBX.load(data: data, password: password, keyFile: keyFile)
-        try replace(
-            destinationURL,
-            with: data,
-            password: password,
-            keyFile: keyFile,
-            expecting: upgraded,
-            backupDirectory: backupDirectory
-        )
+        do {
+            try replace(
+                destinationURL,
+                with: data,
+                password: password,
+                keyFile: keyFile,
+                expecting: upgraded,
+                backupDirectory: backupDirectory,
+                createOnly: true,
+                beforeReplace: beforeReplace
+            )
+        } catch let error as VaultWriteError where error == changedOnDisk {
+            throw VaultWriteError("\(destinationURL.lastPathComponent) already exists, so nothing was overwritten.")
+        }
         upgraded.noteFileContents(data)
         return upgraded
     }
@@ -183,13 +241,32 @@ public enum VaultFile {
         )
         updated.noteFileContents(data)
         vault = updated
-        let stale = removeMergeBackups(of: url, backupDirectory: backupDirectory)
+        var stale = removeMergeBackups(of: url, backupDirectory: backupDirectory)
+        if backupDirectory != nil {
+            stale.append(contentsOf: siblingStaleCopies(of: url))
+        }
         do {
             try refreshSnapshot(of: url, with: data, backupDirectory: backupDirectory)
             return Rekeyed(data: data, snapshotRefreshed: true, staleCopies: stale)
         } catch {
             return Rekeyed(data: data, snapshotRefreshed: false, staleCopies: stale)
         }
+    }
+
+    /// Read-only check for pre-existing sibling backups in `url`'s own directory when `rekey` uses `backupDirectory`.
+    private static func siblingStaleCopies(of url: URL) -> [String] {
+        let parent = url.deletingLastPathComponent()
+        let snapshotName = "\(url.lastPathComponent).snapshot"
+        let prefix = mergeBackupPrefix(for: url)
+        if let listed = try? FileManager.default.contentsOfDirectory(atPath: parent.path) {
+            return listed.filter { $0 == snapshotName || $0.hasPrefix(prefix) }.sorted()
+        }
+        var found: [String] = []
+        if pathExistsOrSymlink(parent.appendingPathComponent(snapshotName)) {
+            found.append(snapshotName)
+        }
+        found.append("\(prefix)*")
+        return found
     }
 
     /// What a key change wrote. `snapshotRefreshed` is false when the `.snapshot` beside the database still holds the
@@ -231,8 +308,8 @@ public enum VaultFile {
         try openRecovering(url: url, password: password, keyFile: keyFile, backupDirectory: backupDirectory, beforeReplace: {})
     }
 
-    static func openRecovering(url: URL, password: String, backupDirectory: URL? = nil) throws -> Vault {
-        try openRecovering(url: url, password: password, keyFile: nil, backupDirectory: backupDirectory)
+    static func openRecovering(url: URL, password: String) throws -> Vault {
+        try openRecovering(url: url, password: password, keyFile: nil)
     }
 
     static func openRecovering(
@@ -295,14 +372,26 @@ public enum VaultFile {
         baseline: Data? = nil,
         keepingSnapshot: Bool = false,
         backupDirectory: URL? = nil,
+        createOnly: Bool = false,
         forMerging: Bool = false,
         beforeSnapshotCommit: () throws -> Void = {},
         beforeReplace: () throws -> Void,
         afterCommit: () throws -> Void = {},
-        exchange: (URL, URL) -> Int32 = { renamex_np($0.path, $1.path, UInt32(RENAME_SWAP)) }
+        exchange: (URL, URL) -> Int32 = { renamex_np($0.path, $1.path, UInt32(RENAME_SWAP)) },
+        exclusiveRename: (URL, URL) -> Int32 = { renamex_np($0.path, $1.path, UInt32(RENAME_EXCL)) },
+        coordinatedWriter: (Int32, Data) throws -> Void = { try writeAll(fd: $0, bytes: $1) }
     ) throws {
         let manager = FileManager.default
-        let exists = manager.fileExists(atPath: url.path)
+        if isSymlink(url) {
+            if createOnly {
+                throw changedOnDisk
+            }
+            throw VaultWriteError("The database path is a symbolic link, so nothing was changed.")
+        }
+        let exists = pathExistsOrSymlink(url)
+        if createOnly, exists {
+            throw changedOnDisk
+        }
         if baseline != nil, !exists {
             throw VaultWriteError("The database is no longer on disk.")
         }
@@ -329,9 +418,10 @@ public enum VaultFile {
         }
         try data.write(to: temp, options: .atomic)
         try restrict(temp)
+        let stagedBytes = try Data(contentsOf: temp)
         let loaded: Vault
         do {
-            loaded = try KDBX.load(data: Data(contentsOf: temp), password: password, keyFile: keyFile)
+            loaded = try KDBX.load(data: stagedBytes, password: password, keyFile: keyFile)
         } catch {
             throw refused(error, existed: exists)
         }
@@ -358,13 +448,18 @@ public enum VaultFile {
                 reference = nil
             }
             try commitCoordinatedInPlace(
-                stagedTemp: temp,
+                bytes: stagedBytes,
                 to: url,
                 exists: exists,
+                createOnly: createOnly,
                 reference: reference,
-                forMerging: forMerging
+                forMerging: forMerging,
+                snapshotPath: snapshotURL(for: url, backupDirectory: backupDirectory).path,
+                writer: coordinatedWriter
             )
             // `temp` stays in `backupDirectory` and is removed by defer.
+        } else if createOnly {
+            try commitCreateOnly(temp: temp, url: url, keepTemp: &consumed, exclusiveRename: exclusiveRename)
         } else if exists {
             let reference = try baseline ?? Data(contentsOf: snapshotURL(for: url))
             if try commitBySwap(temp: temp, url: url, reference: reference, keepTemp: &consumed, exchange: exchange) {
@@ -407,33 +502,91 @@ public enum VaultFile {
         return try readResult.get()
     }
 
-    /// Commits already-verified bytes from `stagedTemp` directly to `url` through `NSFileCoordinator`, without creating
-    /// sibling files in `url.deletingLastPathComponent()` and without cross-device `renamex_np`.
+    /// Commits already-verified bytes directly to `url` through `NSFileCoordinator`, without creating sibling files
+    /// in `url.deletingLastPathComponent()` and without cross-device `renamex_np`.
+    /// New files are created exclusively with `0o600` (`O_CREAT | O_EXCL | O_NOFOLLOW`). Existing files are updated on
+    /// the same open descriptor without upfront `O_TRUNC` and rolled back if writing, truncating, or `fsync` fails; the
+    /// snapshot in `backupDirectory` remains the recovery fallback if rollback itself fails.
     private static func commitCoordinatedInPlace(
-        stagedTemp: URL,
+        bytes: Data,
         to url: URL,
         exists: Bool,
+        createOnly: Bool,
         reference: Data?,
-        forMerging: Bool
+        forMerging: Bool,
+        snapshotPath: String,
+        writer: (Int32, Data) throws -> Void
     ) throws {
-        let verifiedBytes = try Data(contentsOf: stagedTemp)
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
         var writeError: Error?
-        let options: NSFileCoordinator.WritingOptions = forMerging ? .forMerging : .forReplacing
+        let options: NSFileCoordinator.WritingOptions = forMerging ? .forMerging : []
         coordinator.coordinate(writingItemAt: url, options: options, error: &coordinationError) { coordinatedURL in
             do {
-                if exists {
-                    if let reference {
-                        let currentOnDisk = try Data(contentsOf: coordinatedURL)
-                        guard currentOnDisk == reference else {
-                            throw changedOnDisk
-                        }
+                if createOnly || !exists {
+                    let fd = open(coordinatedURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+                    guard fd >= 0 else {
+                        if errno == EEXIST { throw changedOnDisk }
+                        if errno == ELOOP { throw VaultWriteError("The database path is a symbolic link, so nothing was changed.") }
+                        throw VaultWriteError("The database could not be created (\(errno)).")
                     }
-                } else if FileManager.default.fileExists(atPath: coordinatedURL.path) {
-                    throw changedOnDisk
+                    var succeeded = false
+                    defer {
+                        if !succeeded { _ = unlink(coordinatedURL.path) }
+                        _ = close(fd)
+                    }
+                    _ = fchmod(fd, 0o600)
+                    try writer(fd, bytes)
+                    guard fsync(fd) == 0 else {
+                        throw VaultWriteError("The database could not be flushed to disk (\(errno)).")
+                    }
+                    succeeded = true
+                } else {
+                    let fd = open(coordinatedURL.path, O_RDWR | O_NOFOLLOW)
+                    guard fd >= 0 else {
+                        if errno == ELOOP { throw VaultWriteError("The database path is a symbolic link, so nothing was changed.") }
+                        if errno == ENOENT { throw changedOnDisk }
+                        throw VaultWriteError("The database could not be opened for update (\(errno)).")
+                    }
+                    defer { _ = close(fd) }
+                    var info = stat()
+                    guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+                        throw VaultWriteError("The database path is not a regular file, so nothing was changed.")
+                    }
+                    let original = try readAll(fd: fd)
+                    if let reference, original != reference {
+                        throw changedOnDisk
+                    }
+                    guard lseek(fd, 0, SEEK_SET) == 0 else {
+                        throw VaultWriteError("The database could not be rewritten (\(errno)).")
+                    }
+                    do {
+                        try writer(fd, bytes)
+                        guard ftruncate(fd, Int64(bytes.count)) == 0 else {
+                            throw VaultWriteError("The database could not be truncated to its new size (\(errno)).")
+                        }
+                        guard fsync(fd) == 0 else {
+                            throw VaultWriteError("The database could not be flushed to disk (\(errno)).")
+                        }
+                    } catch {
+                        var rollbackOK = lseek(fd, 0, SEEK_SET) == 0
+                        if rollbackOK, bytes.count > original.count {
+                            rollbackOK = ftruncate(fd, Int64(original.count)) == 0
+                        }
+                        if rollbackOK {
+                            do {
+                                try writeAll(fd: fd, bytes: original)
+                                rollbackOK = ftruncate(fd, Int64(original.count)) == 0 && fsync(fd) == 0
+                            } catch {
+                                rollbackOK = false
+                            }
+                        }
+                        if !rollbackOK {
+                            throw VaultWriteError("The database write failed and restoring the previous bytes failed. The previous copy is kept at \(snapshotPath).")
+                        }
+                        throw error
+                    }
                 }
-                try verifiedBytes.write(to: coordinatedURL, options: [])
             } catch {
                 writeError = error
             }
@@ -443,6 +596,73 @@ public enum VaultFile {
         }
         if let coordinationError {
             throw coordinationError
+        }
+    }
+
+    private static func commitCreateOnly(
+        temp: URL,
+        url: URL,
+        keepTemp: inout Bool,
+        exclusiveRename: (URL, URL) -> Int32
+    ) throws {
+        if exclusiveRename(temp, url) == 0 {
+            keepTemp = true
+            return
+        }
+        if errno == EEXIST {
+            throw changedOnDisk
+        }
+        if errno == ENOTSUP || errno == EINVAL {
+            if link(temp.path, url.path) == 0 {
+                // Defer removes `temp`, leaving only the newly linked `url`.
+                return
+            }
+            if errno == EEXIST {
+                throw changedOnDisk
+            }
+            throw VaultWriteError("The database could not be created (\(errno)).")
+        }
+        throw VaultWriteError("The database could not be created (\(errno)).")
+    }
+
+    private static func readAll(fd: Int32) throws -> Data {
+        guard lseek(fd, 0, SEEK_SET) == 0 else {
+            throw VaultWriteError("The database could not be read (\(errno)).")
+        }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return 0 }
+                return Darwin.read(fd, base, raw.count)
+            }
+            if count > 0 {
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                return data
+            } else if errno == EINTR {
+                continue
+            } else {
+                throw VaultWriteError("The database could not be read (\(errno)).")
+            }
+        }
+    }
+
+    static func writeAll(fd: Int32, bytes: Data) throws {
+        guard !bytes.isEmpty else { return }
+        try bytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let count = Darwin.write(fd, base.advanced(by: written), raw.count - written)
+                if count > 0 {
+                    written += count
+                } else if count < 0 && errno == EINTR {
+                    continue
+                } else {
+                    throw VaultWriteError("The database could not be written (\(errno)).")
+                }
+            }
         }
     }
 

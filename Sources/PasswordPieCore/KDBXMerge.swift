@@ -92,6 +92,9 @@ public enum VaultMerge {
     /// process read or wrote. The result keeps `base`'s header, keys, settings and the bytes it was read from, so it is
     /// saved as `base` would be. Changes either model holds that are not in its document yet are part of the merge.
     public static func merge(_ other: Vault, into base: Vault) throws -> (vault: Vault, report: VaultMergeReport) {
+        guard !base.isLegacyKDBX3, !other.isLegacyKDBX3 else {
+            throw VaultMergeError("KDBX 3.1 databases are read-only. Create a KDBX 4 copy before merging.")
+        }
         let target = try settledDocument(of: base)
         let source = try settledDocument(of: other)
         let before = documentDigest(target)

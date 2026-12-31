@@ -215,6 +215,237 @@ final class VaultFileBackupDirectoryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: snapB), bytesB1)
     }
 
+    func testCreateKDBX4CopyCreateOnlyAndPermissions() throws {
+        let legacyXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>Legacy</DatabaseName></Meta><Root><Group><UUID>\(base64UUID(UUID(uuidString: "11111111-1111-1111-1111-111111111111")!))</UUID><Name>Root</Name>
+        <Entry><UUID>\(base64UUID(UUID(uuidString: "22222222-2222-2222-2222-222222222222")!))</UUID><String><Key>Title</Key><Value>One</Value></String><String><Key>Password</Key><Value Protected="True">pw</Value></String></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let legacyBytes = try KDBX.testingKDBX3Database(xml: legacyXML, password: "secret")
+        let legacy = try KDBX.load(data: legacyBytes, password: "secret")
+
+        let sourceURL = readOnlyDirectory.appendingPathComponent("Legacy.kdbx")
+        try legacyBytes.write(to: sourceURL)
+        let first = VaultFile.upgradedKDBX4URL(beside: sourceURL)
+        XCTAssertEqual(first.lastPathComponent, "Legacy (KDBX 4).kdbx")
+        try Data("occupied".utf8).write(to: first)
+        let second = VaultFile.upgradedKDBX4URL(beside: sourceURL)
+        XCTAssertEqual(second.lastPathComponent, "Legacy (KDBX 4) 2.kdbx")
+
+        // Non-.kdbx refused.
+        XCTAssertThrowsError(try VaultFile.createKDBX4Copy(from: legacy, to: readOnlyDirectory.appendingPathComponent("Out.txt"), password: "secret", keyFile: nil, kdf: .fastTest))
+
+        // Existing file refused.
+        XCTAssertThrowsError(try VaultFile.createKDBX4Copy(from: legacy, to: first, password: "secret", keyFile: nil, kdf: .fastTest))
+        XCTAssertEqual(try Data(contentsOf: first), Data("occupied".utf8))
+
+        // Dangling symlink refused without creating target.
+        let missingTarget = rootDirectory.appendingPathComponent("should-not-exist.kdbx")
+        let dangling = readOnlyDirectory.appendingPathComponent("Dangling.kdbx")
+        try FileManager.default.createSymbolicLink(at: dangling, withDestinationURL: missingTarget)
+        XCTAssertThrowsError(try VaultFile.createKDBX4Copy(from: legacy, to: dangling, password: "secret", keyFile: nil, kdf: .fastTest, backupDirectory: backupDirectory))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingTarget.path))
+
+        // Race-arrival file at commit time refused in BOTH backupDirectory == nil and != nil modes.
+        let raceData = Data("raced-in".utf8)
+        for useBackupDir in [false, true] {
+            let dest = readOnlyDirectory.appendingPathComponent("Race-\(useBackupDir).kdbx")
+            XCTAssertThrowsError(try VaultFile.createKDBX4Copy(
+                from: legacy,
+                to: dest,
+                password: "secret",
+                keyFile: nil,
+                kdf: .fastTest,
+                backupDirectory: useBackupDir ? backupDirectory : nil,
+                beforeReplace: {
+                    try raceData.write(to: dest)
+                }
+            ))
+            XCTAssertEqual(try Data(contentsOf: dest), raceData)
+        }
+
+        // Clean coordinated create yields 0600 permissions and zero siblings.
+        let outDir = rootDirectory.appendingPathComponent("coord-create", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let createdURL = outDir.appendingPathComponent("Upgraded.kdbx")
+        let upgraded = try VaultFile.createKDBX4Copy(from: legacy, to: createdURL, password: "secret", keyFile: nil, kdf: .fastTest, backupDirectory: backupDirectory)
+        XCTAssertFalse(upgraded.isLegacyKDBX3)
+        XCTAssertEqual(try mode(createdURL), 0o600)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: outDir.path), ["Upgraded.kdbx"])
+    }
+
+    func testSaveNewFileRefusesDanglingSymlinkAndConcurrentArrival() throws {
+        let fresh = makeVault(name: "Fresh", title: "One", password: "pw")
+        let missingTarget = rootDirectory.appendingPathComponent("target.kdbx")
+        let dangling = readOnlyDirectory.appendingPathComponent("DanglingSave.kdbx")
+        try FileManager.default.createSymbolicLink(at: dangling, withDestinationURL: missingTarget)
+        XCTAssertThrowsError(try VaultFile.save(fresh, to: dangling, password: "secret", keyFile: nil, backupDirectory: backupDirectory))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missingTarget.path))
+
+        // Concurrent arrival between read (onDisk == nil) and commit forces retry and does not overwrite foreign file.
+        let target = readOnlyDirectory.appendingPathComponent("Arrived.kdbx")
+        var arrived = makeVault(name: "Other", title: "Foreign", password: "fpw")
+        let foreignBytes = try KDBX.save(vault: &arrived, password: "secret")
+        var injected = false
+        XCTAssertThrowsError(try VaultFile.save(
+            fresh,
+            to: target,
+            password: "secret",
+            keyFile: nil,
+            backupDirectory: backupDirectory,
+            now: Date(),
+            beforeReplace: {
+                if !injected {
+                    injected = true
+                    try foreignBytes.write(to: target)
+                }
+            }
+        ))
+        XCTAssertEqual(try Data(contentsOf: target), foreignBytes)
+    }
+
+    func testCoordinatedUpdateRejectsSymlinkAndRollsBackOnWriteFailure() throws {
+        let realURL = readOnlyDirectory.appendingPathComponent("Real.kdbx")
+        var v1 = makeVault(name: "V1", title: "Alpha", password: "pw1")
+        let bytes1 = try KDBX.save(vault: &v1, password: "secret")
+        try bytes1.write(to: realURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: realURL.path)
+
+        let linkURL = readOnlyDirectory.appendingPathComponent("Link.kdbx")
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: realURL)
+        var v2 = v1
+        v2.entries[0].password = "pw2"
+        let bytes2 = try KDBX.save(vault: &v2, password: "secret")
+        XCTAssertThrowsError(try VaultFile.replace(linkURL, with: bytes2, password: "secret", keyFile: nil, expecting: v2, backupDirectory: backupDirectory))
+        XCTAssertEqual(try Data(contentsOf: realURL), bytes1)
+
+        // Remove symlink and lock parent dir to 0o555, then simulate partial write failure.
+        try FileManager.default.removeItem(at: linkURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlyDirectory.path)
+        XCTAssertThrowsError(try VaultFile.replace(
+            realURL,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: true,
+            backupDirectory: backupDirectory,
+            beforeReplace: {},
+            coordinatedWriter: { fd, data in
+                let partial = data.prefix(max(1, data.count / 3))
+                try VaultFile.writeAll(fd: fd, bytes: Data(partial))
+                throw VaultWriteError("Simulated disk limit failure.")
+            }
+        ))
+        XCTAssertEqual(try Data(contentsOf: realURL), bytes1, "Failed coordinated update must roll back original bytes")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: readOnlyDirectory.path), ["Real.kdbx"])
+    }
+
+    func testRekeyResolvesSymlinkPathForBackupNamespace() throws {
+        let realDir = rootDirectory.appendingPathComponent("real-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        let linkDir = rootDirectory.appendingPathComponent("link-dir", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: linkDir, withDestinationURL: realDir)
+
+        let realURL = realDir.appendingPathComponent("Passwords.kdbx")
+        let linkURL = linkDir.appendingPathComponent("Passwords.kdbx")
+        try MergeCopy(items: [MergeItem(0xD1, "Bank", password: "old")]).data().write(to: realURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: realURL.path)
+
+        var mine = try VaultFile.openRecovering(url: linkURL, password: "secret", keyFile: nil, backupDirectory: backupDirectory)
+        let mergeBackup = try VaultFile.keepMergeBackup(try XCTUnwrap(mine.fileBaseline), of: linkURL, now: Date(), backupDirectory: backupDirectory)
+        XCTAssertEqual(
+            VaultFile.snapshotURL(for: linkURL, backupDirectory: backupDirectory),
+            VaultFile.snapshotURL(for: realURL, backupDirectory: backupDirectory)
+        )
+
+        let rekeyed = try VaultFile.rekey(
+            realURL,
+            vault: &mine,
+            password: "new-secret",
+            keyFile: nil,
+            baseline: try XCTUnwrap(mine.fileBaseline),
+            backupDirectory: backupDirectory
+        )
+        XCTAssertTrue(rekeyed.snapshotRefreshed)
+        XCTAssertTrue(rekeyed.staleCopies.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mergeBackup.path))
+    }
+
+    func testRekeyWithBackupDirectoryReportsPreExistingSiblingBackups() throws {
+        let url = readOnlyDirectory.appendingPathComponent("Passwords.kdbx")
+        try MergeCopy(items: [MergeItem(0xE1, "Bank", password: "old")]).data().write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        let oldSnapshot = url.appendingPathExtension("snapshot")
+        let oldMerge = readOnlyDirectory.appendingPathComponent("Passwords.kdbx.before-merge-20260101-000000")
+        try Data("old-snap".utf8).write(to: oldSnapshot)
+        try Data("old-merge".utf8).write(to: oldMerge)
+        var mine = try VaultFile.openRecovering(url: url, password: "secret", keyFile: nil, backupDirectory: backupDirectory)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlyDirectory.path)
+
+        let rekeyed = try VaultFile.rekey(
+            url,
+            vault: &mine,
+            password: "new-secret",
+            keyFile: nil,
+            baseline: try XCTUnwrap(mine.fileBaseline),
+            backupDirectory: backupDirectory
+        )
+        XCTAssertTrue(rekeyed.snapshotRefreshed)
+        XCTAssertEqual(rekeyed.staleCopies, ["Passwords.kdbx.before-merge-20260101-000000", "Passwords.kdbx.snapshot"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldSnapshot.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldMerge.path))
+    }
+
+    func testEnsureBackupFolderTightensPermissionsAndRejectsSymlink() throws {
+        let targetURL = readOnlyDirectory.appendingPathComponent("Passwords.kdbx")
+        let folder = VaultFile.backupFolder(for: targetURL, in: backupDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        try VaultFile.ensureBackupFolder(folder)
+        XCTAssertEqual(try mode(folder), 0o700)
+
+        try FileManager.default.removeItem(at: folder)
+        let outside = rootDirectory.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: outside)
+        XCTAssertThrowsError(try VaultFile.ensureBackupFolder(folder))
+    }
+
+    #if os(macOS)
+    func testOpenRecoveringWithBackupDirectoryKeepsDamagedCopyPrivate() throws {
+        let damagedXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>Damaged4</DatabaseName></Meta><Root><Group><UUID>\(base64UUID(UUID(uuidString: "33333333-3333-3333-3333-333333333333")!))</UUID><Name>Root</Name>
+        <Entry><UUID>\(base64UUID(UUID(uuidString: "44444444-4444-4444-4444-444444444444")!))</UUID>
+        <String><Key>Title</Key><Value>Tom & Jerry</Value></String>
+        <String><Key>Password</Key><Value Protected="True">pw</Value></String>
+        </Entry></Group></Root></KeePassFile>
+        """
+        let damagedBytes = try KDBX.testingDatabase(
+            rawXML: Data(damagedXML.utf8),
+            streamKey: Data(repeating: 7, count: 64),
+            password: "secret",
+            innerAlgorithm: .none
+        )
+        let url = readOnlyDirectory.appendingPathComponent("Damaged.kdbx")
+        try damagedBytes.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlyDirectory.path)
+
+        let opened = try VaultFile.openRecovering(url: url, password: "secret", keyFile: nil, backupDirectory: backupDirectory)
+        XCTAssertEqual(opened.entries.first?.title, "Tom & Jerry")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: readOnlyDirectory.path), ["Damaged.kdbx"])
+        let folder = VaultFile.backupFolder(for: url, in: backupDirectory)
+        let damagedCopies = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains(".damaged-") }
+        XCTAssertEqual(damagedCopies.count, 1)
+        XCTAssertEqual(try mode(folder.appendingPathComponent(damagedCopies[0])), 0o600)
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent(damagedCopies[0])), damagedBytes)
+    }
+    #endif
+
     // MARK: - Helpers
 
     private func makeVault(name: String, title: String, password: String) -> Vault {

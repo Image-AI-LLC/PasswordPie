@@ -48,6 +48,9 @@ public enum VaultMove {
     /// changed. Without `keepingHistory` the item's earlier versions and its list of previous passwords stay behind.
     public static func place(_ id: UUID, from source: Vault, into destination: Vault, keepingHistory: Bool, now: Date) throws -> Placed {
         guard source.preserve != nil, destination.preserve != nil else { throw Problem.notADatabase }
+        guard !source.isLegacyKDBX3, !destination.isLegacyKDBX3 else {
+            throw KDBXError.unsupported("KDBX 3.1 databases are read-only. Create a KDBX 4 copy before moving items.")
+        }
         let from = try VaultMerge.settledDocument(of: source)
         let into = try VaultMerge.settledDocument(of: destination)
         if let root = from.rootGroupID(), root == into.rootGroupID() { throw Problem.sameDatabase }
@@ -137,6 +140,9 @@ public enum VaultMove {
     /// item named leave the file with it: one copy of a key file, not a second one nothing points at.
     public static func remove(_ id: UUID, from source: Vault, now: Date) throws -> Vault {
         guard source.preserve != nil else { throw Problem.notADatabase }
+        guard !source.isLegacyKDBX3 else {
+            throw KDBXError.unsupported("KDBX 3.1 databases are read-only. Create a KDBX 4 copy before moving items.")
+        }
         let document = try VaultMerge.settledDocument(of: source)
         let stamp = wholeSecond(now)
         let found = locate(id, in: document)

@@ -70,8 +70,8 @@ public enum KDBX {
     }
 
     /// The key derivation a file asks for, read from the start of the file without deriving anything. Nil when that is
-    /// not a readable KDBX 4 header. Only the first `headerLimit` bytes are looked at, whatever the file's size: a header
-    /// is a few hundred bytes, and nothing in it is trusted before a key has opened the file.
+    /// not a readable KDBX 3.1 or KDBX 4 header. Only the first `headerLimit` bytes are looked at, whatever the file's size:
+    /// a header is a few hundred bytes, and nothing in it is trusted before a key has opened the file.
     public static func kdf(ofHeader data: Data) -> KDFKind? {
         try? kdfOfHeader(data)
     }
@@ -225,10 +225,11 @@ public enum KDBX {
         try save(vault: &vault, password: password, keyFile: nil)
     }
 
-    /// Explicitly upgrades a loaded database (typically KDBX 3.1) to a lossless KDBX 4 byte stream without mutating
-    /// `vault` or touching any original file on disk. Moves `<Meta><Binaries>` into KDBX 4 `InnerPiece.binary`,
-    /// removes `<Meta><Binaries>` and `<Meta><HeaderHash>`, upgrades KDF (default Argon2id) and inner stream
-    /// (ChaCha20), and preserves all unknown XML, history, UUIDs, attachments, and CustomData.
+    /// Explicitly upgrades a loaded KDBX 3.1 database to a lossless KDBX 4 byte stream without mutating `vault` or
+    /// touching any original file on disk. Rejects non-KDBX 3.1 vaults and vaults with unsaved in-memory edits.
+    /// Moves `<Meta><Binaries>` into KDBX 4 `InnerPiece.binary`, removes `<Meta><Binaries>` and `<Meta><HeaderHash>`,
+    /// upgrades KDF (default Argon2id) and inner stream (ChaCha20), and preserves all unknown XML, history, UUIDs,
+    /// attachments, and CustomData.
     public static func upgradeToKDBX4(
         vault: Vault,
         password: String,
@@ -238,6 +239,13 @@ public enum KDBX {
     ) throws -> Data {
         guard let source = vault.preserve else {
             throw KDBXError.crypto("The database document is missing.")
+        }
+        guard source.isLegacyKDBX3 else {
+            throw KDBXError.unsupported("Only KDBX 3.1 databases can be upgraded to KDBX 4.")
+        }
+        let baseline = source.makeVault(kdf: vault.kdf)
+        guard vault == baseline else {
+            throw KDBXError.unsupported("KDBX 3.1 databases are read-only and contain unsaved changes. Create a KDBX 4 copy before editing.")
         }
         let preserve = try source.isolatedCopy()
         try preserve.prepareForKDBX4Upgrade()
@@ -278,15 +286,6 @@ public enum KDBX {
             innerAlgorithm: .chacha20,
             pieces: preserve.pieces
         )
-    }
-
-    static func upgradeToKDBX4(
-        vault: Vault,
-        password: String,
-        kdf: KDFParameters = .default,
-        cipher: KDBXOuterCipher? = nil
-    ) throws -> Data {
-        try upgradeToKDBX4(vault: vault, password: password, keyFile: nil, kdf: kdf, cipher: cipher)
     }
 
     /// Builds a database whose protected values are still plaintext in `xml`, then saves it.
@@ -344,6 +343,59 @@ public enum KDBX {
         compressed: Bool = true,
         includeHeaderHash: Bool = true
     ) throws -> Data {
+        try packKDBX3Database(
+            xml: xml,
+            rawXML: nil,
+            password: password,
+            keyFile: keyFile,
+            rounds: rounds,
+            cipher: cipher,
+            innerAlgorithm: innerAlgorithm,
+            compressed: compressed,
+            includeHeaderHash: includeHeaderHash
+        )
+    }
+
+    /// Packs raw XML bytes into a KDBX 3.1 container for testing header/block/XML edge cases.
+    static func testingKDBX3Database(
+        rawXML: Data,
+        password: String,
+        keyFile: Data? = nil,
+        rounds: UInt64 = 100,
+        cipher: KDBXOuterCipher = .aes256,
+        innerAlgorithm: KDBXInnerStreamAlgorithm = .salsa20,
+        compressed: Bool = true,
+        extraHeaderFields: [HeaderField] = [],
+        omitFieldTypes: Set<UInt8> = []
+    ) throws -> Data {
+        try packKDBX3Database(
+            xml: nil,
+            rawXML: rawXML,
+            password: password,
+            keyFile: keyFile,
+            rounds: rounds,
+            cipher: cipher,
+            innerAlgorithm: innerAlgorithm,
+            compressed: compressed,
+            includeHeaderHash: false,
+            extraHeaderFields: extraHeaderFields,
+            omitFieldTypes: omitFieldTypes
+        )
+    }
+
+    private static func packKDBX3Database(
+        xml: String?,
+        rawXML: Data?,
+        password: String,
+        keyFile: Data?,
+        rounds: UInt64,
+        cipher: KDBXOuterCipher,
+        innerAlgorithm: KDBXInnerStreamAlgorithm,
+        compressed: Bool,
+        includeHeaderHash: Bool,
+        extraHeaderFields: [HeaderField] = [],
+        omitFieldTypes: Set<UInt8> = []
+    ) throws -> Data {
         let masterSeed = random(32)
         let transformSeed = random(32)
         let iv = random(cipher.ivSize)
@@ -351,7 +403,7 @@ public enum KDBX {
         let streamStartBytes = random(32)
         var roundsData = Data()
         appendU64(rounds, to: &roundsData)
-        let fields = [
+        var fields = [
             HeaderField(type: 2, payload: cipher.uuid),
             HeaderField(type: 3, payload: le(compressed ? UInt32(1) : UInt32(0))),
             HeaderField(type: 4, payload: masterSeed),
@@ -360,9 +412,10 @@ public enum KDBX {
             HeaderField(type: 7, payload: iv),
             HeaderField(type: 8, payload: protectedStreamKey),
             HeaderField(type: 9, payload: streamStartBytes),
-            HeaderField(type: 10, payload: le(innerAlgorithm.id)),
-            HeaderField(type: 0, payload: Data([0x0d, 0x0a, 0x0d, 0x0a]))
-        ]
+            HeaderField(type: 10, payload: le(innerAlgorithm.id))
+        ].filter { !omitFieldTypes.contains($0.type) }
+        fields.append(contentsOf: extraHeaderFields)
+        fields.append(HeaderField(type: 0, payload: Data([0x0d, 0x0a, 0x0d, 0x0a])))
         var header = Data()
         appendU32(0x9AA2D903, to: &header)
         appendU32(0xB54BFB67, to: &header)
@@ -372,15 +425,22 @@ public enum KDBX {
             appendU16(UInt16(field.payload.count), to: &header)
             header.append(field.payload)
         }
-        let document = try parseKDBXDocument(xml: xml)
-        if includeHeaderHash, let root = document.rootElement(), let meta = direct(root, "Meta").first {
-            for existing in direct(meta, "HeaderHash") { existing.detach() }
-            let hashElement = XMLTreeElement(name: "HeaderHash")
-            hashElement.stringValue = sha256(header).base64EncodedString()
-            meta.addChild(hashElement)
+        let xmlBytes: Data
+        if let rawXML {
+            xmlBytes = rawXML
+        } else if let xml {
+            let document = try parseKDBXDocument(xml: xml)
+            if includeHeaderHash, let root = document.rootElement(), let meta = direct(root, "Meta").first {
+                for existing in direct(meta, "HeaderHash") { existing.detach() }
+                let hashElement = XMLTreeElement(name: "HeaderHash")
+                hashElement.stringValue = sha256(header).base64EncodedString()
+                meta.addChild(hashElement)
+            }
+            try cryptProtectedValues(in: document, streamKey: protectedStreamKey, algorithm: innerAlgorithm, encrypting: true)
+            xmlBytes = escapingCarriageReturns(document.xmlData())
+        } else {
+            xmlBytes = Data()
         }
-        try cryptProtectedValues(in: document, streamKey: protectedStreamKey, algorithm: innerAlgorithm, encrypting: true)
-        let xmlBytes = escapingCarriageReturns(document.xmlData())
         let payload = compressed ? try gzipCompress(xmlBytes) : xmlBytes
         var plain = Data()
         plain.append(streamStartBytes)
@@ -524,9 +584,6 @@ private func saveGenerated(vault: inout Vault, composite: Data) throws -> Data {
 
 private func savePreserved(vault: inout Vault, composite: Data) throws -> Data {
     guard let source = vault.preserve else { throw KDBXError.crypto("The database document is missing.") }
-    if source.isLegacyKDBX3 {
-        throw KDBXError.unsupported("KDBX 3.1 databases are read-only. Create a KDBX 4 copy to save changes.")
-    }
     guard let outerCipher = source.outerCipher else {
         throw KDBXError.unsupported("This database uses an unsupported outer cipher.")
     }
@@ -791,17 +848,19 @@ private func parseOuterV3(_ data: Data, version: UInt32) throws -> OuterFileV3 {
         case 2:
             cipher = payload
         case 3:
-            if payload.count >= 4 {
-                compressed = readU32(payload, 0) != 0
+            guard payload.count == 4 else {
+                throw KDBXError.crypto("The compression flag is malformed.")
             }
+            compressed = readU32(payload, 0) != 0
         case 4:
             masterSeed = payload
         case 5:
             transformSeed = payload
         case 6:
-            if payload.count >= 8 {
-                transformRounds = readU64(payload, 0)
+            guard payload.count == 8 else {
+                throw KDBXError.crypto("AES-KDF rounds are malformed.")
             }
+            transformRounds = readU64(payload, 0)
         case 7:
             iv = payload
         case 8:
@@ -809,9 +868,10 @@ private func parseOuterV3(_ data: Data, version: UInt32) throws -> OuterFileV3 {
         case 9:
             streamStartBytes = payload
         case 10:
-            if payload.count >= 4 {
-                innerStreamID = readU32(payload, 0)
+            guard payload.count == 4 else {
+                throw KDBXError.crypto("The inner stream algorithm is malformed.")
             }
+            innerStreamID = readU32(payload, 0)
         default:
             break
         }
@@ -833,7 +893,10 @@ private func parseOuterV3(_ data: Data, version: UInt32) throws -> OuterFileV3 {
     guard streamStartBytes.count == 32 else {
         throw KDBXError.crypto("The header is missing StreamStartBytes.")
     }
-    let algorithm = try KDBXInnerStreamAlgorithm(id: innerStreamID ?? 0)
+    guard let innerStreamID else {
+        throw KDBXError.crypto("The inner stream algorithm is missing.")
+    }
+    let algorithm = try KDBXInnerStreamAlgorithm(id: innerStreamID)
     if algorithm != .none, protectedStreamKey.isEmpty {
         throw KDBXError.crypto("The protected stream key is missing.")
     }
@@ -1141,7 +1204,9 @@ private func splitInner(_ data: Data) throws -> SplitInner {
                 throw KDBXError.crypto("The inner stream algorithm is missing.")
             }
             let algorithm = try KDBXInnerStreamAlgorithm(id: id)
-            if algorithm != .none, streamKey.isEmpty {
+            if algorithm == .chacha20, streamKey.count != 64 {
+                throw KDBXError.crypto("The inner stream key is missing or the wrong length.")
+            } else if algorithm != .none, streamKey.isEmpty {
                 throw KDBXError.crypto("The inner stream key is missing.")
             }
             return SplitInner(algorithm: algorithm, streamKey: streamKey, pieces: pieces, xml: Data(data.suffix(from: offset)))

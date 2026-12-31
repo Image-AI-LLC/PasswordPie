@@ -52,7 +52,7 @@ final class KDBXPreserve: @unchecked Sendable {
     }
 
     var outerCipher: KDBXOuterCipher? {
-        guard let uuid = headerFields.first(where: { $0.type == 2 })?.payload else { return nil }
+        guard let uuid = headerFields.last(where: { $0.type == 2 })?.payload else { return nil }
         return KDBXOuterCipher(uuid: uuid)
     }
 
@@ -255,6 +255,7 @@ final class KDBXPreserve: @unchecked Sendable {
     private func metaBinaries() -> [String: Data] {
         guard let file = document.rootElement(), let meta = direct(file, "Meta").first else { return [:] }
         var found: [String: Data] = [:]
+        var remaining = 256 * 1024 * 1024
         for binaries in direct(meta, "Binaries") {
             for binary in direct(binaries, "Binary") {
                 guard let id = binary.attribute(forName: "ID")?.stringValue, !id.isEmpty else { continue }
@@ -267,7 +268,9 @@ final class KDBXPreserve: @unchecked Sendable {
                     raw = decoded
                 }
                 let compressed = binary.attribute(forName: "Compressed")?.stringValue?.lowercased() == "true"
-                guard let bytes = compressed ? try? gzipDecompress(raw) : raw else { continue }
+                guard let bytes = compressed ? try? gzipDecompress(raw, limit: remaining) : raw,
+                      bytes.count <= remaining else { continue }
+                remaining -= bytes.count
                 found[id] = bytes
             }
         }
@@ -309,12 +312,21 @@ final class KDBXPreserve: @unchecked Sendable {
         guard let root = document.rootElement() else {
             throw KDBXError.xml("The database XML has no root.")
         }
+        var sawMetaBinaries = false
+        var idMap: [String: Int] = [:]
         if let meta = direct(root, "Meta").first {
-            var idMap: [String: Int] = [:]
+            var remaining = 256 * 1024 * 1024
             var nextIndex = binaryPayloads.count
             for binaries in direct(meta, "Binaries") {
+                sawMetaBinaries = true
+                guard binaryPayloads.isEmpty else {
+                    throw KDBXError.unsupported("Cannot upgrade a database that mixes KDBX 3.1 Meta/Binaries with KDBX 4 inner binaries.")
+                }
                 for binary in direct(binaries, "Binary") {
                     let id = binary.attribute(forName: "ID")?.stringValue ?? ""
+                    if !id.isEmpty, idMap[id] != nil {
+                        throw KDBXError.crypto("Duplicate binary ID '\(id)' in Meta/Binaries.")
+                    }
                     let text = (binary.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     let raw: Data
                     if text.isEmpty {
@@ -326,7 +338,11 @@ final class KDBXPreserve: @unchecked Sendable {
                         raw = decoded
                     }
                     let isCompressed = binary.attribute(forName: "Compressed")?.stringValue?.lowercased() == "true"
-                    let payload = isCompressed ? try gzipDecompress(raw) : raw
+                    let payload = isCompressed ? try gzipDecompress(raw, limit: remaining) : raw
+                    guard payload.count <= remaining else {
+                        throw VaultOpenError.unsupported("This file is too large to read.")
+                    }
+                    remaining -= payload.count
                     pieces.append(.binary(flags: 0x01, data: payload))
                     if !id.isEmpty {
                         idMap[id] = nextIndex
@@ -335,17 +351,25 @@ final class KDBXPreserve: @unchecked Sendable {
                 }
                 binaries.detach()
             }
-            if !idMap.isEmpty {
-                walkElements(root) { element in
-                    guard element.name == "Value", element.parent?.name == "Binary",
-                          let refAttr = element.attribute(forName: "Ref"),
-                          let oldRef = refAttr.stringValue,
-                          let newIndex = idMap[oldRef] else { return }
-                    refAttr.stringValue = String(newIndex)
-                }
-            }
             for headerHash in direct(meta, "HeaderHash") {
                 headerHash.detach()
+            }
+        }
+        if sawMetaBinaries || isLegacyKDBX3 {
+            var missingRef: String?
+            walkElements(root) { element in
+                guard missingRef == nil,
+                      element.name == "Value", element.parent?.name == "Binary",
+                      let refAttr = element.attribute(forName: "Ref"),
+                      let oldRef = refAttr.stringValue else { return }
+                guard let newIndex = idMap[oldRef] else {
+                    missingRef = oldRef
+                    return
+                }
+                refAttr.stringValue = String(newIndex)
+            }
+            if let missingRef {
+                throw KDBXError.crypto("An entry references missing binary ID '\(missingRef)'.")
             }
         }
         convertISO8601TimestampsToBinary(in: root)
@@ -359,14 +383,54 @@ final class KDBXPreserve: @unchecked Sendable {
             "DatabaseNameChanged", "DatabaseDescriptionChanged", "DefaultUserNameChanged",
             "MasterKeyChanged", "RecycleBinChanged", "SettingsChanged"
         ]
+        func isUnderRoot(_ node: XMLTreeNode) -> Bool {
+            var cursor = node.parent
+            while let current = cursor {
+                guard let currentName = current.name else { return false }
+                if currentName == "Root" {
+                    return current.parent?.name == "KeePassFile"
+                }
+                guard currentName == "Group" || currentName == "Entry" || currentName == "History" else {
+                    return false
+                }
+                cursor = current.parent
+            }
+            return false
+        }
+        func isKeePassTimestamp(_ element: XMLTreeElement) -> Bool {
+            guard let name = element.name, let parent = element.parent, let parentName = parent.name else { return false }
+            let grand = parent.parent
+            let grandName = grand?.name
+            let greatGrandName = grand?.parent?.name
+            if parentName == "Meta", grandName == "KeePassFile", metaTimeChildren.contains(name) {
+                return true
+            }
+            if name == "LastModificationTime", parentName == "Icon", grandName == "CustomIcons",
+               greatGrandName == "Meta", grand?.parent?.parent?.name == "KeePassFile" {
+                return true
+            }
+            if name == "DeletionTime", parentName == "DeletedObject", grandName == "DeletedObjects",
+               greatGrandName == "Root", grand?.parent?.parent?.name == "KeePassFile" {
+                return true
+            }
+            if parentName == "Times", timesChildren.contains(name),
+               let owner = grand, owner.name == "Entry" || owner.name == "Group",
+               isUnderRoot(owner) {
+                return true
+            }
+            if name == "LastModificationTime", parentName == "Item", grandName == "CustomData",
+               let owner = grand?.parent {
+                if owner.name == "Meta", owner.parent?.name == "KeePassFile" {
+                    return true
+                }
+                if (owner.name == "Entry" || owner.name == "Group") && isUnderRoot(owner) {
+                    return true
+                }
+            }
+            return false
+        }
         walkElements(root) { element in
-            guard let name = element.name, let parentName = element.parent?.name else { return }
-            let isTimestamp =
-                (parentName == "Times" && timesChildren.contains(name))
-                || (parentName == "Meta" && metaTimeChildren.contains(name))
-                || (parentName == "DeletedObject" && name == "DeletionTime")
-                || ((parentName == "Icon" || parentName == "Item") && name == "LastModificationTime")
-            guard isTimestamp else { return }
+            guard isKeePassTimestamp(element) else { return }
             let text = (element.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, text.contains("-") || text.contains(":"), let date = parseTime(text) else { return }
             element.stringValue = formatTime(date, like: nil)
@@ -916,7 +980,7 @@ final class KDBXPreserve: @unchecked Sendable {
             }
         }
         let payloads = binaryPayloads
-        let inlineMeta = metaBinaries()
+        var inlineMeta: [String: Data]?
         for binary in direct(entry, "Binary") {
             let key = direct(binary, "Key").first?.stringValue ?? ""
             size += key.utf8.count
@@ -924,8 +988,15 @@ final class KDBXPreserve: @unchecked Sendable {
             if let ref = value.attribute(forName: "Ref")?.stringValue {
                 if let index = Int(ref), payloads.indices.contains(index) {
                     size += payloads[index].count
-                } else if let data = inlineMeta[ref] {
-                    size += data.count
+                } else {
+                    let resolved = inlineMeta ?? {
+                        let loaded = metaBinaries()
+                        inlineMeta = loaded
+                        return loaded
+                    }()
+                    if let data = resolved[ref] {
+                        size += data.count
+                    }
                 }
             } else if !isInnerProtected(value) {
                 let text = (value.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1187,8 +1258,6 @@ func cryptProtectedValues(
     algorithm: KDBXInnerStreamAlgorithm = .chacha20,
     encrypting: Bool
 ) throws {
-    guard algorithm != .none else { return }
-    guard let root = document.rootElement() else { return }
     var chacha: ChaCha20?
     var salsa: Salsa20?
     switch algorithm {
@@ -1200,6 +1269,7 @@ func cryptProtectedValues(
         let parts = sha512SplitKey(protectedStreamKey: streamKey)
         chacha = ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0)
     }
+    guard let root = document.rootElement() else { return }
     func xorStream(_ input: Data) -> Data {
         if var c = chacha {
             let out = c.xor(input)

@@ -1,4 +1,3 @@
-import CommonCrypto
 import CryptoKit
 import Foundation
 @testable import PasswordPieCore
@@ -339,8 +338,14 @@ final class KDBXCompatTests: XCTestCase {
         <String><Key>Password</Key><Value Protected="True">pw</Value></String>
         </Entry></Group></Root></KeePassFile>
         """
-        // Build a KDBX 3.1 file with unescaped `&` directly (bypassing XML parser).
-        let bytes = try buildRawKDBX3(xmlData: Data(damagedXML.utf8), password: "secret")
+        let bytes = try KDBX.testingKDBX3Database(
+            rawXML: Data(damagedXML.utf8),
+            password: "secret",
+            rounds: 10,
+            cipher: .twofish,
+            innerAlgorithm: .none,
+            compressed: false
+        )
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kdbx3-recover-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -532,98 +537,292 @@ final class KDBXCompatTests: XCTestCase {
         """
     }
 
-    private func buildRawKDBX3(xmlData: Data, password: String) throws -> Data {
-        // Use testingKDBX3Database with a placeholder, or pack raw XML with InnerRandomStreamID = 0 (None)
-        // so damaged XML bytes can be stored verbatim without XML parsing first.
-        let masterSeed = Data(repeating: 0x11, count: 32)
-        let transformSeed = Data(repeating: 0x22, count: 32)
-        let iv = Data(repeating: 0x33, count: 16)
-        let streamStart = Data(repeating: 0x44, count: 32)
-        var roundsData = Data()
-        var r: UInt64 = 10
-        withUnsafeBytes(of: &r) { roundsData.append(contentsOf: $0) }
-        var compData = Data()
-        var c: UInt32 = 0
-        withUnsafeBytes(of: &c) { compData.append(contentsOf: $0) }
-        var irsData = Data()
-        var irs: UInt32 = 0
-        withUnsafeBytes(of: &irs) { irsData.append(contentsOf: $0) }
+    func testTwofishSliceSafetyAndInvalidPadding() throws {
+        let rawKey = Data([0xAA, 0xBB]) + Data(repeating: 0x11, count: 32) + Data([0xCC])
+        let keySlice = rawKey[2..<34]
+        let rawIV = Data([0xEE]) + Data(repeating: 0x22, count: 16) + Data([0xFF])
+        let ivSlice = rawIV[1..<17]
+        let rawPlain = Data([0x01, 0x02, 0x03]) + Data("Twofish slice payload!".utf8) + Data([0x04])
+        let plainSlice = rawPlain[3..<(rawPlain.count - 1)]
 
-        func appendU16LE(_ v: UInt16, to d: inout Data) {
-            d.append(UInt8(v & 0xff))
-            d.append(UInt8(v >> 8))
-        }
-        func appendU32LE(_ v: UInt32, to d: inout Data) {
-            d.append(UInt8(v & 0xff))
-            d.append(UInt8((v >> 8) & 0xff))
-            d.append(UInt8((v >> 16) & 0xff))
-            d.append(UInt8((v >> 24) & 0xff))
-        }
+        let encrypted = try Twofish.cbcEncrypt(plainSlice, key: keySlice, iv: ivSlice)
+        let wrapped = Data([0x99]) + encrypted + Data([0x88])
+        let cipherSlice = wrapped[1..<(wrapped.count - 1)]
+        XCTAssertEqual(try Twofish.cbcDecrypt(cipherSlice, key: keySlice, iv: ivSlice), Data(plainSlice))
 
-        var header = Data()
-        appendU32LE(0x9AA2D903, to: &header)
-        appendU32LE(0xB54BFB67, to: &header)
-        appendU32LE(0x00030001, to: &header)
-        let fields: [(UInt8, Data)] = [
-            (2, KDBXOuterCipher.twofish.uuid),
-            (3, compData),
-            (4, masterSeed),
-            (5, transformSeed),
-            (6, roundsData),
-            (7, iv),
-            (9, streamStart),
-            (10, irsData),
-            (0, Data([0x0d, 0x0a, 0x0d, 0x0a]))
-        ]
-        for (type, payload) in fields {
-            header.append(type)
-            appendU16LE(UInt16(payload.count), to: &header)
-            header.append(payload)
-        }
-        var plain = streamStart
-        appendU32LE(0, to: &plain)
-        plain.append(Data(SHA256.hash(data: xmlData)))
-        appendU32LE(UInt32(xmlData.count), to: &plain)
-        plain.append(xmlData)
-        appendU32LE(1, to: &plain)
-        plain.append(Data(repeating: 0, count: 32))
-        appendU32LE(0, to: &plain)
+        let blockInput = Data([0x00]) + Data(repeating: 0x42, count: 16)
+        XCTAssertEqual(
+            Twofish.encryptBlock(blockInput[1..<17], key: keySlice),
+            Twofish.encryptBlock(Data(repeating: 0x42, count: 16), key: Data(keySlice))
+        )
 
-        // Transform composite key using 10 rounds of AES-ECB via KDBX.testingKDBX3Database? No, we can derive directly via CommonCrypto or just use KDBX.testingKDBX3Database with Twofish & rounds=10?
-        // Actually we can just use Twofish outer cipher + 0-round? No, rounds must be > 0. Let's use AES-KDF directly via CommonCrypto!
-        let comp = try compositeKey(password: password, keyFile: nil)
-        let transformed = try aesKDF(comp, seed: transformSeed, rounds: 10)
-        let key = Data(SHA256.hash(data: masterSeed + transformed))
-        let ct = try Twofish.cbcEncrypt(plain, key: key, iv: iv)
-        return header + ct
+        // Malformed padding length (0) and mismatched padding byte must both be rejected.
+        var badZeroPad = encrypted
+        badZeroPad[badZeroPad.count - 1] = 0
+        XCTAssertThrowsError(try Twofish.cbcDecrypt(badZeroPad, key: Data(keySlice), iv: Data(ivSlice)))
+        var badMismatch = try Twofish.cbcEncrypt(Data("123456789012345".utf8), key: Data(keySlice), iv: Data(ivSlice))
+        badMismatch[badMismatch.count - 2] ^= 0xFF
+        XCTAssertThrowsError(try Twofish.cbcDecrypt(badMismatch, key: Data(keySlice), iv: Data(ivSlice)))
     }
 
-    private func aesKDF(_ composite: Data, seed: Data, rounds: Int) throws -> Data {
-        var block = composite
-        for _ in 0..<rounds {
-            let outCount = block.count
-            var out = Data(count: outCount)
-            var written = 0
-            let status = block.withUnsafeBytes { inPtr in
-                seed.withUnsafeBytes { keyPtr in
-                    out.withUnsafeMutableBytes { outPtr in
-                        CCCrypt(
-                            CCOperation(kCCEncrypt),
-                            CCAlgorithm(kCCAlgorithmAES),
-                            CCOptions(kCCOptionECBMode),
-                            keyPtr.baseAddress, seed.count,
-                            nil,
-                            inPtr.baseAddress, block.count,
-                            outPtr.baseAddress, outCount,
-                            &written
-                        )
-                    }
-                }
-            }
-            XCTAssertEqual(status, CCCryptorStatus(kCCSuccess))
-            block = out
+    func testGzipDecompressLimitEnforced() throws {
+        let compressed = try gzipCompress(Data(repeating: 0x41, count: 4096))
+        XCTAssertEqual(try gzipDecompress(compressed, limit: 4096).count, 4096)
+        XCTAssertThrowsError(try gzipDecompress(compressed, limit: 1024)) { error in
+            XCTAssertEqual(error as? VaultOpenError, VaultOpenError.unsupported("This file is too large to read."))
         }
-        return Data(SHA256.hash(data: block))
+    }
+
+    private func sampleKDBX3XML(headerHashPlaceholder: Bool) throws -> String {
+        let base = try richKDBX3XML(
+            compressedAttachment: Data("compressed-bytes".utf8),
+            plainAttachment: Data("plain-bytes".utf8),
+            historyAttachment: Data("history-bytes".utf8)
+        )
+        guard headerHashPlaceholder else { return base }
+        return base.replacingOccurrences(of: "<Meta>", with: "<Meta><HeaderHash></HeaderHash>")
+    }
+
+    func testParseOuterV3RequiresInnerRandomStreamID() throws {
+        let xml = try sampleKDBX3XML(headerHashPlaceholder: false)
+        let missing = try KDBX.testingKDBX3Database(
+            rawXML: Data(xml.utf8),
+            password: "secret",
+            innerAlgorithm: .none,
+            compressed: false,
+            omitFieldTypes: [10]
+        )
+        XCTAssertThrowsError(try KDBX.load(data: missing, password: "secret"))
+
+        let truncated = try KDBX.testingKDBX3Database(
+            rawXML: Data(xml.utf8),
+            password: "secret",
+            innerAlgorithm: .none,
+            compressed: false,
+            extraHeaderFields: [HeaderField(type: 10, payload: Data([0x02, 0x00]))],
+            omitFieldTypes: [10]
+        )
+        XCTAssertThrowsError(try KDBX.load(data: truncated, password: "secret"))
+    }
+
+    func testDuplicateHeaderCipherUsesLastField() throws {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>DupCipher</DatabaseName></Meta><Root><Group><UUID>\(id("10101010-1010-1010-1010-101010101010"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("20202020-2020-2020-2020-202020202020"))</UUID><String><Key>Title</Key><Value>Item</Value></String><String><Key>Password</Key><Value Protected="True">pw</Value></String></Entry>
+        </Group></Root></KeePassFile>
+        """
+        // Construct a KDBX 4 vault whose header has [AES-256, ChaCha20] (last wins -> ChaCha20).
+        var built = try KDBX.testingDatabase(
+            xml: xml,
+            password: "secret",
+            cipher: .chacha20
+        )
+        var loaded = try KDBX.load(data: built, password: "secret")
+        let preserve = try XCTUnwrap(loaded.preserve)
+        preserve.headerFields.insert(HeaderField(type: 2, payload: KDBXOuterCipher.aes256.uuid), at: 0)
+        XCTAssertEqual(preserve.outerCipher, .chacha20)
+        built = try KDBX.save(vault: &loaded, password: "secret")
+        let reopened = try KDBX.load(data: built, password: "secret")
+        XCTAssertEqual(reopened.preserve?.outerCipher, .chacha20)
+        XCTAssertEqual(reopened.entries.first?.password, "pw")
+    }
+
+    func testKDBX31HeaderHashMismatchAndHashedBlockTamperRejected() throws {
+        let xml = try sampleKDBX3XML(headerHashPlaceholder: true)
+            .replacingOccurrences(
+                of: "<HeaderHash></HeaderHash>",
+                with: "<HeaderHash>\(Data(repeating: 0xAA, count: 32).base64EncodedString())</HeaderHash>"
+            )
+        let badHeaderHash = try KDBX.testingKDBX3Database(
+            xml: xml,
+            password: "secret",
+            includeHeaderHash: false
+        )
+        XCTAssertThrowsError(try KDBX.load(data: badHeaderHash, password: "secret"))
+
+        let good = try KDBX.testingKDBX3Database(xml: try sampleKDBX3XML(headerHashPlaceholder: false), password: "secret")
+        var tampered = good
+        tampered[tampered.count - 5] ^= 0xFF
+        XCTAssertThrowsError(try KDBX.load(data: tampered, password: "secret"))
+    }
+
+    func testKDBX31UpgradeRejectsInvalidBinaryReferencesAndMixes() throws {
+        let baseMeta = "<Meta><DatabaseName>BadRefs</DatabaseName>"
+        let groupHeader = "<Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>"
+        let liveDanglingXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile>\(baseMeta)<Binaries><Binary ID="5">\(Data("five".utf8).base64EncodedString())</Binary></Binaries></Meta>\(groupHeader)
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Live</Value></String><Binary><Key>ghost.bin</Key><Value Ref="0"/></Binary></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let liveDangling = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: liveDanglingXML, password: "secret"), password: "secret")
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: liveDangling, password: "secret", keyFile: nil, kdf: .fastTest))
+
+        let histDanglingXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile>\(baseMeta)<Binaries><Binary ID="5">\(Data("five".utf8).base64EncodedString())</Binary></Binaries></Meta>\(groupHeader)
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Hist</Value></String>
+        <History><Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Old</Value></String><Binary><Key>old.bin</Key><Value Ref="0"/></Binary></Entry></History>
+        </Entry></Group></Root></KeePassFile>
+        """
+        let histDangling = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: histDanglingXML, password: "secret"), password: "secret")
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: histDangling, password: "secret", keyFile: nil, kdf: .fastTest))
+
+        let emptyPoolXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile>\(baseMeta)<Binaries/></Meta>\(groupHeader)
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>EmptyPool</Value></String><Binary><Key>missing.bin</Key><Value Ref="0"/></Binary></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let emptyPool = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: emptyPoolXML, password: "secret"), password: "secret")
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: emptyPool, password: "secret", keyFile: nil, kdf: .fastTest))
+
+        let duplicateIDXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile>\(baseMeta)<Binaries><Binary ID="0">\(Data("a".utf8).base64EncodedString())</Binary><Binary ID="0">\(Data("b".utf8).base64EncodedString())</Binary></Binaries></Meta>\(groupHeader)
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Dup</Value></String><Binary><Key>a.bin</Key><Value Ref="0"/></Binary></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let duplicateID = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: duplicateIDXML, password: "secret"), password: "secret")
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: duplicateID, password: "secret", keyFile: nil, kdf: .fastTest))
+
+        // Mixed KDBX 4 inner binary + <Meta><Binaries> rejected.
+        let mixedVault = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: try sampleKDBX3XML(headerHashPlaceholder: false), password: "secret"), password: "secret")
+        mixedVault.preserve?.pieces.append(.binary(flags: 0x01, data: Data("existing".utf8)))
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: mixedVault, password: "secret", keyFile: nil, kdf: .fastTest))
+    }
+
+    func testKDBX31UpgradeRejectsKDBX4InputsAndPendingEdits() throws {
+        let xml4 = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>V4</DatabaseName></Meta><Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name></Group></Root></KeePassFile>
+        """
+        for version in [UInt32(0x00040000), UInt32(0x00040001)] {
+            let extra = version == 0x00040001 ? [HeaderField(type: 12, payload: Data([0x01, 0x00, 0x00]))] : []
+            let bytes4 = try KDBX.testingDatabase(xml: xml4, password: "secret", version: version, extraHeader: extra)
+            let v4 = try KDBX.load(data: bytes4, password: "secret")
+            XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: v4, password: "secret", keyFile: nil, kdf: .fastTest))
+        }
+
+        let legacyBytes = try KDBX.testingKDBX3Database(xml: try sampleKDBX3XML(headerHashPlaceholder: false), password: "secret")
+        let loaded = try KDBX.load(data: legacyBytes, password: "secret")
+
+        var editedTitle = loaded
+        editedTitle.entries[0].title = "Renamed"
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: editedTitle, password: "secret", keyFile: nil, kdf: .fastTest))
+
+        var addedEntry = loaded
+        var extra = VaultEntry(); extra.title = "New"
+        addedEntry.entries.append(extra)
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: addedEntry, password: "secret", keyFile: nil, kdf: .fastTest))
+
+        var editedCustomData = loaded
+        editedCustomData.customData["k"] = "v"
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: editedCustomData, password: "secret", keyFile: nil, kdf: .fastTest))
+
+        var editedName = loaded
+        editedName.name = "ChangedDB"
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: editedName, password: "secret", keyFile: nil, kdf: .fastTest))
+
+        var editedRootName = loaded
+        editedRootName.rootName = "ChangedRoot"
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: editedRootName, password: "secret", keyFile: nil, kdf: .fastTest))
+    }
+
+    func testKDBX31UpgradePreservesPluginTimestamps() throws {
+        let pluginISO = "2024-06-15T12:34:56Z"
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile>
+        <Meta><DatabaseName>PluginTS</DatabaseName><DatabaseNameChanged>2023-01-10T08:00:00Z</DatabaseNameChanged>
+        <CustomData><Item><Key>K</Key><Value>V</Value><LastModificationTime>2023-01-10T08:00:00Z</LastModificationTime></Item></CustomData>
+        <CustomPlugin><Item><LastModificationTime>\(pluginISO)</LastModificationTime></Item></CustomPlugin>
+        </Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID>
+        <Times><LastModificationTime>2023-01-10T08:00:00Z</LastModificationTime></Times>
+        <String><Key>Title</Key><Value>Item</Value></String>
+        </Entry></Group></Root></KeePassFile>
+        """
+        let legacyBytes = try KDBX.testingKDBX3Database(xml: xml, password: "secret")
+        let legacy = try KDBX.load(data: legacyBytes, password: "secret")
+        let upgradedBytes = try KDBX.upgradeToKDBX4(vault: legacy, password: "secret", keyFile: nil, kdf: .fastTest)
+        let upgraded = try KDBX.load(data: upgradedBytes, password: "secret")
+        let root = try XCTUnwrap(upgraded.preserve?.document.rootElement())
+        let meta = try XCTUnwrap(direct(root, "Meta").first)
+        XCTAssertNotEqual(direct(meta, "DatabaseNameChanged").first?.stringValue, "2023-01-10T08:00:00Z")
+        let customItem = try XCTUnwrap(direct(direct(meta, "CustomData").first!, "Item").first)
+        XCTAssertNotEqual(direct(customItem, "LastModificationTime").first?.stringValue, "2023-01-10T08:00:00Z")
+        let pluginItem = try XCTUnwrap(direct(direct(meta, "CustomPlugin").first!, "Item").first)
+        XCTAssertEqual(direct(pluginItem, "LastModificationTime").first?.stringValue, pluginISO)
+    }
+
+    func testKDBX31UpgradeChaCha20TwofishPreservesCipherAndKeyFile() throws {
+        let keyFile = Data((0..<32).map { UInt8($0 + 1) })
+        for cipher in [KDBXOuterCipher.chacha20, KDBXOuterCipher.twofish] {
+            let legacyBytes = try KDBX.testingKDBX3Database(
+                xml: try sampleKDBX3XML(headerHashPlaceholder: false),
+                password: "secret",
+                keyFile: keyFile,
+                cipher: cipher
+            )
+            let legacy = try KDBX.load(data: legacyBytes, password: "secret", keyFile: keyFile)
+            let upgradedBytes = try KDBX.upgradeToKDBX4(vault: legacy, password: "secret", keyFile: keyFile, kdf: .fastTest, cipher: nil)
+            let upgraded = try KDBX.load(data: upgradedBytes, password: "secret", keyFile: keyFile)
+            XCTAssertEqual(upgraded.preserve?.outerCipher, cipher)
+            XCTAssertEqual(upgraded.preserve?.headerFields.last(where: { $0.type == 7 })?.payload.count, cipher.ivSize)
+            XCTAssertEqual(upgraded.entries.first?.password, "salsa-live-pw")
+        }
+    }
+
+    func testKDBX31MergeMoveAndRekeyRefusedWithoutSideEffects() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kdbx3-refuse-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let legacyURL = dir.appendingPathComponent("Legacy.kdbx")
+        let legacyBytes = try KDBX.testingKDBX3Database(xml: try sampleKDBX3XML(headerHashPlaceholder: false), password: "secret")
+        try legacyBytes.write(to: legacyURL)
+        var legacy = try VaultFile.openRecovering(url: legacyURL, password: "secret", keyFile: nil)
+
+        var kdbx4 = Vault(name: "V4", entries: [], kdf: .fastTest)
+        let kdbx4Bytes = try KDBX.save(vault: &kdbx4, password: "secret")
+        kdbx4 = try KDBX.load(data: kdbx4Bytes, password: "secret")
+
+        // Merge refused both directions.
+        XCTAssertThrowsError(try VaultMerge.merge(legacy, into: kdbx4))
+        XCTAssertThrowsError(try VaultMerge.merge(kdbx4, into: legacy))
+
+        // Move refused both directions and on remove (even for an entry without attachments).
+        let noAttachXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>NoAttach</DatabaseName></Meta><Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Plain</Value></String></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let plainLegacy = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: noAttachXML, password: "secret"), password: "secret")
+        let plainID = plainLegacy.entries[0].id
+        XCTAssertThrowsError(try VaultMove.place(plainID, from: plainLegacy, into: kdbx4, keepingHistory: true, now: Date()))
+        XCTAssertThrowsError(try VaultMove.remove(plainID, from: plainLegacy, now: Date()))
+        var moveItem = VaultEntry()
+        moveItem.title = "MoveMe"
+        moveItem.username = "u"
+        moveItem.password = "p"
+        var v4WithItem = Vault(name: "V4Item", entries: [moveItem], kdf: .fastTest)
+        let v4ItemBytes = try KDBX.save(vault: &v4WithItem, password: "secret")
+        v4WithItem = try KDBX.load(data: v4ItemBytes, password: "secret")
+        XCTAssertThrowsError(try VaultMove.place(v4WithItem.entries[0].id, from: v4WithItem, into: plainLegacy, keepingHistory: true, now: Date()))
+
+        // VaultFile.save refuses KDBX 3.1 without creating .before-merge-* backup.
+        XCTAssertThrowsError(try VaultFile.save(legacy, to: legacyURL, password: "secret", keyFile: nil, merging: kdbx4))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["Legacy.kdbx"])
+        XCTAssertEqual(try Data(contentsOf: legacyURL), legacyBytes)
+
+        // VaultFile.rekey refuses KDBX 3.1 without touching disk.
+        XCTAssertThrowsError(try VaultFile.rekey(legacyURL, vault: &legacy, password: "new-secret", keyFile: nil, baseline: legacyBytes))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["Legacy.kdbx"])
+        XCTAssertEqual(try Data(contentsOf: legacyURL), legacyBytes)
     }
 
     private func id(_ uuidString: String) -> String {
