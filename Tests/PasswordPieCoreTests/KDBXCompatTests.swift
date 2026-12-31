@@ -899,8 +899,91 @@ final class KDBXCompatTests: XCTestCase {
         // Names-only lookup succeeds even when the referenced binary has corrupt gzip.
         XCTAssertEqual(vault.attachmentNames(of: entryB.id), ["b.bin"])
         XCTAssertEqual(vault.attachment(named: "a.bin", of: entryA.id), validBytes)
+        XCTAssertNil(vault.attachment(named: "", of: entryA.id))
         XCTAssertEqual(vault.preserve?.metaBinaries(onlyIDs: ["0"]), ["0": validBytes])
         XCTAssertEqual(vault.preserve?.metaBinaries(onlyIDs: []), [:])
+    }
+
+    func testKDBX31RejectsProtectedInlineBinaryInLiveAndHistoryEntries() throws {
+        let nonUTF8 = Data([0xFF, 0xFE, 0x00, 0x80]).base64EncodedString()
+        let liveXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>ProtInline</DatabaseName></Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Item</Value></String>
+        <Binary><Key>secret.bin</Key><Value Protected="True">\(nonUTF8)</Value></Binary></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let liveBytes = try KDBX.testingKDBX3Database(rawXML: Data(liveXML.utf8), password: "secret", innerAlgorithm: .salsa20, compressed: false)
+        XCTAssertThrowsError(try KDBX.load(data: liveBytes, password: "secret")) { error in
+            guard case KDBXError.unsupported = error else {
+                return XCTFail("Expected KDBXError.unsupported, got \(error)")
+            }
+        }
+
+        let histXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>ProtInlineHist</DatabaseName></Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Item</Value></String>
+        <History><Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Old</Value></String>
+        <Binary><Key>secret.bin</Key><Value Protected="True">\(nonUTF8)</Value></Binary></Entry></History>
+        </Entry></Group></Root></KeePassFile>
+        """
+        let histBytes = try KDBX.testingKDBX3Database(rawXML: Data(histXML.utf8), password: "secret", innerAlgorithm: .salsa20, compressed: false)
+        XCTAssertThrowsError(try KDBX.load(data: histBytes, password: "secret")) { error in
+            guard case KDBXError.unsupported = error else {
+                return XCTFail("Expected KDBXError.unsupported, got \(error)")
+            }
+        }
+    }
+
+    func testStrictBase64RejectsMalformedAttachmentsOnReadAndUpgrade() throws {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>BadB64</DatabaseName>
+        <Binaries><Binary ID="5">!!!!</Binary></Binaries></Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Item</Value></String>
+        <Binary><Key>bad.bin</Key><Value Ref="5"/></Binary></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let loaded = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: xml, password: "secret"), password: "secret")
+        XCTAssertNil(loaded.attachment(named: "bad.bin", of: loaded.entries[0].id))
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: loaded, password: "secret", keyFile: nil, kdf: .fastTest)) { error in
+            guard case KDBXError.crypto = error else {
+                return XCTFail("Expected KDBXError.crypto, got \(error)")
+            }
+        }
+    }
+
+    func testReadHashedBlocksEnforcesLimitAndUpgradeValidatesAndTracksKDF() throws {
+        let blockData = Data(repeating: 0x41, count: 128)
+        var framed = Data()
+        var idx: UInt32 = 0
+        withUnsafeBytes(of: &idx) { framed.append(contentsOf: $0) }
+        framed.append(Data(SHA256.hash(data: blockData)))
+        var size: UInt32 = UInt32(blockData.count)
+        withUnsafeBytes(of: &size) { framed.append(contentsOf: $0) }
+        framed.append(blockData)
+        var termIdx: UInt32 = 1
+        withUnsafeBytes(of: &termIdx) { framed.append(contentsOf: $0) }
+        framed.append(Data(repeating: 0, count: 32))
+        var zero: UInt32 = 0
+        withUnsafeBytes(of: &zero) { framed.append(contentsOf: $0) }
+
+        XCTAssertEqual(try readHashedBlocks(framed, limit: 128), blockData)
+        XCTAssertThrowsError(try readHashedBlocks(framed, limit: 64)) { error in
+            XCTAssertEqual(error as? VaultOpenError, VaultOpenError.unsupported("This file is too large to read."))
+        }
+
+        let legacy = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: try sampleKDBX3XML(headerHashPlaceholder: false), password: "secret"), password: "secret")
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: legacy, password: "secret", keyFile: nil, kdf: KDFParameters(kind: .aes(rounds: 0))))
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: legacy, password: "secret", keyFile: nil, kdf: KDFParameters(kind: .argon2id(memoryKiB: 0, iterations: 1, parallelism: 1, version: 0x13))))
+
+        var editedKDF = legacy
+        editedKDF.kdf = KDFParameters(kind: .aes(rounds: 999))
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: editedKDF, password: "secret", keyFile: nil, kdf: .fastTest))
     }
 
     func testKDBX31UpgradeChaCha20TwofishPreservesCipherAndKeyFile() throws {

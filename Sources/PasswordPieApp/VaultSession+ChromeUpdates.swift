@@ -41,7 +41,7 @@ extension VaultSession {
         var notForms = Set<UUID>()
         for row in chromeRows where !row.isForm { notForms.insert(row.loginID) }
         var readOnly = Set<UUID>()
-        let unwritable = Set(openedFiles.filter { !VaultFormat.writesKDBX($0.url) || $0.vault.fileBaseline == nil }.map(\.url.path))
+        let unwritable = Set(openedFiles.filter { !VaultFormat.writesKDBX($0.url) || $0.vault.fileBaseline == nil || $0.vault.isLegacyKDBX3 }.map(\.url.path))
         if !unwritable.isEmpty {
             for entry in entries where listPaths[entry.id].map(unwritable.contains) == true { readOnly.insert(entry.id) }
         }

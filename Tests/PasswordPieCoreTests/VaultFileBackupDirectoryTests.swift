@@ -384,6 +384,68 @@ final class VaultFileBackupDirectoryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), replacement)
     }
 
+    func testCoordinatedWriteDetectsSameInodeOverwriteAndRefusesHardLinks() throws {
+        let dir = rootDirectory.appendingPathComponent("same-inode-race", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("Passwords.kdbx")
+        var v1 = makeVault(name: "V1", title: "Alpha", password: "pw1")
+        let bytes1 = try KDBX.save(vault: &v1, password: "secret")
+        try bytes1.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        var v2 = v1
+        v2.entries[0].password = "pw2"
+        let bytes2 = try KDBX.save(vault: &v2, password: "secret")
+
+        // Same-inode non-coordinated overwrite after writer runs must be detected as changedOnDisk.
+        let rival = Data("same-inode-rival".utf8)
+        var writerRan = false
+        XCTAssertThrowsError(try VaultFile.replace(
+            url,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: true,
+            backupDirectory: backupDirectory,
+            beforeReplace: {},
+            coordinatedWriter: { fd, data in
+                try VaultFile.writeAll(fd: fd, bytes: data)
+                let otherFD = open(url.path, O_RDWR)
+                XCTAssertGreaterThanOrEqual(otherFD, 0)
+                defer { _ = close(otherFD) }
+                try VaultFile.writeAll(fd: otherFD, bytes: rival)
+                XCTAssertEqual(ftruncate(otherFD, Int64(rival.count)), 0)
+                writerRan = true
+            }
+        )) { error in
+            XCTAssertEqual(error as? VaultWriteError, VaultFile.changedOnDisk)
+        }
+        XCTAssertTrue(writerRan)
+        XCTAssertEqual(try Data(contentsOf: url), rival)
+
+        // Restore valid file and create a hard link: in-place update must refuse st_nlink > 1.
+        try bytes1.write(to: url)
+        let hardlink = dir.appendingPathComponent("HardLinkBackup.kdbx")
+        XCTAssertEqual(link(url.path, hardlink.path), 0)
+        XCTAssertThrowsError(try VaultFile.replace(
+            url,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: true,
+            backupDirectory: backupDirectory,
+            beforeReplace: {}
+        )) { error in
+            let message = (error as? VaultWriteError)?.description ?? ""
+            XCTAssertTrue(message.contains("hard links"), "Got: \(message)")
+        }
+        XCTAssertEqual(try Data(contentsOf: url), bytes1)
+        XCTAssertEqual(try Data(contentsOf: hardlink), bytes1)
+    }
+
     func testUpgradedKDBX4URLSkipsDanglingSymlinkAndReadVaultBytesNoFollow() throws {
         let dir = rootDirectory.appendingPathComponent("dangling-url", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

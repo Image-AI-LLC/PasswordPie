@@ -498,7 +498,7 @@ public enum VaultFile {
             guard noFollow else {
                 return try Data(contentsOf: target)
             }
-            let fd = open(target.path, O_RDONLY | O_NOFOLLOW)
+            let fd = open(target.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
             guard fd >= 0 else {
                 if errno == ELOOP {
                     throw VaultWriteError("The database path is a symbolic link, so nothing was changed.")
@@ -562,7 +562,7 @@ public enum VaultFile {
         coordinator.coordinate(writingItemAt: url, options: options, error: &coordinationError) { coordinatedURL in
             do {
                 if createOnly || !exists {
-                    let fd = open(coordinatedURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+                    let fd = open(coordinatedURL.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
                     guard fd >= 0 else {
                         if errno == EEXIST { throw changedOnDisk }
                         if errno == ELOOP { throw VaultWriteError("The database path is a symbolic link, so nothing was changed.") }
@@ -570,9 +570,10 @@ public enum VaultFile {
                     }
                     var info = stat()
                     guard fstat(fd, &info) == 0 else {
+                        let savedErrno = errno
                         _ = unlink(coordinatedURL.path)
                         _ = close(fd)
-                        throw VaultWriteError("The database could not be inspected (\(errno)).")
+                        throw VaultWriteError("The database could not be inspected (\(savedErrno)).")
                     }
                     var succeeded = false
                     var stillOwnsPath = true
@@ -587,7 +588,8 @@ public enum VaultFile {
                     guard fsync(fd) == 0 else {
                         throw VaultWriteError("The database could not be flushed to disk (\(errno)).")
                     }
-                    guard pathMatches(coordinatedURL.path, descriptor: info) else {
+                    guard pathMatches(coordinatedURL.path, descriptor: info),
+                          (try? readAll(fd: fd)) == bytes else {
                         stillOwnsPath = false
                         throw changedOnDisk
                     }
@@ -604,6 +606,9 @@ public enum VaultFile {
                     guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
                         throw VaultWriteError("The database path is not a regular file, so nothing was changed.")
                     }
+                    guard info.st_nlink == 1 else {
+                        throw VaultWriteError("The database file has multiple hard links and cannot be updated safely in place.")
+                    }
                     guard pathMatches(coordinatedURL.path, descriptor: info) else {
                         throw changedOnDisk
                     }
@@ -616,6 +621,10 @@ public enum VaultFile {
                     }
                     do {
                         try writer(fd, bytes)
+                        guard pathMatches(coordinatedURL.path, descriptor: info),
+                              (try? readAll(fd: fd))?.prefix(bytes.count) == bytes else {
+                            throw changedOnDisk
+                        }
                         guard ftruncate(fd, Int64(bytes.count)) == 0 else {
                             throw VaultWriteError("The database could not be truncated to its new size (\(errno)).")
                         }
@@ -623,6 +632,9 @@ public enum VaultFile {
                             throw VaultWriteError("The database could not be flushed to disk (\(errno)).")
                         }
                     } catch {
+                        if let writeErr = error as? VaultWriteError, writeErr == changedOnDisk {
+                            throw writeErr
+                        }
                         guard pathMatches(coordinatedURL.path, descriptor: info) else {
                             throw changedOnDisk
                         }
@@ -646,7 +658,8 @@ public enum VaultFile {
                         }
                         throw error
                     }
-                    guard pathMatches(coordinatedURL.path, descriptor: info) else {
+                    guard pathMatches(coordinatedURL.path, descriptor: info),
+                          (try? readAll(fd: fd)) == bytes else {
                         throw changedOnDisk
                     }
                 }

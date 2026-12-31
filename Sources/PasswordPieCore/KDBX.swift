@@ -122,7 +122,15 @@ public enum KDBX {
         guard let (transformed, hmacBase) = unlocked else { throw KDBXError.wrongPassword }
         let cipherText = try readHMACBlocks(parsed.body, hmacBase: hmacBase)
         let plain = try decryptOuter(cipherText, cipher: parsed.outerCipher, key: sha256(parsed.masterSeed + transformed), iv: parsed.iv)
-        let inner = parsed.compressed ? try gzipDecompress(plain) : plain
+        let inner: Data
+        if parsed.compressed {
+            inner = try gzipDecompress(plain)
+        } else {
+            guard plain.count <= kdbxMaxInnerPayloadSize else {
+                throw VaultOpenError.unsupported("This file is too large to read.")
+            }
+            inner = plain
+        }
         let split = try splitInner(inner)
         let document: XMLTreeDocument
         var repair: KDBXXMLRepair.Result?
@@ -167,7 +175,10 @@ public enum KDBX {
             break
         }
         guard let hashedBlocks = decryptedPayload else { throw KDBXError.wrongPassword }
-        let unhashed = try readHashedBlocks(hashedBlocks)
+        let unhashed = try readHashedBlocks(
+            hashedBlocks,
+            limit: parsed.compressed ? (kdbxMaxInnerPayloadSize + 1024 * 1024) : kdbxMaxInnerPayloadSize
+        )
         let xmlData = parsed.compressed ? try gzipDecompress(unhashed) : unhashed
         let document: XMLTreeDocument
         var repair: KDBXXMLRepair.Result?
@@ -191,12 +202,25 @@ public enum KDBX {
                 throw KDBXError.crypto("The header hash does not match.")
             }
         }
-        if let root = document.rootElement(),
-           let meta = direct(root, "Meta").first {
-            for binaries in direct(meta, "Binaries") {
-                for binary in direct(binaries, "Binary") where isInnerProtected(binary) {
-                    throw KDBXError.unsupported("Stream-protected attachments in KDBX 3.1 Meta/Binaries are not supported.")
+        if let root = document.rootElement() {
+            if let meta = direct(root, "Meta").first {
+                for binaries in direct(meta, "Binaries") {
+                    for binary in direct(binaries, "Binary") where isInnerProtected(binary) {
+                        throw KDBXError.unsupported("Stream-protected attachments in KDBX 3.1 Meta/Binaries are not supported.")
+                    }
                 }
+            }
+            var hasProtectedInlineBinary = false
+            walkElements(root) { element in
+                guard !hasProtectedInlineBinary,
+                      element.name == "Value",
+                      let binary = element.parent, binary.name == "Binary",
+                      let entry = binary.parent, KDBXPreserve.isKeePassEntry(entry, in: root),
+                      isInnerProtected(element) else { return }
+                hasProtectedInlineBinary = true
+            }
+            if hasProtectedInlineBinary {
+                throw KDBXError.unsupported("Stream-protected inline attachments in KDBX 3.1 are not supported.")
             }
         }
         try decryptProtectedValues(in: document, streamKey: parsed.protectedStreamKey, algorithm: parsed.innerStreamAlgorithm)
@@ -251,7 +275,13 @@ public enum KDBX {
         guard source.isLegacyKDBX3 else {
             throw KDBXError.unsupported("Only KDBX 3.1 databases can be upgraded to KDBX 4.")
         }
-        let baseline = source.makeVault(kdf: vault.kdf)
+        let originalKDF: KDFParameters
+        if let roundsPayload = source.headerFields.last(where: { $0.type == 6 })?.payload, roundsPayload.count == 8 {
+            originalKDF = KDFParameters(kind: .aes(rounds: readU64(roundsPayload, 0)))
+        } else {
+            originalKDF = vault.kdf
+        }
+        let baseline = source.makeVault(kdf: originalKDF)
         guard !hasUnsavedEdits(vault, relativeTo: baseline) else {
             throw KDBXError.unsupported("KDBX 3.1 databases are read-only and contain unsaved changes. Create a KDBX 4 copy before editing.")
         }
@@ -1076,9 +1106,16 @@ func locateKDFSalt(_ blob: Data) throws -> Range<Int> {
 
 private func writeKDF(_ parameters: KDFParameters) throws -> (KDFParameters, Data) {
     switch parameters.kind {
-    case .aes:
+    case .aes(let rounds):
+        guard rounds > 0 else {
+            throw KDBXError.crypto("AES-KDF parameters are incomplete.")
+        }
         return (parameters, random(32))
-    case .argon2id, .argon2d:
+    case .argon2id(let memoryKiB, let iterations, let parallelism, _),
+         .argon2d(let memoryKiB, let iterations, let parallelism, _):
+        guard memoryKiB > 0, iterations > 0, parallelism > 0 else {
+            throw KDBXError.crypto("Argon2 parameters are incomplete.")
+        }
         return (parameters, random(32))
     }
 }
@@ -1297,7 +1334,7 @@ private func splitInner(_ data: Data) throws -> SplitInner {
     throw KDBXError.truncated
 }
 
-private func readHashedBlocks(_ data: Data) throws -> Data {
+func readHashedBlocks(_ data: Data, limit: Int = kdbxMaxInnerPayloadSize) throws -> Data {
     var offset = 0
     var expectedIndex: UInt32 = 0
     var output = Data()
@@ -1316,6 +1353,9 @@ private func readHashedBlocks(_ data: Data) throws -> Data {
                 throw KDBXError.crypto("Hashed block terminator hash is invalid.")
             }
             return output
+        }
+        guard size <= limit - output.count else {
+            throw VaultOpenError.unsupported("This file is too large to read.")
         }
         let block = data.subdata(in: start..<(start + size))
         guard sha256(block) == hash else {
