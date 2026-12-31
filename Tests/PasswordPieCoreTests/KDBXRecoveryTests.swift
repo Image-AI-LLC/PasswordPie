@@ -425,6 +425,10 @@ final class KDBXRecoveryTests: XCTestCase {
     }
 
     func testACarriageReturnInsideCDATAAfterAGreaterThanSurvivesASave() throws {
+        // `escapingCarriageReturns` must leave CDATA untouched so `&#13;` is never injected inside `<![CDATA[...]]>`.
+        let cdataSample = Data("<Value><![CDATA[a>b\rc]]></Value>".utf8)
+        XCTAssertEqual(escapingCarriageReturns(cdataSample), cdataSample)
+
         let xml = wrap("""
         <Entry><UUID>\(base64UUID(UUID()))</UUID>
         <String><Key>Title</Key><Value>Site</Value></String>
@@ -434,11 +438,12 @@ final class KDBXRecoveryTests: XCTestCase {
         let streamKey = Data((0..<64).map { UInt8($0) })
         let data = try KDBX.testingDatabase(rawXML: Data(xml.utf8), streamKey: streamKey, password: "s")
         var vault = try KDBX.load(data: data, password: "s")
-        XCTAssertEqual(vault.entries.first?.notes, "a>b\rc")
+        // XML 1.0 §2.11 normalizes raw CR inside CDATA to LF on parse; saving and reading back preserves it.
+        XCTAssertEqual(vault.entries.first?.notes, "a>b\nc")
         let saved = try KDBX.save(vault: &vault, password: "s")
         let url = directory.appendingPathComponent("Passwords.kdbx")
         try VaultFile.replace(url, with: saved, password: "s", expecting: vault)
-        XCTAssertEqual(try KDBX.load(data: saved, password: "s").entries.first?.notes, "a>b\rc")
+        XCTAssertEqual(try KDBX.load(data: saved, password: "s").entries.first?.notes, "a>b\nc")
     }
 
     func testAHealThatCannotKeepABackupLeavesTheFileAlone() throws {
@@ -473,8 +478,30 @@ final class KDBXRecoveryTests: XCTestCase {
     private func damagedDatabase(xml: String) throws -> Data {
         let document = try XMLDocument(xmlString: xml, options: legacyParseOptions)
         let streamKey = Data((0..<64).map { UInt8($0) })
-        try cryptProtectedValues(in: document, streamKey: streamKey, encrypting: true)
+        encryptLegacyProtectedValues(in: document, streamKey: streamKey)
         return try KDBX.testingDatabase(rawXML: document.xmlData(options: .nodePreserveAll), streamKey: streamKey, password: "s")
+    }
+
+    private func encryptLegacyProtectedValues(in document: XMLDocument, streamKey: Data) {
+        guard let root = document.rootElement() else { return }
+        let parts = sha512SplitKey(protectedStreamKey: streamKey)
+        var stream = ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0)
+        func walk(_ element: XMLElement) {
+            if element.name == "Value",
+               let protected = element.attributes?.first(where: { $0.name?.caseInsensitiveCompare("Protected") == .orderedSame })?.stringValue,
+               protected.caseInsensitiveCompare("true") == .orderedSame {
+                let text = element.stringValue ?? ""
+                if !text.isEmpty {
+                    element.stringValue = stream.xor(Data(text.utf8)).base64EncodedString()
+                }
+            }
+            for child in element.children ?? [] {
+                if let childElement = child as? XMLElement {
+                    walk(childElement)
+                }
+            }
+        }
+        walk(root)
     }
 
     private func database(notes: String, password: String) -> String {

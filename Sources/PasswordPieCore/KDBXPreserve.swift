@@ -13,16 +13,10 @@ struct HeaderField: Equatable, Sendable {
     var payload: Data
 }
 
-/// `.nodePreserveAll` minus entity and character-reference preservation. With those two on, XMLDocument
-/// keeps a raw copy of text that mixes `&amp;` and `&#13;`, and writes it back unescaped and partly repeated.
-let kdbxXMLOptions: XMLNode.Options = XMLNode.Options.nodePreserveAll
-    .subtracting([.nodePreserveEntities, .nodePreserveCharacterReferences])
-    .union(.nodeLoadExternalEntitiesNever)
-
 /// Plaintext KeePass XML plus the header and binary pool needed to write the same file back.
 /// Protected values stay decrypted here. A save encrypts a copy so the next edit cannot encrypt twice.
 final class KDBXPreserve: @unchecked Sendable {
-    let document: XMLDocument
+    let document: XMLTreeDocument
     var pieces: [InnerPiece]
     var version: UInt32
     var headerFields: [HeaderField]
@@ -31,7 +25,7 @@ final class KDBXPreserve: @unchecked Sendable {
     var kdfSaltRange: Range<Int>
 
     init(
-        document: XMLDocument,
+        document: XMLTreeDocument,
         pieces: [InnerPiece],
         version: UInt32,
         headerFields: [HeaderField],
@@ -55,7 +49,10 @@ final class KDBXPreserve: @unchecked Sendable {
 
     /// A document the caller can edit without changing this one. Header bytes are values, so they are copied too.
     func isolatedCopy() throws -> KDBXPreserve {
-        guard let copied = document.copy() as? XMLDocument else {
+        let copied: XMLTreeDocument
+        do {
+            copied = try document.copyDocument()
+        } catch {
             throw KDBXError.xml("Could not copy the database XML.")
         }
         return KDBXPreserve(
@@ -140,16 +137,16 @@ final class KDBXPreserve: @unchecked Sendable {
             return
         }
         let meta = direct(file, "Meta").first ?? {
-            let created = XMLElement(name: "Meta")
+            let created = XMLTreeElement(name: "Meta")
             file.insertChild(created, at: 0)
             return created
         }()
         let custom = existing ?? {
-            let created = XMLElement(name: "CustomData")
+            let created = XMLTreeElement(name: "CustomData")
             meta.addChild(created)
             return created
         }()
-        let created = XMLElement(name: "Item")
+        let created = XMLTreeElement(name: "Item")
         created.addChild(leaf("Key", key))
         created.addChild(leaf("Value", value))
         custom.addChild(created)
@@ -159,12 +156,12 @@ final class KDBXPreserve: @unchecked Sendable {
     private func applyMetaCustomData(_ values: [String: String]) {
         guard let file = document.rootElement() else { return }
         let meta = direct(file, "Meta").first ?? {
-            let created = XMLElement(name: "Meta")
+            let created = XMLTreeElement(name: "Meta")
             file.insertChild(created, at: 0)
             return created
         }()
         let custom = direct(meta, "CustomData").first ?? {
-            let created = XMLElement(name: "CustomData")
+            let created = XMLTreeElement(name: "CustomData")
             meta.addChild(created)
             return created
         }()
@@ -183,7 +180,7 @@ final class KDBXPreserve: @unchecked Sendable {
             }
         }
         for key in remaining.keys.sorted() {
-            let item = XMLElement(name: "Item")
+            let item = XMLTreeElement(name: "Item")
             item.addChild(leaf("Key", key))
             item.addChild(leaf("Value", remaining[key] ?? ""))
             custom.addChild(item)
@@ -229,7 +226,7 @@ final class KDBXPreserve: @unchecked Sendable {
 
     /// An entry's `Binary` elements that resolve to bytes: a KDBX 4 reference into the inner header's binaries (stored
     /// as they are; their flag only asks to protect them in memory), or a KDBX 3 inline value.
-    private func readAttachments(_ entry: XMLElement, payloads: [Data]) -> [(name: String, data: Data)] {
+    private func readAttachments(_ entry: XMLTreeElement, payloads: [Data]) -> [(name: String, data: Data)] {
         var found: [(name: String, data: Data)] = []
         for binary in direct(entry, "Binary") {
             let key = direct(binary, "Key").first?.stringValue ?? ""
@@ -267,7 +264,7 @@ final class KDBXPreserve: @unchecked Sendable {
     /// What the model hands over that `entry` does not hold yet under that name: an attachment that is new, or whose
     /// bytes changed. The model carries attachments only on their way in (an import); what the file holds is read from
     /// the file, so an entry with none in the model keeps all of its own.
-    private func pendingAttachments(_ attachments: [VaultAttachment], in entry: XMLElement) -> [VaultAttachment] {
+    private func pendingAttachments(_ attachments: [VaultAttachment], in entry: XMLTreeElement) -> [VaultAttachment] {
         guard !attachments.isEmpty else { return [] }
         let held = Dictionary(readAttachments(entry, payloads: binaryPayloads).map { ($0.name, $0.data) }, uniquingKeysWith: { first, _ in first })
         return Self.uniquelyNamed(attachments, held: held).filter { held[$0.name] != $0.data }
@@ -275,21 +272,20 @@ final class KDBXPreserve: @unchecked Sendable {
 
     /// Adds each attachment to the entry, or points the one of that name at the new bytes. Bytes the file already holds
     /// are stored once; new ones go after every binary there is, so no reference that exists changes its meaning.
-    private func writeAttachments(_ attachments: [VaultAttachment], to entry: XMLElement) {
+    private func writeAttachments(_ attachments: [VaultAttachment], to entry: XMLTreeElement) {
         for attachment in attachments {
             let index = binaryIndex(holding: attachment.data)
             let existing = direct(entry, "Binary").first { direct($0, "Key").first?.stringValue == attachment.name }
             let binary = existing ?? {
-                let created = XMLElement(name: "Binary")
+                let created = XMLTreeElement(name: "Binary")
                 created.addChild(leaf("Key", attachment.name))
                 insert(created, into: entry, before: ["AutoType", "CustomData", "History"])
                 return created
             }()
             for value in direct(binary, "Value") { value.detach() }
-            let value = XMLElement(name: "Value")
-            if let ref = XMLNode.attribute(withName: "Ref", stringValue: String(index)) as? XMLNode {
-                value.addAttribute(ref)
-            }
+            let value = XMLTreeElement(name: "Value")
+            let ref = XMLTreeNode.attribute(withName: "Ref", stringValue: String(index))
+            value.addAttribute(ref)
             binary.addChild(value)
         }
     }
@@ -335,11 +331,14 @@ final class KDBXPreserve: @unchecked Sendable {
     }
 
     func encryptedXML(streamKey: Data) throws -> Data {
-        guard let copy = document.copy() as? XMLDocument else {
+        let copy: XMLTreeDocument
+        do {
+            copy = try document.copyDocument()
+        } catch {
             throw KDBXError.xml("Could not copy the database XML.")
         }
         try cryptProtectedValues(in: copy, streamKey: streamKey, encrypting: true)
-        return escapingCarriageReturns(copy.xmlData(options: kdbxXMLOptions))
+        return escapingCarriageReturns(try copy.xmlDataChecked())
     }
 
     // MARK: Recovery report
@@ -349,7 +348,7 @@ final class KDBXPreserve: @unchecked Sendable {
         guard let root = document.rootElement() else { return }
         var located = Set<String>()
         var found = recovery
-        func visitEntry(_ entry: XMLElement, inHistory: Bool) {
+        func visitEntry(_ entry: XMLTreeElement, inHistory: Bool) {
             let strings = direct(entry, "String")
             let titleValue = strings.first { direct($0, "Key").first?.stringValue == "Title" }.flatMap { direct($0, "Value").first }
             let title = isInnerProtected(titleValue) ? "(protected title)" : titleValue?.stringValue ?? ""
@@ -394,7 +393,7 @@ final class KDBXPreserve: @unchecked Sendable {
     // MARK: Walking
 
     private struct LiveEntry {
-        var element: XMLElement
+        var element: XMLTreeElement
         var id: UUID
         var location: EntryLocation
         var fields: [VaultField]
@@ -427,7 +426,7 @@ final class KDBXPreserve: @unchecked Sendable {
         }
         var databaseName = "PasswordPie"
         if let meta = direct(file, "Meta").first, let name = direct(meta, "DatabaseName").first {
-            databaseName = name.stringValue ?? ""
+            databaseName = storedXMLText(name.stringValue ?? "")
         }
         let recycleID = recycleBinID()
         var rootName = "PasswordPie"
@@ -438,9 +437,9 @@ final class KDBXPreserve: @unchecked Sendable {
         }
         // Document order. rootName is the first group Name, including an empty one, and is known
         // before that group's entries are recorded.
-        func visit(_ group: XMLElement, ancestors: [GroupFrame]) {
+        func visit(_ group: XMLTreeElement, ancestors: [GroupFrame]) {
             let nameNode = direct(group, "Name").first
-            let name = nameNode?.stringValue ?? ""
+            let name = storedXMLText(nameNode?.stringValue ?? "")
             if !seenRootName, nameNode != nil {
                 rootName = name
                 seenRootName = true
@@ -452,7 +451,7 @@ final class KDBXPreserve: @unchecked Sendable {
             }
             let frames = ancestors + [GroupFrame(name: name, trashed: trashed)]
             for child in group.children ?? [] {
-                guard let element = child as? XMLElement else { continue }
+                guard let element = child as? XMLTreeElement else { continue }
                 if element.name == "Group" {
                     visit(element, ancestors: frames)
                 } else if element.name == "Entry" {
@@ -466,7 +465,7 @@ final class KDBXPreserve: @unchecked Sendable {
         return Walk(databaseName: databaseName, rootName: rootName, entries: entries)
     }
 
-    private func readEntry(_ element: XMLElement, frames: [GroupFrame], rootName: String) -> LiveEntry {
+    private func readEntry(_ element: XMLTreeElement, frames: [GroupFrame], rootName: String) -> LiveEntry {
         let id: UUID
         if let existing = direct(element, "UUID").first, let parsed = uuidFromBase64(existing.stringValue ?? "") {
             id = parsed
@@ -479,7 +478,7 @@ final class KDBXPreserve: @unchecked Sendable {
             }()
             node.stringValue = base64UUID(id)
         }
-        let tags = direct(element, "Tags").first?.stringValue ?? ""
+        let tags = storedXMLText(direct(element, "Tags").first?.stringValue ?? "")
         return LiveEntry(
             element: element,
             id: id,
@@ -489,14 +488,16 @@ final class KDBXPreserve: @unchecked Sendable {
         )
     }
 
-    private func fields(of element: XMLElement) -> [VaultField] {
+    private func fields(of element: XMLTreeElement) -> [VaultField] {
         direct(element, "String").map { stringElement in
-            let key = direct(stringElement, "Key").first?.stringValue ?? ""
+            let key = storedXMLText(direct(stringElement, "Key").first?.stringValue ?? "")
             let valueElement = direct(stringElement, "Value").first
+            let protected = isInnerProtected(valueElement)
+            let rawValue = valueElement?.stringValue ?? ""
             return VaultField(
                 key: key,
-                value: valueElement?.stringValue ?? "",
-                protected: isInnerProtected(valueElement)
+                value: protected ? rawValue : storedXMLText(rawValue),
+                protected: protected
             )
         }
     }
@@ -512,7 +513,7 @@ final class KDBXPreserve: @unchecked Sendable {
                 id: index,
                 modified: modificationTime(of: version),
                 fields: fields(of: version),
-                tags: direct(version, "Tags").first?.stringValue ?? ""
+                tags: storedXMLText(direct(version, "Tags").first?.stringValue ?? "")
             )
         }
     }
@@ -581,22 +582,22 @@ final class KDBXPreserve: @unchecked Sendable {
         return model.groupPath != location.groupPath
     }
 
-    private func applyFields(_ fields: [VaultField], to entry: XMLElement) throws {
+    private func applyFields(_ fields: [VaultField], to entry: XMLTreeElement) throws {
         let strings = direct(entry, "String")
         var used = Set<ObjectIdentifier>()
         for field in fields where !field.key.isEmpty {
             let match = strings.first { element in
                 guard !used.contains(ObjectIdentifier(element)) else { return false }
-                return direct(element, "Key").first?.stringValue == field.key
+                return storedXMLText(direct(element, "Key").first?.stringValue ?? "") == field.key
             }
-            let stringElement: XMLElement
+            let stringElement: XMLTreeElement
             if let match {
                 used.insert(ObjectIdentifier(match))
                 stringElement = match
             } else {
-                stringElement = XMLElement(name: "String")
+                stringElement = XMLTreeElement(name: "String")
                 stringElement.addChild(leaf("Key", field.key))
-                stringElement.addChild(XMLElement(name: "Value"))
+                stringElement.addChild(XMLTreeElement(name: "Value"))
                 insert(stringElement, into: entry, before: ["Binary", "AutoType", "CustomData", "History"])
             }
             let value = valueNode(in: stringElement)
@@ -608,7 +609,7 @@ final class KDBXPreserve: @unchecked Sendable {
         for field in fields where field.key.isEmpty {
             guard let match = strings.first(where: { element in
                 guard !used.contains(ObjectIdentifier(element)) else { return false }
-                return (direct(element, "Key").first?.stringValue ?? "").isEmpty
+                return storedXMLText(direct(element, "Key").first?.stringValue ?? "").isEmpty
             }) else { continue }
             used.insert(ObjectIdentifier(match))
             let value = valueNode(in: match)
@@ -622,7 +623,7 @@ final class KDBXPreserve: @unchecked Sendable {
         }
     }
 
-    private func applyTags(_ tags: String, to entry: XMLElement) {
+    private func applyTags(_ tags: String, to entry: XMLTreeElement) {
         if let existing = direct(entry, "Tags").first {
             if (existing.stringValue ?? "") != tags {
                 existing.stringValue = tags
@@ -633,8 +634,8 @@ final class KDBXPreserve: @unchecked Sendable {
         insert(leaf("Tags", tags), into: entry, before: ["Times", "String", "Binary", "AutoType", "CustomData", "History"])
     }
 
-    private func newEntry(_ model: VaultEntry, timeSample: String?) -> XMLElement {
-        let entry = XMLElement(name: "Entry")
+    private func newEntry(_ model: VaultEntry, timeSample: String?) -> XMLTreeElement {
+        let entry = XMLTreeElement(name: "Entry")
         entry.addChild(leaf("UUID", base64UUID(model.id)))
         entry.addChild(leaf("IconID", "0"))
         if !model.tags.isEmpty {
@@ -642,21 +643,21 @@ final class KDBXPreserve: @unchecked Sendable {
         }
         entry.addChild(timesElement(sample: timeSample))
         for field in model.fields where !field.key.isEmpty {
-            let stringElement = XMLElement(name: "String")
+            let stringElement = XMLTreeElement(name: "String")
             stringElement.addChild(leaf("Key", field.key))
-            let value = XMLElement(name: "Value")
+            let value = XMLTreeElement(name: "Value")
             value.stringValue = field.value
-            if field.protected, let attribute = XMLNode.attribute(withName: "Protected", stringValue: "True") as? XMLNode {
-                value.addAttribute(attribute)
+            if field.protected {
+                value.addAttribute(XMLTreeNode.attribute(withName: "Protected", stringValue: "True"))
             }
             stringElement.addChild(value)
             entry.addChild(stringElement)
         }
-        entry.addChild(XMLElement(name: "History"))
+        entry.addChild(XMLTreeElement(name: "History"))
         return entry
     }
 
-    private func move(_ entry: XMLElement, to parent: XMLElement) {
+    private func move(_ entry: XMLTreeElement, to parent: XMLTreeElement) {
         if entry.parent === parent { return }
         entry.detach()
         parent.addChild(entry)
@@ -684,27 +685,27 @@ final class KDBXPreserve: @unchecked Sendable {
         return dates
     }
 
-    private func passwordText(of entry: XMLElement) -> String {
+    private func passwordText(of entry: XMLTreeElement) -> String {
         let field = direct(entry, "String").first { direct($0, "Key").first?.stringValue == "Password" }
         return field.flatMap { direct($0, "Value").first }?.stringValue ?? ""
     }
 
-    private func modificationTime(of entry: XMLElement) -> Date? {
+    private func modificationTime(of entry: XMLTreeElement) -> Date? {
         direct(entry, "Times").first.flatMap { direct($0, "LastModificationTime").first }?.stringValue.flatMap(parseTime)
     }
 
     // MARK: History
 
     /// KeePassXC drops the oldest items down to HistoryMaxItems, then drops the item that crosses HistoryMaxSize and everything older.
-    private func rememberPreviousVersion(of entry: XMLElement) throws {
-        guard let clone = entry.copy() as? XMLElement else {
+    private func rememberPreviousVersion(of entry: XMLTreeElement) throws {
+        guard let clone = entry.copy() else {
             throw KDBXError.xml("Could not copy an entry into its history.")
         }
         for history in direct(clone, "History") {
             history.detach()
         }
         let history = direct(entry, "History").first ?? {
-            let created = XMLElement(name: "History")
+            let created = XMLTreeElement(name: "History")
             entry.addChild(created)
             return created
         }()
@@ -712,7 +713,7 @@ final class KDBXPreserve: @unchecked Sendable {
         trimHistory(history)
     }
 
-    func trimHistory(_ history: XMLElement) {
+    func trimHistory(_ history: XMLTreeElement) {
         let limits = historyLimits()
         var items = direct(history, "Entry")
         if limits.items >= 0, items.count > limits.items {
@@ -752,7 +753,7 @@ final class KDBXPreserve: @unchecked Sendable {
     }
 
     /// Byte count KeePassXC uses for HistoryMaxSize: strings (including missing default keys), autotype, custom data, tags, and raw attachments.
-    private func entrySize(_ entry: XMLElement) -> Int {
+    private func entrySize(_ entry: XMLTreeElement) -> Int {
         var size = 0
         var seenKeys = Set<String>()
         for stringElement in direct(entry, "String") {
@@ -811,7 +812,7 @@ final class KDBXPreserve: @unchecked Sendable {
 
     // MARK: Groups
 
-    private func targetGroup(for model: VaultEntry, fallbackName: String) throws -> XMLElement {
+    private func targetGroup(for model: VaultEntry, fallbackName: String) throws -> XMLTreeElement {
         if model.trashed {
             return try ensureRecycleBin(fallbackName: fallbackName)
         }
@@ -819,7 +820,7 @@ final class KDBXPreserve: @unchecked Sendable {
     }
 
     /// The group at `path` below the root group, made where missing. Never one inside the Recycle Bin.
-    func group(at path: [String], fallbackName: String) throws -> XMLElement {
+    func group(at path: [String], fallbackName: String) throws -> XMLTreeElement {
         var current = try firstRootGroup(fallbackName: fallbackName)
         for component in path {
             if let child = direct(current, "Group").first(where: { groupName($0) == component && !isRecycleGroup($0) }) {
@@ -833,7 +834,7 @@ final class KDBXPreserve: @unchecked Sendable {
         return current
     }
 
-    private func firstRootGroup(fallbackName: String) throws -> XMLElement {
+    private func firstRootGroup(fallbackName: String) throws -> XMLTreeElement {
         let root = try rootContainer()
         if let existing = direct(root, "Group").first {
             return existing
@@ -844,13 +845,13 @@ final class KDBXPreserve: @unchecked Sendable {
         return created
     }
 
-    private func ensureRecycleBin(fallbackName: String) throws -> XMLElement {
+    private func ensureRecycleBin(fallbackName: String) throws -> XMLTreeElement {
         try ensureRecycleBin(fallbackName: fallbackName, id: nil, at: nil)
     }
 
     /// The Recycle Bin, made when the database has none. `id` and `at`, when given, are the new group's UUID and times
     /// and the time the database says its bin changed, so two Macs that make it the same way write the same file.
-    func ensureRecycleBin(fallbackName: String, id newID: UUID?, at time: Date?) throws -> XMLElement {
+    func ensureRecycleBin(fallbackName: String, id newID: UUID?, at time: Date?) throws -> XMLTreeElement {
         if let id = recycleBinID(), let found = findGroup(uuid: id) {
             return found
         }
@@ -871,8 +872,8 @@ final class KDBXPreserve: @unchecked Sendable {
         return bin
     }
 
-    private func makeGroup(named name: String, id: UUID? = nil, at time: Date? = nil) -> XMLElement {
-        let group = XMLElement(name: "Group")
+    private func makeGroup(named name: String, id: UUID? = nil, at time: Date? = nil) -> XMLTreeElement {
+        let group = XMLTreeElement(name: "Group")
         group.addChild(leaf("UUID", base64UUID(id ?? UUID())))
         group.addChild(leaf("Name", name))
         group.addChild(leaf("IconID", "48"))
@@ -885,15 +886,15 @@ final class KDBXPreserve: @unchecked Sendable {
         firstTimeText(named: "LastModificationTime") ?? (version < 0x00040000 ? "1970-01-01T00:00:00Z" : nil)
     }
 
-    private func findGroup(uuid: UUID) -> XMLElement? {
+    private func findGroup(uuid: UUID) -> XMLTreeElement? {
         allGroups().first { element in
             direct(element, "UUID").first.flatMap { uuidFromBase64($0.stringValue ?? "") } == uuid
         }
     }
 
-    private func allGroups() -> [XMLElement] {
+    private func allGroups() -> [XMLTreeElement] {
         guard let root = document.rootElement().flatMap({ direct($0, "Root").first }) else { return [] }
-        var found: [XMLElement] = []
+        var found: [XMLTreeElement] = []
         var pending = direct(root, "Group")
         while !pending.isEmpty {
             let group = pending.removeFirst()
@@ -903,13 +904,13 @@ final class KDBXPreserve: @unchecked Sendable {
         return found
     }
 
-    private func isRecycleGroup(_ group: XMLElement) -> Bool {
+    private func isRecycleGroup(_ group: XMLTreeElement) -> Bool {
         if groupName(group).caseInsensitiveCompare("Recycle Bin") == .orderedSame { return true }
         guard let id = recycleBinID() else { return false }
         return direct(group, "UUID").first.flatMap { uuidFromBase64($0.stringValue ?? "") } == id
     }
 
-    private func groupName(_ group: XMLElement) -> String {
+    private func groupName(_ group: XMLTreeElement) -> String {
         direct(group, "Name").first?.stringValue ?? ""
     }
 
@@ -924,11 +925,11 @@ final class KDBXPreserve: @unchecked Sendable {
     /// `replacing` false leaves an existing element, including an explicit RecycleBinEnabled of False.
     private func setMeta(_ name: String, _ value: String, replacing: Bool) throws {
         guard let file = document.rootElement() else { throw KDBXError.xml("The database XML has no root.") }
-        let meta: XMLElement
+        let meta: XMLTreeElement
         if let existing = direct(file, "Meta").first {
             meta = existing
         } else {
-            meta = XMLElement(name: "Meta")
+            meta = XMLTreeElement(name: "Meta")
             if let root = direct(file, "Root").first, let children = file.children, let index = children.firstIndex(where: { $0 === root }) {
                 file.insertChild(meta, at: index)
             } else {
@@ -945,7 +946,7 @@ final class KDBXPreserve: @unchecked Sendable {
         meta.addChild(leaf(name, value))
     }
 
-    private func rootContainer() throws -> XMLElement {
+    private func rootContainer() throws -> XMLTreeElement {
         guard let file = document.rootElement(), let root = direct(file, "Root").first else {
             throw KDBXError.xml("The database XML has no root.")
         }
@@ -954,14 +955,14 @@ final class KDBXPreserve: @unchecked Sendable {
 
     // MARK: Times
 
-    private func setTime(named name: String, in entry: XMLElement, sample fallback: String?) {
+    private func setTime(named name: String, in entry: XMLTreeElement, sample fallback: String?) {
         let times = direct(entry, "Times").first ?? {
-            let created = XMLElement(name: "Times")
+            let created = XMLTreeElement(name: "Times")
             insert(created, into: entry, before: ["History"])
             return created
         }()
         let node = direct(times, name).first ?? {
-            let created = XMLElement(name: name)
+            let created = XMLTreeElement(name: name)
             times.addChild(created)
             return created
         }()
@@ -972,9 +973,9 @@ final class KDBXPreserve: @unchecked Sendable {
         }
     }
 
-    private func timesElement(sample: String?, at time: Date = Date()) -> XMLElement {
+    private func timesElement(sample: String?, at time: Date = Date()) -> XMLTreeElement {
         let now = formatTime(time, like: sample)
-        let times = XMLElement(name: "Times")
+        let times = XMLTreeElement(name: "Times")
         for name in ["CreationTime", "LastModificationTime", "LastAccessTime", "ExpiryTime"] {
             times.addChild(leaf(name, now))
         }
@@ -996,14 +997,14 @@ final class KDBXPreserve: @unchecked Sendable {
 
     // MARK: XML helpers
 
-    private func valueNode(in stringElement: XMLElement) -> XMLElement {
+    private func valueNode(in stringElement: XMLTreeElement) -> XMLTreeElement {
         if let value = direct(stringElement, "Value").first { return value }
-        let value = XMLElement(name: "Value")
+        let value = XMLTreeElement(name: "Value")
         stringElement.addChild(value)
         return value
     }
 
-    private func setProtected(_ protected: Bool, on value: XMLElement) throws {
+    private func setProtected(_ protected: Bool, on value: XMLTreeElement) throws {
         if isInnerProtected(value) == protected { return }
         if let attribute = protectedAttribute(value) {
             if protected {
@@ -1014,16 +1015,13 @@ final class KDBXPreserve: @unchecked Sendable {
             return
         }
         guard protected else { return }
-        guard let attribute = XMLNode.attribute(withName: "Protected", stringValue: "True") as? XMLNode else {
-            throw KDBXError.xml("Could not mark a value protected.")
-        }
-        value.addAttribute(attribute)
+        value.addAttribute(XMLTreeNode.attribute(withName: "Protected", stringValue: "True"))
     }
 
-    private func insert(_ child: XMLElement, into parent: XMLElement, before names: [String]) {
+    private func insert(_ child: XMLTreeElement, into parent: XMLTreeElement, before names: [String]) {
         if let children = parent.children {
             if let index = children.firstIndex(where: { node in
-                guard let element = node as? XMLElement else { return false }
+                guard let element = node as? XMLTreeElement else { return false }
                 return names.contains(element.name ?? "")
             }) {
                 parent.insertChild(child, at: index)
@@ -1033,8 +1031,8 @@ final class KDBXPreserve: @unchecked Sendable {
         parent.addChild(child)
     }
 
-    private func leaf(_ name: String, _ value: String) -> XMLElement {
-        let element = XMLElement(name: name)
+    private func leaf(_ name: String, _ value: String) -> XMLTreeElement {
+        let element = XMLTreeElement(name: name)
         element.stringValue = value
         return element
     }
@@ -1044,11 +1042,11 @@ final class KDBXPreserve: @unchecked Sendable {
 
 /// Decrypts every non-empty `Protected="True"` value in document order, including history.
 /// An empty protected value does not advance the stream, matching KeePassXC.
-func decryptProtectedValues(in document: XMLDocument, streamKey: Data) throws {
+func decryptProtectedValues(in document: XMLTreeDocument, streamKey: Data) throws {
     try cryptProtectedValues(in: document, streamKey: streamKey, encrypting: false)
 }
 
-func cryptProtectedValues(in document: XMLDocument, streamKey: Data, encrypting: Bool) throws {
+func cryptProtectedValues(in document: XMLTreeDocument, streamKey: Data, encrypting: Bool) throws {
     guard let root = document.rootElement() else { return }
     let parts = sha512SplitKey(protectedStreamKey: streamKey)
     var stream = ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0)
@@ -1062,7 +1060,10 @@ func cryptProtectedValues(in document: XMLDocument, streamKey: Data, encrypting:
             return
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else {
+            if !text.isEmpty { element.stringValue = "" }
+            return
+        }
         guard let decoded = Data(base64Encoded: trimmed, options: .ignoreUnknownCharacters) else {
             failure = KDBXError.xml("A protected value is not valid base64.")
             return
@@ -1072,10 +1073,10 @@ func cryptProtectedValues(in document: XMLDocument, streamKey: Data, encrypting:
     if let failure { throw failure }
 }
 
-func parseKDBXDocument(_ data: Data) throws -> XMLDocument {
-    let document: XMLDocument
+func parseKDBXDocument(_ data: Data) throws -> XMLTreeDocument {
+    let document: XMLTreeDocument
     do {
-        document = try XMLDocument(data: data, options: kdbxXMLOptions)
+        document = try XMLTreeDocument(data: data)
     } catch {
         throw KDBXError.xml(error.localizedDescription)
     }
@@ -1085,7 +1086,7 @@ func parseKDBXDocument(_ data: Data) throws -> XMLDocument {
 
 /// The old writer could turn `&lt;b&gt;` in a note into a real element. A nested `Value Protected="True"` would then
 /// shift the decryption stream for every later password, so such a document is damage even though it parses.
-private func requireTextOnlyValues(in document: XMLDocument) throws {
+private func requireTextOnlyValues(in document: XMLTreeDocument) throws {
     guard let root = document.rootElement() else { return }
     var damaged = false
     walkElements(root) { element in
@@ -1099,20 +1100,20 @@ private func requireTextOnlyValues(in document: XMLDocument) throws {
     }
 }
 
-func parseKDBXDocument(xml: String) throws -> XMLDocument {
+func parseKDBXDocument(xml: String) throws -> XMLTreeDocument {
     do {
-        return try XMLDocument(xmlString: xml, options: kdbxXMLOptions)
+        return try XMLTreeDocument(xmlString: xml)
     } catch {
         throw KDBXError.xml(error.localizedDescription)
     }
 }
 
-func isInnerProtected(_ element: XMLElement?) -> Bool {
+func isInnerProtected(_ element: XMLTreeElement?) -> Bool {
     guard let element, let value = protectedAttribute(element)?.stringValue else { return false }
     return value.caseInsensitiveCompare("true") == .orderedSame
 }
 
-private func protectedAttribute(_ element: XMLElement) -> XMLNode? {
+private func protectedAttribute(_ element: XMLTreeElement) -> XMLTreeNode? {
     for attribute in element.attributes ?? [] {
         if attribute.name?.caseInsensitiveCompare("Protected") == .orderedSame {
             return attribute
@@ -1121,17 +1122,17 @@ private func protectedAttribute(_ element: XMLElement) -> XMLNode? {
     return nil
 }
 
-func direct(_ element: XMLElement, _ name: String) -> [XMLElement] {
+func direct(_ element: XMLTreeElement, _ name: String) -> [XMLTreeElement] {
     (element.children ?? []).compactMap { node in
-        guard let child = node as? XMLElement, child.name == name else { return nil }
+        guard let child = node as? XMLTreeElement, child.name == name else { return nil }
         return child
     }
 }
 
-func walkElements(_ element: XMLElement, _ body: (XMLElement) -> Void) {
+func walkElements(_ element: XMLTreeElement, _ body: (XMLTreeElement) -> Void) {
     body(element)
     for child in element.children ?? [] {
-        guard let element = child as? XMLElement else { continue }
+        guard let element = child as? XMLTreeElement else { continue }
         walkElements(element, body)
     }
 }

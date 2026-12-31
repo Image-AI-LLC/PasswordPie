@@ -80,7 +80,7 @@ public enum KeyFile {
 
     /// Nil when the file is not a KeePass XML key file.
     private static func xmlKey(_ data: Data) throws -> Data? {
-        guard looksLikeXML(data), let document = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]),
+        guard looksLikeXML(data), let document = try? XMLTreeDocument(data: data),
               let root = document.rootElement(), root.name == "KeyFile" else { return nil }
         let version = root.elements(forName: "Meta").first?.elements(forName: "Version").first?.stringValue?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

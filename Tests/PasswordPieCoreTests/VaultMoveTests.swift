@@ -72,9 +72,9 @@ final class VaultMoveTests: XCTestCase {
     }
 
     /// Every entry with this UUID in the file, outside a history: live and in the Recycle Bin.
-    private func elements(_ id: UUID, in vault: Vault) -> [XMLElement] {
+    private func elements(_ id: UUID, in vault: Vault) -> [XMLTreeElement] {
         guard let file = vault.preserve?.document.rootElement() else { return [] }
-        var found: [XMLElement] = []
+        var found: [XMLTreeElement] = []
         walkElements(file) { candidate in
             guard candidate.name == "Entry", candidate.parent?.name == "Group",
                   direct(candidate, "UUID").first.flatMap({ uuidFromBase64($0.stringValue ?? "") }) == id else { return }
@@ -83,19 +83,19 @@ final class VaultMoveTests: XCTestCase {
         return found
     }
 
-    private func element(_ id: Int, in vault: Vault) throws -> XMLElement {
+    private func element(_ id: Int, in vault: Vault) throws -> XMLTreeElement {
         try XCTUnwrap(elements(mergeID(id), in: vault).first)
     }
 
-    private func time(_ name: String, of entry: XMLElement) -> Int? {
+    private func time(_ name: String, of entry: XMLTreeElement) -> Int? {
         direct(entry, "Times").first.flatMap { direct($0, name).first }?.stringValue.flatMap(parseTime)
             .map { Int($0.timeIntervalSince1970) - 1_780_272_000 }
     }
 
     /// The element's XML with each attachment reference replaced by the bytes it names in `vault`'s binaries.
-    private func withBytes(_ entry: XMLElement, in vault: Vault) -> String {
+    private func withBytes(_ entry: XMLTreeElement, in vault: Vault) -> String {
         let payloads = vault.preserve?.binaryPayloads ?? []
-        guard let copy = entry.copy() as? XMLElement else { return "" }
+        guard let copy = entry.copy() else { return "" }
         walkElements(copy) { value in
             guard value.name == "Value", value.parent?.name == "Binary", let ref = value.attribute(forName: "Ref") else { return }
             ref.stringValue = Int(ref.stringValue ?? "").flatMap { payloads.indices.contains($0) ? payloads[$0].base64EncodedString() : nil } ?? "dangling"
@@ -257,16 +257,16 @@ final class VaultMoveTests: XCTestCase {
         let source = try sourceCopy(item: nil).vault()
         let placed = try VaultMove.place(mergeID(0xA0), from: source, into: try destinationCopy().vault(), keepingHistory: true, now: mergeDate(moveTime))
         let vault = try reopen(placed.vault)
-        let work = try XCTUnwrap(try element(0xA0, in: vault).parent as? XMLElement)
+        let work = try XCTUnwrap(try element(0xA0, in: vault).parent as? XMLTreeElement)
         XCTAssertEqual(direct(work, "UUID").first?.stringValue, base64UUID(mergeID(0x60)), "into the Work folder that is there")
-        let children = (work.children ?? []).compactMap { ($0 as? XMLElement) }.filter { $0.name == "Entry" || $0.name == "Group" }
+        let children = (work.children ?? []).compactMap { ($0 as? XMLTreeElement) }.filter { $0.name == "Entry" || $0.name == "Group" }
         XCTAssertEqual(children.map { direct($0, "UUID").first?.stringValue }, [mergeID(0xB2), mergeID(0xA0), mergeID(0x61)].map(base64UUID))
 
         let deeper = try reopen(try VaultMove.place(mergeID(0xA1), from: source, into: try destinationCopy().vault(), keepingHistory: true, now: mergeDate(moveTime)).vault)
         XCTAssertEqual(deeper.item(0xA1)?.groupPath, ["Work", "Servers"])
-        let servers = try XCTUnwrap(try element(0xA1, in: deeper).parent as? XMLElement)
+        let servers = try XCTUnwrap(try element(0xA1, in: deeper).parent as? XMLTreeElement)
         XCTAssertEqual(direct(servers, "Name").first?.stringValue, "Servers")
-        let outer = try XCTUnwrap(servers.parent as? XMLElement)
+        let outer = try XCTUnwrap(servers.parent as? XMLTreeElement)
         XCTAssertEqual(direct(outer, "UUID").first?.stringValue, base64UUID(mergeID(0x60)), "Servers was made inside the Work that is there")
         XCTAssertEqual(direct(outer, "Group").compactMap { direct($0, "Name").first?.stringValue }, ["Deeper", "Servers"])
     }
@@ -326,7 +326,7 @@ final class VaultMoveTests: XCTestCase {
             vault.noteFileContents(data)
             return vault
         }
-        func times(_ entry: XMLElement) -> [String] {
+        func times(_ entry: XMLTreeElement) -> [String] {
             var found: [String] = []
             walkElements(entry) { element in
                 guard element.parent?.name == "Times", element.name != "Expires", element.name != "UsageCount" else { return }
@@ -791,7 +791,7 @@ final class VaultMoveTests: XCTestCase {
         item.extra += previous
         item.history = [MergeItem(0xA1, "Deploy", password: "v1", modified: 10, extra: previous)]
         let vault = try reopen(try VaultMove.place(mergeID(0xA1), from: try sourceCopy(item: item).vault(), into: try destinationCopy().vault(), keepingHistory: true, now: mergeDate(moveTime)).vault)
-        var found: [XMLElement] = []
+        var found: [XMLTreeElement] = []
         walkElements(try element(0xA1, in: vault)) { if $0.name == "PreviousParentGroup" { found.append($0) } }
         XCTAssertEqual(found, [])
         XCTAssertEqual(vault.historyPasswords(0xA1), ["v1"])
