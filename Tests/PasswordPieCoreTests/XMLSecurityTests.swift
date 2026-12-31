@@ -623,12 +623,22 @@ final class XMLSecurityTests: XCTestCase {
         let reparsedChild = try XMLTreeDocument(xmlString: child.xmlString)
         XCTAssertTrue(reparsedChild.xmlString.contains("xmlns:p=\"urn:p\""))
 
-        // Shadowed prefix where a descendant uses the outer binding.
-        let shadowDoc = try XMLTreeDocument(xmlString: "<Outer xmlns:x=\"urn:outer\"><x:Inner xmlns:x=\"urn:inner\" x:a=\"1\"><Child x:b=\"2\"><x:Leaf/></Child></x:Inner></Outer>")
-        let inner = try XCTUnwrap(shadowDoc.rootElement()?.elements(forName: "x:Inner").first)
+        // Shadowed prefix where a sibling inside Inner uses the outer binding while Child rebinds x locally.
+        let shadowDoc = try XMLTreeDocument(xmlString: "<Outer xmlns:x=\"urn:outer\"><Inner><Child xmlns:x=\"urn:inner\"><x:Local/></Child><x:Sibling/></Inner></Outer>")
+        let inner = try XCTUnwrap(shadowDoc.rootElement()?.elements(forName: "Inner").first)
         inner.detach()
         let reparsedInner = try XMLTreeDocument(xmlString: inner.xmlString)
+        XCTAssertTrue(reparsedInner.xmlString.contains("urn:outer"))
         XCTAssertTrue(reparsedInner.xmlString.contains("urn:inner"))
+        let reparsedRoot = try XCTUnwrap(reparsedInner.rootElement())
+        let outerDecls = (reparsedRoot.xmlString.components(separatedBy: "urn:outer").count - 1)
+        let innerDecls = (reparsedRoot.xmlString.components(separatedBy: "urn:inner").count - 1)
+        XCTAssertEqual(outerDecls, 1)
+        XCTAssertEqual(innerDecls, 1)
+        let childEl = try XCTUnwrap(direct(reparsedRoot, "Child").first)
+        let localEl = try XCTUnwrap(childEl.children?.compactMap { $0 as? XMLTreeElement }.first)
+        let siblingEl = try XCTUnwrap(reparsedRoot.children?.compactMap { $0 as? XMLTreeElement }.first { $0.name != "Child" })
+        XCTAssertNotEqual(localEl.name, siblingEl.name?.replacingOccurrences(of: "Sibling", with: "Local"))
 
         // copy() with xml:space="preserve" remains valid after source document is released.
         let xmlSpaceCopy: XMLTreeElement = try {
@@ -770,5 +780,114 @@ final class XMLSecurityTests: XCTestCase {
         let savedEdited = try KDBX.save(vault: &edited, password: "pw")
         let afterEdit = try KDBX.load(data: savedEdited, password: "pw")
         XCTAssertEqual(afterEdit.entries.first?.fields.first { $0.value == "secret" }?.key, "")
+    }
+
+    // MARK: - Structural Gate Regressions (Round 3)
+
+    func testEmbeddedNulSurvivesDeletingEarlierEntryInIndentedXML() throws {
+        let groupID = base64UUID(UUID())
+        let firstID = base64UUID(UUID())
+        let secondID = base64UUID(UUID())
+        let streamKey = Data(repeating: 0x88, count: 64)
+        let parts = sha512SplitKey(protectedStreamKey: streamKey)
+        var encryptStream = ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0)
+        let firstCipher = encryptStream.xor(Data("first-pw".utf8)).base64EncodedString()
+        let secondCipher = encryptStream.xor(Data("a\u{0}b".utf8)).base64EncodedString()
+
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <KeePassFile>
+          <Meta><DatabaseName>CoalesceNul</DatabaseName></Meta>
+          <Root>
+            <Group>
+              <UUID>\(groupID)</UUID>
+              <Name>Root</Name>
+              <Entry>
+                <UUID>\(firstID)</UUID>
+                <String><Key>Title</Key><Value>First</Value></String>
+                <String><Key>Password</Key><Value Protected="True">\(firstCipher)</Value></String>
+              </Entry>
+              <Entry>
+                <UUID>\(secondID)</UUID>
+                <String><Key>Title</Key><Value>Second</Value></String>
+                <String><Key>Password</Key><Value Protected="True">\(secondCipher)</Value></String>
+              </Entry>
+            </Group>
+          </Root>
+        </KeePassFile>
+        """
+        let kdbx = try KDBX.testingDatabase(rawXML: Data(xml.utf8), streamKey: streamKey, password: "pw")
+        var loaded = try KDBX.load(data: kdbx, password: "pw")
+        XCTAssertEqual(loaded.entries.count, 2)
+        XCTAssertEqual(loaded.entries[1].password, "a\u{0}b")
+
+        // Deleting Entry 1 in indented XML leaves two adjacent whitespace text nodes before Entry 2;
+        // copying during save must not shift the pointer map or drop Entry 2's embedded-NUL override.
+        loaded.entries.removeFirst()
+        let saved = try KDBX.save(vault: &loaded, password: "pw")
+        let reopened = try KDBX.load(data: saved, password: "pw")
+        let live = reopened.entries.filter { !$0.trashed }
+        XCTAssertEqual(live.count, 1)
+        XCTAssertEqual(live[0].password, "a\u{0}b")
+
+        // Cross-doc adoption and copy() of a subtree with adjacent whitespace nodes before an embedded-NUL element.
+        let srcDoc = try XMLTreeDocument(xmlString: "<Root>\n  <Drop/>\n  <Value>a</Value>\n</Root>")
+        let srcRoot = try XCTUnwrap(srcDoc.rootElement())
+        direct(srcRoot, "Drop").first?.detach()
+        let srcValue = try XCTUnwrap(direct(srcRoot, "Value").first)
+        srcValue.stringValue = "a\u{0}b"
+        let copiedRoot = try XCTUnwrap(srcRoot.copy())
+        XCTAssertEqual(direct(copiedRoot, "Value").first?.stringValue, "a\u{0}b")
+
+        let dstDoc = try XMLTreeDocument(xmlString: "<Holder/>")
+        let dstHolder = try XCTUnwrap(dstDoc.rootElement())
+        srcRoot.detach()
+        dstHolder.addChild(srcRoot)
+        XCTAssertEqual(direct(dstHolder, "Root").first.flatMap { direct($0, "Value").first }?.stringValue, "a\u{0}b")
+    }
+
+    func testMergeTreatsWhitespaceOnlyUnprotectedFieldsEqualToEmptyWhileKeepingProtectedSpaces() throws {
+        let groupID = base64UUID(UUID())
+        let entryID = base64UUID(UUID())
+        let streamKey = Data(repeating: 0x99, count: 64)
+        let parts = sha512SplitKey(protectedStreamKey: streamKey)
+
+        func makeVault(notesTag: String, tagsTag: String, passwordValue: String) throws -> Vault {
+            var stream = ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0)
+            let pwCipher = passwordValue.isEmpty ? "" : stream.xor(Data(passwordValue.utf8)).base64EncodedString()
+            let xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <KeePassFile>
+              <Meta><DatabaseName>MergeWS</DatabaseName></Meta>
+              <Root>
+                <Group>
+                  <UUID>\(groupID)</UUID>
+                  <Name>Root</Name>
+                  <Entry>
+                    <UUID>\(entryID)</UUID>
+                    \(tagsTag)
+                    <String><Key>Title</Key><Value>Same</Value></String>
+                    <String><Key>Notes</Key>\(notesTag)</String>
+                    <String><Key>Password</Key><Value Protected="True">\(pwCipher)</Value></String>
+                  </Entry>
+                </Group>
+              </Root>
+            </KeePassFile>
+            """
+            let raw = try KDBX.testingDatabase(rawXML: Data(xml.utf8), streamKey: streamKey, password: "pw")
+            return try KDBX.load(data: raw, password: "pw")
+        }
+
+        let spaced = try makeVault(notesTag: "<Value>   </Value>", tagsTag: "<Tags>   </Tags>", passwordValue: "")
+        let empty = try makeVault(notesTag: "<Value/>", tagsTag: "<Tags/>", passwordValue: "")
+        let sameMerge = try VaultMerge.merge(empty, into: spaced)
+        XCTAssertFalse(sameMerge.report.changed)
+        XCTAssertTrue(sameMerge.report.changedOnBoth.isEmpty)
+        let mergedEntry = try XCTUnwrap(sameMerge.vault.entries.first)
+        XCTAssertEqual(sameMerge.vault.preserve?.versions(of: mergedEntry.id).count, 0)
+
+        let protectedSpaces = try makeVault(notesTag: "<Value/>", tagsTag: "<Tags/>", passwordValue: "   ")
+        let diffMerge = try VaultMerge.merge(protectedSpaces, into: empty)
+        XCTAssertTrue(diffMerge.report.changed)
     }
 }

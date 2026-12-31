@@ -1022,19 +1022,28 @@ private struct Canon {
     mutating func add(_ element: XMLTreeElement) {
         let attributes = (element.attributes ?? []).map { "\($0.name ?? "")=\($0.stringValue ?? "")" }.sorted()
         line("<\(element.name ?? "") \(attributes.joined(separator: " "))")
-        let children = element.children ?? []
-        let hasElements = children.contains { $0.kind == .element }
-        for child in children {
+        let preserveWhitespaceOnly = element.name == "Value" && isInnerProtected(element)
+        var pendingText = ""
+        func flushText() {
+            guard !pendingText.isEmpty else { return }
+            if preserveWhitespaceOnly || !pendingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                line("=\(pendingText)")
+            }
+            pendingText = ""
+        }
+        for child in element.children ?? [] {
+            if child.kind == .text {
+                pendingText += child.stringValue ?? ""
+                continue
+            }
+            flushText()
             if let nested = child as? XMLTreeElement {
                 add(nested)
             } else if child.kind == .comment {
                 line("!\(child.stringValue ?? "")")
-            } else if child.kind == .text {
-                let text = child.stringValue ?? ""
-                if text.isEmpty { continue }
-                if !hasElements || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { line("=\(text)") }
             }
         }
+        flushText()
         line(">")
     }
 

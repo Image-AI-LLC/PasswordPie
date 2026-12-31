@@ -299,10 +299,10 @@ private final class XMLDocStorage: XMLTreeStorage {
             guard let cloned = xmlDocCopyNode(rootPtr, ownedDoc, 1) else {
                 fatalError("libxml2 failed to copy detached node across documents")
             }
-            let mapping = buildPointerMap(from: rootPtr, to: cloned)
+            let mapping = mapClonedNode(from: rootPtr, to: cloned, oldOverrides: overrides)
             detached.releaseAndFreeRoot()
             for wrapper in migrated {
-                if let oldPtr = wrapper.rawNodePtr, let newPtr = mapping[UnsafeMutableRawPointer(oldPtr)] {
+                if let oldPtr = wrapper.rawNodePtr, let newPtr = mapping.wrappers[UnsafeMutableRawPointer(oldPtr)] {
                     wrapper.rawNodePtr = newPtr
                     registerMigrated(wrapper, for: newPtr)
                 } else {
@@ -310,10 +310,8 @@ private final class XMLDocStorage: XMLTreeStorage {
                     wrapper.storage = nil
                 }
             }
-            for (oldKey, text) in overrides {
-                if let newPtr = mapping[oldKey] {
-                    setExactText(text, for: newPtr)
-                }
+            for (newPtr, text) in mapping.exactTextOverrides {
+                setExactText(text, for: newPtr)
             }
             return cloned
         }
@@ -527,10 +525,10 @@ private final class XMLDetachedStorage: XMLTreeStorage {
             guard let cloned = xmlDocCopyNode(rootPtr, docPtr, 1) else {
                 fatalError("libxml2 failed to copy detached node across detached subtrees")
             }
-            let mapping = buildPointerMap(from: rootPtr, to: cloned)
+            let mapping = mapClonedNode(from: rootPtr, to: cloned, oldOverrides: overrides)
             detached.releaseAndFreeRoot()
             for wrapper in migrated {
-                if let oldPtr = wrapper.rawNodePtr, let newPtr = mapping[UnsafeMutableRawPointer(oldPtr)] {
+                if let oldPtr = wrapper.rawNodePtr, let newPtr = mapping.wrappers[UnsafeMutableRawPointer(oldPtr)] {
                     wrapper.rawNodePtr = newPtr
                     registerMigrated(wrapper, for: newPtr)
                 } else {
@@ -538,10 +536,8 @@ private final class XMLDetachedStorage: XMLTreeStorage {
                     wrapper.storage = nil
                 }
             }
-            for (oldKey, text) in overrides {
-                if let newPtr = mapping[oldKey] {
-                    setExactText(text, for: newPtr)
-                }
+            for (newPtr, text) in mapping.exactTextOverrides {
+                setExactText(text, for: newPtr)
             }
             return cloned
         }
@@ -722,7 +718,7 @@ private func containsIllegalNulCodeUnit(in rawBuffer: UnsafeRawBufferPointer) ->
     guard let base = rawBuffer.baseAddress, rawBuffer.count > 0 else { return false }
     let bytes = base.assumingMemoryBound(to: UInt8.self)
     let detected: xmlCharEncoding = rawBuffer.count >= 4
-        ? xmlDetectCharEncoding(bytes, Int32(min(rawBuffer.count, 4)))
+        ? xmlDetectCharEncoding(bytes, 4)
         : XML_CHAR_ENCODING_UTF8
     switch detected {
     case XML_CHAR_ENCODING_ERROR:
@@ -762,42 +758,84 @@ private func isAncestorOrSelf(_ candidate: xmlNodePtr, of node: xmlNodePtr) -> B
     return false
 }
 
-private func buildDocumentPointerMap(from oldDoc: xmlDocPtr, to newDoc: xmlDocPtr) -> [UnsafeMutableRawPointer: xmlNodePtr] {
-    var map: [UnsafeMutableRawPointer: xmlNodePtr] = [:]
-    func walk(_ old: xmlNodePtr, _ new: xmlNodePtr) {
-        map[UnsafeMutableRawPointer(old)] = new
-        var oldChild = old.pointee.children
-        var newChild = new.pointee.children
-        while let o = oldChild, let n = newChild {
-            walk(o, n)
-            oldChild = o.pointee.next
-            newChild = n.pointee.next
-        }
-    }
-    var oldChild = oldDoc.pointee.children
-    var newChild = newDoc.pointee.children
-    while let o = oldChild, let n = newChild {
-        walk(o, n)
-        oldChild = o.pointee.next
-        newChild = n.pointee.next
-    }
-    return map
+private struct ClonedSubtreeMapping {
+    /// 1-to-1 pointer map safe for remapping live `XMLTreeNode` wrappers without aliasing coalesced text nodes.
+    var wrappers: [UnsafeMutableRawPointer: xmlNodePtr] = [:]
+    /// Remapped `exactTextOverrides` for the copied tree (merges exact text across any coalesced text-node runs).
+    var exactTextOverrides: [(xmlNodePtr, String)] = []
 }
 
-private func buildPointerMap(from oldRoot: xmlNodePtr, to newRoot: xmlNodePtr) -> [UnsafeMutableRawPointer: xmlNodePtr] {
-    var map: [UnsafeMutableRawPointer: xmlNodePtr] = [:]
-    func walk(_ old: xmlNodePtr, _ new: xmlNodePtr) {
-        map[UnsafeMutableRawPointer(old)] = new
-        var oldChild = old.pointee.children
-        var newChild = new.pointee.children
-        while let o = oldChild, let n = newChild {
-            walk(o, n)
+private func mapClonedSiblings(
+    oldStart: xmlNodePtr?,
+    newStart: xmlNodePtr?,
+    oldOverrides: [UnsafeMutableRawPointer: String],
+    into result: inout ClonedSubtreeMapping
+) {
+    var oldChild = oldStart
+    var newChild = newStart
+    while let o = oldChild, let n = newChild {
+        if o.pointee.type == XML_TEXT_NODE && n.pointee.type == XML_TEXT_NODE {
+            var oldRun: [xmlNodePtr] = []
+            var cursor: xmlNodePtr? = o
+            while let current = cursor, current.pointee.type == XML_TEXT_NODE {
+                oldRun.append(current)
+                cursor = current.pointee.next
+            }
+            if oldRun.count == 1 {
+                result.wrappers[UnsafeMutableRawPointer(o)] = n
+            }
+            if oldRun.contains(where: { oldOverrides[UnsafeMutableRawPointer($0)] != nil }) {
+                let merged = oldRun.map { oldOverrides[UnsafeMutableRawPointer($0)] ?? rawNodeContent($0) }.joined()
+                result.exactTextOverrides.append((n, merged))
+            }
+            oldChild = cursor
+            newChild = n.pointee.next
+        } else {
+            result.wrappers[UnsafeMutableRawPointer(o)] = n
+            mapClonedSiblings(
+                oldStart: o.pointee.children,
+                newStart: n.pointee.children,
+                oldOverrides: oldOverrides,
+                into: &result
+            )
             oldChild = o.pointee.next
             newChild = n.pointee.next
         }
     }
-    walk(oldRoot, newRoot)
-    return map
+}
+
+private func mapClonedNode(
+    from oldRoot: xmlNodePtr,
+    to newRoot: xmlNodePtr,
+    oldOverrides: [UnsafeMutableRawPointer: String]
+) -> ClonedSubtreeMapping {
+    var result = ClonedSubtreeMapping()
+    result.wrappers[UnsafeMutableRawPointer(oldRoot)] = newRoot
+    if let exact = oldOverrides[UnsafeMutableRawPointer(oldRoot)] {
+        result.exactTextOverrides.append((newRoot, exact))
+    }
+    mapClonedSiblings(
+        oldStart: oldRoot.pointee.children,
+        newStart: newRoot.pointee.children,
+        oldOverrides: oldOverrides,
+        into: &result
+    )
+    return result
+}
+
+private func mapClonedDocument(
+    from oldDoc: xmlDocPtr,
+    to newDoc: xmlDocPtr,
+    oldOverrides: [UnsafeMutableRawPointer: String]
+) -> ClonedSubtreeMapping {
+    var result = ClonedSubtreeMapping()
+    mapClonedSiblings(
+        oldStart: oldDoc.pointee.children,
+        newStart: newDoc.pointee.children,
+        oldOverrides: oldOverrides,
+        into: &result
+    )
+    return result
 }
 
 // MARK: - XMLTreeDocument
@@ -848,12 +886,11 @@ final class XMLTreeDocument: @unchecked Sendable {
         var hasIllegalNul = false
         let parsedDoc: xmlDocPtr? = withExtendedLifetime(collector) {
             data.withUnsafeBytes { rawBuffer in
-                guard rawBuffer.baseAddress != nil else { return nil }
+                guard let base = rawBuffer.baseAddress else { return nil }
                 if containsIllegalNulCodeUnit(in: rawBuffer) {
                     hasIllegalNul = true
                     return nil
                 }
-                guard let base = rawBuffer.baseAddress else { return nil }
                 return xmlCtxtReadMemory(
                     ctxt,
                     base.assumingMemoryBound(to: CChar.self),
@@ -930,11 +967,9 @@ final class XMLTreeDocument: @unchecked Sendable {
         if let root = xmlDocGetRootElement(docPtr) {
             let overrides = storage.snapshotExactTextOverrides(inSubtreeRootedAt: root)
             if !overrides.isEmpty {
-                let mapping = buildDocumentPointerMap(from: docPtr, to: copied)
-                for (oldKey, text) in overrides {
-                    if let newPtr = mapping[oldKey] {
-                        copyDoc.storage.setExactText(text, for: newPtr)
-                    }
+                let mapping = mapClonedDocument(from: docPtr, to: copied, oldOverrides: overrides)
+                for (newPtr, text) in mapping.exactTextOverrides {
+                    copyDoc.storage.setExactText(text, for: newPtr)
                 }
             }
         }
@@ -1345,11 +1380,9 @@ final class XMLTreeElement: XMLTreeNode, @unchecked Sendable {
         if let sourceStorage = storage {
             let overrides = sourceStorage.snapshotExactTextOverrides(inSubtreeRootedAt: ptr)
             if !overrides.isEmpty {
-                let mapping = buildPointerMap(from: ptr, to: copied)
-                for (oldKey, text) in overrides {
-                    if let newPtr = mapping[oldKey] {
-                        detached.setExactText(text, for: newPtr)
-                    }
+                let mapping = mapClonedNode(from: ptr, to: copied, oldOverrides: overrides)
+                for (newPtr, text) in mapping.exactTextOverrides {
+                    detached.setExactText(text, for: newPtr)
                 }
             }
         }
