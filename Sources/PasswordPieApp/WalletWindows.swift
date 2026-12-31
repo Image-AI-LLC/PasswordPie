@@ -13,6 +13,7 @@ final class WalletWindows: NSObject, NSWindowDelegate {
     private(set) var privateKey: WalletPrivateKeyModel?
     private var original: VaultEntry?
     private var path = ""
+    private var resuming = false
 
     init(session: VaultSession, present: @escaping @MainActor (NSPanel) -> Void = { panel in
         NSApp.activate(ignoringOtherApps: true)
@@ -96,7 +97,8 @@ final class WalletWindows: NSObject, NSWindowDelegate {
     #if PP_DIRECT
     func resume(_ id: UUID) {
         guard let entry = session.storedEntry(id), begin(entry) else { return }
-        show(WalletResumeSheet(entry: entry, session: session, close: { [weak self] in self?.close() }))
+        show(WalletResumeSheet(entry: entry, session: session, close: { [weak self] in self?.close() },
+                               onSaving: { [weak self] in self?.resuming = $0 }))
     }
     #endif
 
@@ -120,7 +122,10 @@ final class WalletWindows: NSObject, NSWindowDelegate {
     func revalidate() {
         guard panel != nil else { return }
         if let original {
-            if session.listPaths[original.id] != path || session.storedEntry(original.id) != original { close() }
+            guard session.listPaths[original.id] == path, let stored = session.storedEntry(original.id) else { return close() }
+            // Publishing a merged save precedes its completion callback. Let the sheet display
+            // a conflict instead of dismissing it as if the requested change succeeded.
+            if stored != original, editor?.saving != true, !resuming { close() }
         } else if session.databaseURL.path != path { close() }
     }
 
@@ -144,6 +149,7 @@ final class WalletWindows: NSObject, NSWindowDelegate {
         privateKey = nil
         editor?.clear()
         editor = nil
+        resuming = false
         original = nil
         panel = nil
     }
@@ -154,6 +160,7 @@ private struct WalletResumeSheet: View {
     let entry: VaultEntry
     let session: VaultSession
     let close: () -> Void
+    let onSaving: (Bool) -> Void
     @Environment(\.colorScheme) private var scheme
     @FocusState private var focused: Bool
     @State private var password = ""
@@ -181,8 +188,10 @@ private struct WalletResumeSheet: View {
                 Button("Cancel", action: close).buttonStyle(FormQuietButtonStyle()).keyboardShortcut(.cancelAction)
                 Button(saving ? "Checking…" : "Resume Signing") {
                     saving = true
+                    onSaving(true)
                     verification = session.setWalletPaused(false, entry: entry, password: password) { error in
                         saving = false
+                        onSaving(false)
                         if let error { problem = error; focused = true }
                         else { close() }
                     }

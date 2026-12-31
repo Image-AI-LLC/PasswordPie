@@ -157,6 +157,47 @@ final class KDBXMergeTests: XCTestCase {
         XCTAssertEqual(result.historyPasswords(0xA1), ["", "other"])
     }
 
+    func testWalletDescendantWinsEvenWhenPausingMacsClockIsBehind() throws {
+        let ancestor = try wallet(500)
+        let descendant = try wallet(10, limit: 75, paused: true, quick: false, history: [ancestor])
+        let ahead = try MergeCopy(items: [ancestor]).vault()
+        let behind = try MergeCopy(items: [descendant]).vault()
+        for (local, remote) in [(ahead, behind), (behind, ahead)] {
+            let result = try merged(remote, into: local)
+            XCTAssertEqual(mergeContents(result.vault), mergeContents(behind))
+            XCTAssertTrue(result.report.changedOnBoth.isEmpty)
+            let state = try CryptoWallet(entry: XCTUnwrap(result.vault.item(0xA1)))
+            XCTAssertTrue(state.paused)
+            XCTAssertFalse(state.quickSign)
+            XCTAssertEqual(state.dailyLimitMicros, 75_000_000)
+        }
+    }
+
+    func testWalletCollisionRevokesLoginConsentWithoutTouchingOtherShares() throws {
+        let id = mergeID(0xA1), other = mergeID(0xA2)
+        let key = AgentSharingRecord.customDataKey
+        var login = MergeCopy(items: [MergeItem(0xA1, "Login", modified: 20)])
+        login.customData = [(key, try XCTUnwrap(AgentSharingRecord(states: [
+            .item(id): .init(shared: true, at: 900),
+            .item(other): .init(shared: true, at: 100)
+        ]).text), nil)]
+        let a = try login.vault(), b = try MergeCopy(items: [wallet(10)]).vault()
+        for (local, remote) in [(a, b), (b, a)] {
+            let result = try merged(remote, into: local).vault
+            let item = try XCTUnwrap(result.item(0xA1))
+            XCTAssertTrue(CryptoWallet.isWallet(item))
+            let states = try XCTUnwrap(AgentSharingRecord(text: result.customData[key])).states
+            XCTAssertEqual(states[.item(id)]?.shared, false)
+            XCTAssertGreaterThan(try XCTUnwrap(states[.item(id)]?.at), 900)
+            XCTAssertEqual(states[.item(other)], .init(shared: true, at: 100))
+            #if PP_DIRECT
+            XCTAssertFalse(AgentSharing(customData: result.customData).explicitlySharesWallet(item))
+            #endif
+            let replayed = try VaultMerge.merge(a, into: result)
+            XCTAssertEqual(replayed.vault.customData[key], result.customData[key])
+        }
+    }
+
     func testLinearWalletEditMayResumeRaiseAndRotateInTheSameSecond() throws {
         let initial = try wallet(10, limit: 10, paused: true, quick: false)
         let edited = try wallet(10, key: "new", history: [initial])

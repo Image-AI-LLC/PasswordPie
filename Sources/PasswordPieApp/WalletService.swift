@@ -95,6 +95,11 @@ final class WalletService: WalletSigningBroker {
         return try? CryptoWallet(entry: entry)
     }
 
+    func signingState(for item: AgentItem) -> (address: String, paused: Bool)? {
+        guard let wallet = wallet(item) else { return nil }
+        return (wallet.address, wallet.paused || changing.contains(wallet.address.lowercased()))
+    }
+
     func summary(for item: AgentItem) -> AgentWalletSummary? {
         guard let wallet = wallet(item) else { return nil }
         let now = Date()

@@ -152,11 +152,12 @@ extension VaultSession {
         guard let source = listPaths[listID] else { return done(.refused(.notStored)) }
         let id = listOrigins[listID] ?? listID
         #if PP_DIRECT
+        var revokeBinding: (() -> Void)?
         let finish: (MoveOutcome) -> Void
         if let entry = storedEntry(listID), CryptoWallet.isWallet(entry), let service = walletService {
             let address = entry.value(for: CryptoWallet.addressKey)
             guard service.beginChange(address) else { return done(.refused(.editing)) }
-            service.store?.revoke(entry)
+            revokeBinding = { service.store?.revoke(entry) }
             finish = { outcome in
                 service.endChange(address)
                 done(outcome)
@@ -201,6 +202,9 @@ extension VaultSession {
         }, then: { written in
             if let refused { return finish(.refused(refused)) }
             guard written || alreadySettled else { return finish(.destinationNotWritten) }
+            #if PP_DIRECT
+            revokeBinding?()
+            #endif
             destinationHoldsIt = true
         })
         // Queued back to back with the destination's write, so no other write to the source runs between the two.

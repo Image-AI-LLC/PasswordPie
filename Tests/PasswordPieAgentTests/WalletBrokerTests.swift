@@ -77,6 +77,11 @@ final class TestWalletService: WalletSigningBroker {
     var paused = false
     var calls = 0
     var summaries = 0
+    var stateChecks = 0
+    func signingState(for item: AgentItem) -> (address: String, paused: Bool)? {
+        stateChecks += 1
+        return (address, paused)
+    }
     var others: [AgentItem] = []
     var failure: Error?
     var beforeReturn: (() -> Void)?
@@ -171,6 +176,19 @@ extension WalletBrokerTests {
     }
 
     @MainActor
+    func testSigningDoesNotQueryTheSpendingSummaryDuringRevalidation() async {
+        let service = TestWalletService()
+        let broker = VaultBroker(vault: FakeVault(), approver: FakeApprover(), grants: NoAgentGrants(), activity: MemoryActivity()) { true }
+        broker.wallets = service
+        let result = await broker.handle(walletRequest(), from: Callers.make())
+        XCTAssertNotNil(result.walletSignature)
+        XCTAssertEqual(service.summaries, 0)
+        let log = await broker.handle(walletRequest(.log), from: Callers.make())
+        XCTAssertNil(log.errorCode)
+        XCTAssertEqual(service.summaries, 0)
+    }
+
+    @MainActor
     func testQueuedSignRechecksBothSessionAndProgramBlocks() async {
         let caller = Callers.make()
         for key in [caller.sessionKey, DenialLimiter.programKey(caller)] {
@@ -180,7 +198,7 @@ extension WalletBrokerTests {
             await broker.acquire(caller.sessionKey)
             let request = walletRequest()
             let queued = Task { await broker.handle(request, from: caller) }
-            let resolved = await eventually { service.summaries > 0 }
+            let resolved = await eventually { service.stateChecks > 0 }
             XCTAssertTrue(resolved)
             for _ in 0..<DenialLimiter.denials { broker.limiter.recordDenial(key, now: broker.clock()) }
             broker.release(caller.sessionKey)

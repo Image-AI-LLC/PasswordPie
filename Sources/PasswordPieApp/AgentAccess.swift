@@ -276,13 +276,16 @@ final class AgentAccess: ObservableObject {
     /// save: its output waits for the owner's Save. Requests waiting look again at every change, and one waiting when a
     /// hinted database turns out not to open with this unlock asks for its password (`onNeedsUnlock`).
     func agentStateChanged() {
-        walletService.revalidate()
         let needs = session.agentDatabaseNeedsUnlock
         defer { neededUnlock = needs }
         if needs, !neededUnlock, session.agentWaitingLine != nil { onNeedsUnlock?() }
         let now = (open: Set(session.agentOpenDatabases), closed: session.agentLockedDatabases)
         let savesTo = session.agentDatabasePath
-        guard now != served || savesTo != savesGoTo else { return }
+        guard now != served || savesTo != savesGoTo else {
+            // Sharing or renaming an item can resolve a reference without opening another database.
+            broker.vaultStateChanged()
+            return
+        }
         let left = !served.open.isSubset(of: now.open)
         let moved = savesTo != savesGoTo
         let joined = !now.open.isSubset(of: served.open)

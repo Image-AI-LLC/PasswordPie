@@ -45,8 +45,8 @@ final class AgentSavesTests: XCTestCase {
     }
 
     /// Unlocked, with "Agents may use this database" turned on.
-    private func unlocked() -> VaultSession {
-        let session = VaultSession(writes: .inline)
+    private func unlocked(pasteboard: PasteboardLike? = nil) -> VaultSession {
+        let session = VaultSession(pasteboard: pasteboard, writes: .inline)
         session.restore()
         session.passwordDraft = "pw"
         session.confirmDraft = "pw"
@@ -179,7 +179,8 @@ final class AgentSavesTests: XCTestCase {
         entry.title = "Studio"
         wallet.write(into: &entry, keystore: json)
         do {
-            try await store.enable(address: address, keystore: json, password: "wrong")
+            let install = try await store.prepare(address: address, keystore: json, password: "wrong")
+            try install()
             XCTFail("Incorrect password accepted")
         } catch {}
         XCTAssertTrue(backing.values.isEmpty)
@@ -342,6 +343,77 @@ final class AgentSavesTests: XCTestCase {
         request.transaction = #"{"chainId":1,"nonce":9,"gasPrice":"20000000000","gasLimit":21000,"to":"0x3535353535353535353535353535353535353535","value":1}"#
         request.wait = 0
         return (try XCTUnwrap(session.storedEntry(entry.id)), request)
+    }
+
+    func testWalletCopyUsesTheDisplayedChecksumRatherThanTheStoredCase() throws {
+        let board = FakePasteboard(), session = unlocked(pasteboard: board)
+        let (entry, _) = try syncedWallet(session)
+        let model = DetailsModel(entry: entry, session: session, done: {})
+        let shown = try XCTUnwrap(model.wallet?.address)
+        XCTAssertNotEqual(shown, entry.value(for: CryptoWallet.addressKey))
+        let details = WalletDetails(model: model, session: session)
+        details.copyAddress()
+        XCTAssertEqual(board.writes, [shown])
+        session.lock()
+        details.copyAddress()
+        XCTAssertEqual(board.writes, [shown])
+    }
+
+    func testConcurrentOnDiskRenameCannotSilentlyRejectResume() async throws {
+        let session = unlocked()
+        let (entry, _) = try syncedWallet(session)
+        let service = WalletService(session: session, ledger: WalletSigningLedger(url: directory.appendingPathComponent("local.sqlite")))
+        defer { withExtendedLifetime(service) {} }
+        session.setWalletPaused(true, entry: entry, password: "") { XCTAssertNil($0) }
+        let paused = try XCTUnwrap(session.storedEntry(entry.id))
+        var peer = try onDisk()
+        peer.entries[0].title = "Renamed elsewhere"
+        try KDBX.save(vault: &peer, password: "pw").write(to: database, options: .atomic)
+        var problem: String?
+        await session.setWalletPaused(false, entry: paused, password: "owner") { problem = $0 }?.value
+        XCTAssertTrue(problem?.contains("conflict") == true)
+        XCTAssertTrue(try CryptoWallet(entry: XCTUnwrap(session.storedEntry(entry.id))).paused)
+        XCTAssertTrue(try CryptoWallet(entry: XCTUnwrap(onDisk().entries.first)).paused)
+    }
+
+    func testConcurrentOnDiskWalletRestrictionReportsConflictWithoutInstallingBinding() async throws {
+        let session = unlocked()
+        let (entry, _) = try syncedWallet(session)
+        let service = WalletService(session: session, ledger: WalletSigningLedger(url: directory.appendingPathComponent("local.sqlite")))
+        let backing = TestWalletKeychain()
+        service.quickSign = WalletQuickSignStore(folder: directory.appendingPathComponent("bindings"), backing: backing)
+        let windows = WalletWindows(session: session, present: { _ in })
+        session.walletWindows = windows
+        windows.edit(entry)
+        defer { windows.close() }
+        let editor = try XCTUnwrap(windows.editor)
+        editor.quickSign = true
+        editor.currentPassword = "owner"
+
+        var peer = try onDisk()
+        var wallet = try CryptoWallet(entry: entry)
+        wallet.paused = true
+        wallet.dailyLimitMicros = 50_000_000
+        wallet.write(into: &peer.entries[0], keystore: "rotated")
+        try KDBX.save(vault: &peer, password: "pw").write(to: database, options: .atomic)
+
+        let problem: String? = await withCheckedContinuation { continuation in
+            editor.submit { draft, password, verified, finish in
+                session.saveWallet(draft, replacing: entry, in: self.database.path, bindingPassword: password, verified: verified) {
+                    finish($0)
+                    continuation.resume(returning: $0)
+                }
+            }
+        }
+        XCTAssertTrue(problem?.contains("conflict") == true)
+        XCTAssertTrue(windows.editor === editor)
+        XCTAssertEqual(editor.error, problem)
+        XCTAssertEqual(backing.writes, 0)
+        let stored = try XCTUnwrap(session.storedEntry(entry.id))
+        XCTAssertEqual(try CryptoWallet(entry: stored), wallet)
+        XCTAssertEqual(stored.value(for: CryptoWallet.keystoreKey), "rotated")
+        XCTAssertTrue(service.beginChange(wallet.address))
+        service.endChange(wallet.address)
     }
 
     func testWalletSharingEnrollsWithoutQuickSignAndReadOrSignNeverRecreatesLedger() async throws {
@@ -1328,7 +1400,11 @@ private final class Answers: AgentApprover {
 final class TestWalletKeychain: WalletBindingBacking {
     var values: [String: Data] = [:]
     var reads = 0
-    func save(_ value: Data, account: String) throws { values[account] = value }
+    var writes = 0
+    func save(_ value: Data, account: String) throws {
+        writes += 1
+        values[account] = value
+    }
     func load(_ account: String) throws -> Data {
         reads += 1
         return try XCTUnwrap(values[account])

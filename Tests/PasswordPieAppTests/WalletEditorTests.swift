@@ -225,10 +225,11 @@ final class WalletEditorTests: XCTestCase {
         let json = try entry().value(for: CryptoWallet.keystoreKey)
         var checked = false
         do {
-            try await store.enable(address: address, keystore: json, password: "original") {
+            let install = try await store.prepare(address: address, keystore: json, password: "original") {
                 checked = true
                 return false
             }
+            try install()
             XCTFail("Stale enrollment succeeded")
         } catch WalletQuickSignStore.Problem.unavailable {}
         XCTAssertTrue(checked)

@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import PasswordPieCore
 
@@ -211,6 +212,20 @@ final class WalletPolicyTests: XCTestCase {
         try ledger.commit(over)
         XCTAssertEqual(try ledger.signedToday(address: address, now: day), 1_100_000_000)
         XCTAssertEqual(try second.log(address: address).map(\.status), ["signed", "signed"])
+    }
+
+    func testReadsUseCommittedSnapshotWhileAnotherConnectionHasTheWriterSlot() throws {
+        let path = try file(), ledger = WalletSigningLedger(url: path)
+        let wallet = try makeWallet(), tx = try transfer()
+        try ledger.enroll(address: address)
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path.path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        XCTAssertEqual(sqlite3_exec(writer, "BEGIN IMMEDIATE; DELETE FROM wallets", nil, nil, nil), SQLITE_OK)
+        defer { sqlite3_exec(writer, "ROLLBACK", nil, nil, nil) }
+        XCTAssertEqual(try ledger.signedToday(address: address, now: day), 0)
+        XCTAssertTrue(try ledger.log(address: address).isEmpty)
+        XCTAssertEqual(ledger.review(wallet: wallet, request: tx, now: day).decision, .touchID)
     }
 
     func testMissingAndBrokenLedgerNeverResetToZero() throws {

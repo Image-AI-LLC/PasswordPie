@@ -16,6 +16,13 @@ struct WalletDetails: View {
     @State private var busy = false
     #endif
 
+    func copyAddress() {
+        guard !session.locked, let wallet = model.wallet,
+              let entry = session.storedEntry(model.entryID),
+              (try? CryptoWallet(entry: entry).address) == wallet.address else { return }
+        session.copy(wallet.address)
+    }
+
     var body: some View {
         if let wallet = model.wallet {
             VStack(alignment: .leading, spacing: 0) {
@@ -23,9 +30,7 @@ struct WalletDetails: View {
                     HStack {
                         Text("Public address").font(.system(size: 11, weight: .medium)).foregroundStyle(secondary)
                         Spacer()
-                        Button {
-                            session.copy(.custom(CryptoWallet.addressKey), of: model.entryID)
-                        } label: {
+                        Button(action: copyAddress) {
                             Label("Copy", systemImage: "doc.on.doc")
                         }
                         .buttonStyle(.plain).foregroundStyle(accent).font(.system(size: 12, weight: .medium))

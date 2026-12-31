@@ -20,8 +20,8 @@ extension VaultSession {
             return done("Wallet signing is unavailable or busy.")
         }
         let store = service.store
-        let binding = bindingPassword != nil
-        if original == nil || verified || binding {
+        var installBinding: (@MainActor () throws -> Void)?
+        if original == nil || verified || bindingPassword != nil {
             do { try service.enroll(wallet.address) }
             catch {
                 service.endChange(wallet.address)
@@ -31,10 +31,29 @@ extension VaultSession {
         #endif
         func finish(_ saved: Bool) {
             #if PP_DIRECT
-            if !saved, binding { store?.revoke(entry) }
             if generation == self.catalogGeneration { service.endChange(wallet.address) }
             #endif
-            done(saved ? nil : "Couldn’t save this wallet. Reopen the database and try again.")
+            guard saved else { return done("Couldn’t save this wallet. Reopen the database and try again.") }
+            // A successful file write can still have merged a different key or a stricter policy.
+            // Check the republished catalog, not the draft, before reporting success or binding.
+            guard generation == self.catalogGeneration, !self.locked, self.listPaths[entry.id] == path,
+                  let stored = self.storedEntry(entry.id), let actual = try? CryptoWallet(entry: stored),
+                  actual.address == wallet.address, actual.paused == wallet.paused,
+                  actual.dailyLimitMicros == wallet.dailyLimitMicros, actual.quickSign == wallet.quickSign,
+                  stored.value(for: CryptoWallet.keystoreKey).utf8.elementsEqual(entry.value(for: CryptoWallet.keystoreKey).utf8) else {
+                #if PP_DIRECT
+                if let original { store?.revoke(original) }
+                #endif
+                return done("Wallet conflict: the saved key or signing settings differ. Reopen the wallet to review them.")
+            }
+            #if PP_DIRECT
+            if let installBinding {
+                guard stillValid() else { return done(stale) }
+                do { try installBinding() }
+                catch { return done("Wallet saved, but quick signing couldn’t be enabled. Reopen the wallet and try again.") }
+            }
+            #endif
+            done(nil)
         }
         func write() {
             if let original {
@@ -57,8 +76,8 @@ extension VaultSession {
             Task {
                 do {
                     guard let store, wallet.quickSign, !wallet.paused else { throw WalletQuickSignStore.Problem.unavailable }
-                    try await store.enable(address: wallet.address, keystore: entry.value(for: CryptoWallet.keystoreKey),
-                                           password: password, stillValid: current)
+                    installBinding = try await store.prepare(address: wallet.address, keystore: entry.value(for: CryptoWallet.keystoreKey),
+                                                              password: password, stillValid: current)
                     write()
                 } catch {
                     if generation == self.catalogGeneration { service.endChange(wallet.address) }

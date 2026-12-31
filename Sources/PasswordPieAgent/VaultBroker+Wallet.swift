@@ -14,6 +14,8 @@ public struct WalletIntent: Sendable {
 @MainActor
 public protocol WalletSigningBroker: AnyObject {
     func sharedWallets() -> [AgentItem]
+    /// Current identity and pause state only; checking a live prompt must not query spending.
+    func signingState(for item: AgentItem) -> (address: String, paused: Bool)?
     func summary(for item: AgentItem) -> AgentWalletSummary?
     func log(for item: AgentItem) throws -> [AgentWalletLogEntry]
     func sign(_ intent: WalletIntent, for item: AgentItem, permitted: @escaping @MainActor () -> Bool) async throws -> AgentWalletSignature
@@ -131,13 +133,17 @@ extension VaultBroker {
         if candidates.count > 1 {
             return .error(.ambiguous, id: request.id, refs: candidates.map { AgentReference.id($0.id) })
         }
-        guard let summary = wallets.summary(for: item) else { throw AgentErrorCode.notAvailable }
         if !signing {
-            if request.walletAction == .address { answer.wallet = summary }
-            else { answer.walletLog = try wallets.log(for: item) }
+            if request.walletAction == .address {
+                guard let summary = wallets.summary(for: item) else { throw AgentErrorCode.notAvailable }
+                answer.wallet = summary
+            } else {
+                answer.walletLog = try wallets.log(for: item)
+            }
             return answer
         }
-        guard !summary.signingPaused else { throw AgentErrorCode.signingPaused }
+        guard let state = wallets.signingState(for: item) else { throw AgentErrorCode.notAvailable }
+        guard !state.paused else { throw AgentErrorCode.signingPaused }
         guard !limiter.blocksPrompt(for: caller, now: clock()) else { throw AgentErrorCode.tooManyRequests }
         await acquire(caller.sessionKey)
         defer { release(caller.sessionKey) }
@@ -156,9 +162,9 @@ extension VaultBroker {
             guard self.vault.agentOpenDatabases.contains(item.database) else { return .notAvailable }
             let current = self.openWallets(wallets).filter { $0.id == item.id }
             if current.count > 1 { return .duplicate }
-            guard current.first == item, let latest = wallets.summary(for: item) else { return .notAvailable }
-            if latest.signingPaused { return .signingPaused }
-            guard self.walletPrompts.contains(id), latest.address == summary.address else { return .appUnavailable }
+            guard current.first == item, let latest = wallets.signingState(for: item) else { return .notAvailable }
+            if latest.paused { return .signingPaused }
+            guard self.walletPrompts.contains(id), latest.address == state.address else { return .appUnavailable }
             return nil
         }
         let result: Result<AgentWalletSignature, AgentErrorCode>? = await firstOf(seconds: approvalSeconds) {
@@ -177,7 +183,7 @@ extension VaultBroker {
         guard !Task.isCancelled else { throw AgentErrorCode.appUnavailable }
         if case .failure(.denied) = result { limiter.recordDenial(by: caller, now: clock()) }
         let signed = try result.get()
-        guard signed.address == summary.address else { throw AgentErrorCode.appUnavailable }
+        guard signed.address == state.address else { throw AgentErrorCode.appUnavailable }
         answer.walletSignature = signed
         return answer
     }

@@ -116,6 +116,18 @@ struct AgentSharingRecord: Codable, Equatable, Sendable {
         return lhs.shared ? rhs : lhs
     }
 
+    /// A login's consent is not consent to sign with a wallet of the same UUID. Keep the
+    /// tombstone on replay, and use the record's clock, not the clock of the merging Mac.
+    static func unsharing(_ ids: Set<UUID>, in text: String?) -> String? {
+        guard !ids.isEmpty else { return text }
+        var states = AgentSharingRecord(text: text)?.states ?? [:]
+        for id in ids where states[.item(id)]?.shared != false {
+            let at = states[.item(id)]?.at ?? 0
+            states[.item(id)] = State(shared: false, at: max(at + 1, at.nextUp))
+        }
+        return AgentSharingRecord(states: states).text
+    }
+
     /// For each item and folder the later of what the two copies say. One only a copy names stays as that copy has it.
     static func merged(_ ours: String?, _ theirs: String?) -> String? {
         guard let other = AgentSharingRecord(text: theirs) else { return ours }

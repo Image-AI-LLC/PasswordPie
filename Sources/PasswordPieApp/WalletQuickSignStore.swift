@@ -47,8 +47,10 @@ final class WalletQuickSignStore: WalletQuickSignBinding {
         return !revoked.contains(id) && FileManager.default.fileExists(atPath: folder.appendingPathComponent(id).path)
     }
 
-    func enable(address: String, keystore: String, password: String,
-                stillValid: @MainActor () -> Bool = { true }) async throws {
+    /// Verify and seal before the database write. Only install the binding once the saved
+    /// wallet is known to match the owner's edit, including any merge with the file on disk.
+    func prepare(address: String, keystore: String, password: String,
+                 stillValid: @MainActor () -> Bool = { true }) async throws -> @MainActor () throws -> Void {
         let id = account(address, keystore)
         let (box, wrap) = try await Task.detached(priority: .userInitiated) { () throws -> (Data, SymmetricKey) in
             var key = try Web3Keystore.decrypt(json: keystore, password: password)
@@ -62,6 +64,10 @@ final class WalletQuickSignStore: WalletQuickSignBinding {
         }.value
         // The editor or unlocked session can disappear while deriving the key.
         guard !Task.isCancelled, stillValid() else { throw Problem.unavailable }
+        return { try self.install(box, wrappedBy: wrap, account: id) }
+    }
+
+    private func install(_ box: Data, wrappedBy wrap: SymmetricKey, account id: String) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var bytes = wrap.withUnsafeBytes { Data($0) }
         defer { Secp256k1.wipe(&bytes) }

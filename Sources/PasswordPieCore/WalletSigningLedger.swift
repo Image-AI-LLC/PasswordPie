@@ -73,12 +73,12 @@ public struct WalletSigningLedger: Sendable {
 
     public func signedToday(address: String, now: Date = Date()) throws -> UInt64 {
         let account = try Self.account(address)
-        return try transaction { try $0.total(account, now) }
+        return try transaction(readOnly: true) { try $0.total(account, now) }
     }
 
     public func log(address: String, limit: Int = 50) throws -> [Record] {
         let account = try Self.account(address)
-        return try transaction { db in
+        return try transaction(readOnly: true) { db in
             try db.requireEnrollment(account)
             let rows = try db.run("""
                 SELECT stamp, chain, summary, digest, signed FROM signatures
@@ -115,7 +115,7 @@ public struct WalletSigningLedger: Sendable {
     }
 
     public func review(wallet: CryptoWallet, request: DecodedSigningRequest, now: Date = Date()) -> Review {
-        do { return try transaction { try review($0, wallet: wallet, request: request, now: now) } }
+        do { return try transaction(readOnly: true) { try review($0, wallet: wallet, request: request, now: now) } }
         catch { return Review(wallet: wallet, request: request, today: nil, conflict: false) }
     }
 
@@ -175,10 +175,11 @@ public struct WalletSigningLedger: Sendable {
         return Signature(bytes: bytes, transaction: try request.signedTransaction(signature: bytes))
     }
 
-    /// One connection per operation. BEGIN IMMEDIATE serializes independent instances and processes too.
-    private func transaction<T>(create: Bool = false, _ work: (Database) throws -> T) throws -> T {
+    /// Readers see one committed snapshot without taking the writer slot or waiting on the UI thread.
+    /// BEGIN IMMEDIATE still serializes the final review and reservation across processes.
+    private func transaction<T>(create: Bool = false, readOnly: Bool = false, _ work: (Database) throws -> T) throws -> T {
         var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW | (create ? SQLITE_OPEN_CREATE : 0)
+        let flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_NOFOLLOW | (create ? SQLITE_OPEN_CREATE : 0)
         defer { sqlite3_close(handle) }
         // On macOS /var is a symlink. Resolve the parent, never a substituted ledger file.
         guard url.isFileURL, let directory = realpath(url.deletingLastPathComponent().path, nil) else { throw Problem.unavailable }
@@ -189,10 +190,14 @@ public struct WalletSigningLedger: Sendable {
         }
         if create, chmod(path, 0o600) != 0 { throw Problem.unavailable }
         let db = Database(handle: handle)
-        sqlite3_busy_timeout(handle, 2000)
-        try db.run("PRAGMA synchronous=FULL")
-        try db.run("PRAGMA fullfsync=ON")
-        try db.run("BEGIN IMMEDIATE")
+        if readOnly {
+            try db.run("BEGIN")
+        } else {
+            sqlite3_busy_timeout(handle, 2000)
+            try db.run("PRAGMA synchronous=FULL")
+            try db.run("PRAGMA fullfsync=ON")
+            try db.run("BEGIN IMMEDIATE")
+        }
         do {
             let value = try work(db)
             try db.run("COMMIT")
