@@ -218,6 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         buildMainMenu()
         wirePremium()
         panelController = PanelController(session: session)
+        session.walletWindows = WalletWindows(session: session)
         session.hidePanel = { [weak self] in self?.panelController.hide() }
         startBrowserBridge()
         #if PP_DIRECT
@@ -556,7 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func editingChanged(_ entry: VaultEntry?) {
-        guard let entry else {
+        guard entry != nil else {
             editorWindow?.close()
             editorWindow = nil
             return

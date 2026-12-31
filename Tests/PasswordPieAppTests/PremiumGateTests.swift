@@ -96,7 +96,7 @@ final class PremiumGateTests: XCTestCase {
     func testTheValueOfACodeIsAvailableForAFreeUser() async throws {
         let session = await session(premium: false)
         let entry = try XCTUnwrap(session.entry(try onlyID(session)))
-        let code = session.value(of: .oneTimePassword, in: entry)
+        let code = try XCTUnwrap(session.value(of: .oneTimePassword, in: entry))
         XCTAssertEqual(code.count, 6)
         XCTAssertNotNil(Int(code))
     }

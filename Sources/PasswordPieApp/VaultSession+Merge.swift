@@ -100,6 +100,7 @@ struct ChangedOnBothItem: Identifiable, Equatable {
         var differing: [String]
         /// The version this record is about: the change that did not become the item.
         var isTheEarlierChange: Bool
+        var walletProtected = false
     }
 
     var id: String
@@ -261,7 +262,8 @@ extension VaultSession {
                     id: version.id,
                     modified: version.modified,
                     differing: Self.differingFields(version, from: entry),
-                    isTheEarlierChange: version.modified.map { Int64($0.timeIntervalSince1970.rounded(.down)) } == record.older
+                    isTheEarlierChange: version.modified.map { Int64($0.timeIntervalSince1970.rounded(.down)) } == record.older,
+                    walletProtected: CryptoWallet.isWallet(entry) || CryptoWallet.isWallet(VaultEntry(fields: version.fields))
                 )
             }
             items.append(ChangedOnBothItem(
@@ -275,6 +277,7 @@ extension VaultSession {
     /// PasswordPie's own bookkeeping fields are not something a person changed.
     private static func isBookkeeping(_ key: String) -> Bool {
         key == PreviousPasswords.key || key.caseInsensitiveCompare(PasswordRotation.changedKey) == .orderedSame
+            || key.lowercased().hasPrefix("passwordpie.wallet.")
     }
 
     static func differingFields(_ version: VaultEntryVersion, from entry: VaultEntry) -> [String] {
@@ -288,6 +291,9 @@ extension VaultSession {
             let name = fieldName(key)
             if !names.contains(name) { names.append(name) }
         }
+        let oldKeystore = version.fields.first { $0.key == CryptoWallet.keystoreKey }?.value ?? ""
+        let newKeystore = entry.fields.first { $0.key == CryptoWallet.keystoreKey }?.value ?? ""
+        if oldKeystore != newKeystore { names.append("Wallet key") }
         if version.tags != entry.tags { names.append("Tags") }
         return names
     }
@@ -311,6 +317,8 @@ extension VaultSession {
             return
         }
         changeEntry(listID, { entry in
+            // Check both sides at write time, even if a merge changed the item while this save was queued.
+            guard !CryptoWallet.isWallet(entry), !CryptoWallet.isWallet(VaultEntry(fields: earlier.fields)) else { return false }
             var fields = earlier.fields.filter { $0.key != PreviousPasswords.key }
             fields += entry.fields.filter { $0.key == PreviousPasswords.key }
             guard fields != entry.fields || earlier.tags != entry.tags else { return false }

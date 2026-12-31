@@ -197,6 +197,7 @@ enum AgentSaveApply {
         if let key = field.keePassKey, case .custom = field, EntryMerge.isReservedKey(key) || VaultBroker.unsavable(field) != nil {
             return .failed("PasswordPie keeps the field \(key) itself.")
         }
+        if field.isWalletMaterial { return .failed("Wallet material cannot be saved by agents.") }
         if case .otp = field { return .failed("A save cannot set a two-step code.") }
         var sharing = AgentSharing(customData: vault.customData)
         let index: Int?
@@ -262,6 +263,9 @@ enum AgentSaveApply {
                 return .failure(Problem(message: "The item is no longer in this database, or no longer shared with agents."))
             }
             return .success(index)
+        }
+        if vault.entries.contains(where: { !$0.trashed && $0.groupPath == proposal.folder && $0.title == proposal.title && CryptoWallet.isWallet($0) }) {
+            return .failure(Problem(message: "A save cannot replace a wallet."))
         }
         let places = vault.entries.indices.filter { index in
             let entry = vault.entries[index]

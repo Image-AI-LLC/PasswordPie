@@ -60,7 +60,7 @@ extension VaultBroker {
         } else {
             guard await waitForUnlock(request, caller: caller, count: 1) else { return refuse(.locked, outcome: .locked, items: [typed]) }
             let shared = vault.agentSharedItems()
-            candidates = shared.filter { logins.loginWebsite(of: $0, for: url) != nil }
+            candidates = shared.filter { !$0.isWallet && logins.loginWebsite(of: $0, for: url) != nil }
             guard !candidates.isEmpty else { return refuse(.notAvailable, outcome: .notAvailable, items: [typed]) }
             // One of them is an item two databases hold: which copy would be filled is unclear.
             if candidates.contains(where: { AgentResolver.isDuplicate($0, in: shared) }) {

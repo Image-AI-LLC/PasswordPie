@@ -509,6 +509,42 @@ final class AgentsDatabaseTests: XCTestCase {
 
     // MARK: e, f, g. Waiting for an unlock
 
+    func testAlreadyOpenWalletShareWakesWaitingRequestWithoutASecondUnlock() async throws {
+        let session = twoDatabases()
+        await turn(session, personal.path, true)
+        var entry = VaultEntry()
+        entry.title = "Wallet"
+        let wallet = try CryptoWallet(address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", network: "Polygon")
+        wallet.write(into: &entry, keystore: "not used for public reads")
+        session.changeDatabase(at: session.databaseURL.path) { $0.entries.append(entry); return true }
+        await share(session, "Bank", in: "Personal.kdbx")
+        let (access, windows) = try access(session) { _ in }
+        let unrelated = Task { await access.broker.handle(try self.use("pp://Personal/Bank"), from: self.caller) }
+        defer { unrelated.cancel() }
+        try await until({ windows.shown == 1 }, "an unrelated approval stays open")
+        let open = session.agentOpenDatabases
+        XCTAssertEqual(session.agentLockedDatabases, 1)
+        var request = AgentRequest(type: .walletRead, id: 15)
+        request.walletAction = .address
+        request.walletRef = AgentReference.id(entry.id)
+        request.wait = 15
+        let pending = Task { await access.broker.handle(request, from: self.caller) }
+        defer { pending.cancel() }
+        try await until({ !access.broker.waiting.isEmpty }, "wallet read waits for the named item")
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let shared = await share(session, "Wallet", in: "Personal.kdbx")
+        XCTAssertTrue(shared)
+        try await until({ access.broker.waiting.isEmpty }, "sharing wakes the waiter", seconds: 2)
+        let answer = await pending.value
+        XCTAssertEqual(answer.wallet?.address, wallet.address)
+        XCTAssertEqual(session.agentOpenDatabases, open)
+        XCTAssertEqual(windows.shown, 1)
+        XCTAssertEqual(windows.closed, 0)
+        windows.models.last?.allow()
+        let bank = try await unrelated.value
+        XCTAssertEqual(bank.secrets?.first?.value, bankValue)
+    }
+
     /// Everything found in what is open: no wait, whatever else is closed.
     func testAFoundReferenceDoesNotWaitForAClosedDatabase() async throws {
         let session = twoDatabases()

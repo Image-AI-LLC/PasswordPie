@@ -136,7 +136,7 @@ public final class StandingPermissions: AgentGrantStore {
     /// Covered when every secret is named by a grant in force in its own database, with every binding: one grant per
     /// database, each covering that database's part. The answer names the covering grant that ends soonest.
     public func grant(covering query: AgentGrantQuery) -> String? {
-        guard !query.raw, query.kind == .use || query.kind == .login, !query.secrets.isEmpty else { return nil }
+        guard query.canGrant, !query.raw, query.kind == .use || query.kind == .login, !query.secrets.isEmpty else { return nil }
         let parts = Self.byDatabase(query).map { (query: $0.query, grants: usable(in: $0.database)) }
         guard parts.allSatisfy({ !$0.grants.isEmpty }) else { return nil }
         var binding: AgentProgramBinding?
@@ -162,6 +162,7 @@ public final class StandingPermissions: AgentGrantStore {
     }
 
     public func covers(_ item: AgentItem, for caller: AgentCaller) -> Bool {
+        guard !item.isWallet else { return false }
         // `list` says whether running with the item would ask; a login grant does not cover that. Only the grants of the
         // item's own database count.
         return AgentGrants.applying(to: caller, in: usable(in: item.database)).contains {
@@ -172,7 +173,7 @@ public final class StandingPermissions: AgentGrantStore {
     /// Offered when it could be offered for each database's part: every secret's database is open to agents, and the
     /// program and the caller allow it, which are the same for every part.
     public func lastingChoice(for query: AgentGrantQuery) -> AgentLastingChoice {
-        guard !query.raw, query.secrets.allSatisfy({ read($0.item.database) != nil }) else { return .notOffered }
+        guard query.canGrant, !query.raw, query.secrets.allSatisfy({ read($0.item.database) != nil }) else { return .notOffered }
         if query.kind == .login, query.site != nil { return query.caller.holdsLongGrants ? .offered : .sessionOnly }
         guard query.kind == .use else { return .notOffered }
         switch program(for: query) {
@@ -192,6 +193,7 @@ public final class StandingPermissions: AgentGrantStore {
 
     @discardableResult
     public func approved(_ query: AgentGrantQuery, decision: AgentApprovalDecision) -> String? {
+        guard query.canGrant else { return nil }
         let shown = offered.removeValue(forKey: query.id)
         if query.kind == .login { return approvedLogin(query, decision: decision) }
         guard case .allowLasting(let selected, let length) = decision, !query.raw, query.kind == .use,

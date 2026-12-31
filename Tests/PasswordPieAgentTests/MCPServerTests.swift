@@ -163,13 +163,16 @@ final class MCPServerTests: XCTestCase {
     // MARK: Tools
 
     /// No tool creates, widens or extends a standing permission, shares an item or unlocks: the server offers exactly
-    /// these six, each description carries the guidance, and the read tool says the value enters the conversation.
-    func testTheToolsAreExactlyTheSixWithTheGuidance() async throws {
+    /// these ten, each description carries the guidance, and the read tool says the value enters the conversation.
+    func testTheToolsAreExactlyTheTenWithTheGuidance() async throws {
         let client = try await connect()
         let id = client.request("tools/list", [:])
         let listed = await response(id)
         let tools = try XCTUnwrap((listed?["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-        XCTAssertEqual(tools.compactMap { $0["name"] as? String }, ["passwordpie_status", "passwordpie_list", "passwordpie_run", "passwordpie_read", "passwordpie_save", "passwordpie_login"])
+        XCTAssertEqual(tools.compactMap { $0["name"] as? String }, [
+            "passwordpie_status", "passwordpie_list", "passwordpie_run", "passwordpie_read", "passwordpie_save", "passwordpie_login",
+            "passwordpie_wallet_list", "passwordpie_wallet_address", "passwordpie_wallet_log", "passwordpie_wallet_sign",
+        ])
         for tool in tools {
             let description = tool["description"] as? String ?? ""
             XCTAssertTrue(description.contains(AgentConstants.mcpGuidance), "\(tool["name"] ?? "")")
@@ -184,6 +187,106 @@ final class MCPServerTests: XCTestCase {
         XCTAssertTrue(read.contains("enters this conversation"))
         XCTAssertTrue(read.contains("prefer passwordpie_run"))
         XCTAssertTrue(read.contains("asks the owner every time"))
+        for tool in tools where (tool["name"] as? String)?.hasPrefix("passwordpie_wallet_") == true {
+            let sign = tool["name"] as? String == "passwordpie_wallet_sign"
+            let annotations = tool["annotations"] as? [String: Bool]
+            XCTAssertEqual(annotations?["readOnlyHint"], !sign)
+            XCTAssertEqual(annotations?["openWorldHint"], false)
+            XCTAssertTrue((tool["description"] as? String)?.contains("Private keys never leave PasswordPie") == true)
+        }
+    }
+
+    func testWalletCLIRejectsBadMCPArgumentsBeforeContactingTheApp() async throws {
+        try await connect()
+        let ref = "pp://Agents/Studio"
+        let bad: [[String: Any]] = [
+            [:], ["ref": ref], ["ref": "Studio", "typedData": "{}"],
+            ["ref": ref, "transaction": "{}", "typedData": "{}"],
+            ["ref": ref, "transaction": ["nonce": 1]], ["ref": ref, "typedData": ""],
+            ["ref": ref, "transaction": "{}", "password": planted],
+            ["ref": ref, "typedData": "{}", "wait": true], ["ref": ref, "transaction": "{}", "wait": 601],
+            ["ref": ref, "transaction": "{" + String(repeating: "é", count: 32768) + "}"],
+        ]
+        for args in bad {
+            let result = try await call("passwordpie_wallet_sign", args)
+            XCTAssertTrue(result.isError)
+            XCTAssertEqual(result.structured["error"] as? String, "usage")
+            XCTAssertFalse(result.raw.contains(planted))
+        }
+        for args in [["hash": planted], ["transaction": "0x" + String(repeating: "ab", count: 32)],
+                     ["eth_sign": planted], ["method": "eth_sign"]] {
+            let result = try await call("passwordpie_wallet_sign", args.merging(["ref": ref]) { a, _ in a })
+            XCTAssertEqual(result.structured["error"] as? String, "blind-sign-forbidden")
+            XCTAssertFalse(result.raw.contains(planted))
+        }
+        let list = try await call("passwordpie_wallet_list", ["ref": ref])
+        XCTAssertEqual(list.structured["error"] as? String, "usage")
+        let log = try await call("passwordpie_wallet_log", ["ref": ref, "transaction": "{}"])
+        XCTAssertEqual(log.structured["error"] as? String, "usage")
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testUnavailableWalletPointsToWalletListToolAndIndividualSharing() async throws {
+        let service = TestWalletService()
+        service.shared = false
+        broker?.wallets = service
+        try await connect()
+        for tool in ["passwordpie_wallet_address", "passwordpie_wallet_log", "passwordpie_wallet_sign"] {
+            var input = ["ref": "pp://Agents/Studio"]
+            if tool == "passwordpie_wallet_sign" { input["transaction"] = "{}" }
+            let unshared = try await call(tool, input)
+            input["ref"] = "pp://Agents/Absent"
+            let absent = try await call(tool, input)
+            XCTAssertTrue(unshared.isError && absent.isError)
+            XCTAssertEqual(unshared.structured["error"] as? String, "not-available")
+            XCTAssertEqual(unshared.text, absent.text)
+            XCTAssertTrue(unshared.text.contains("passwordpie_wallet_list"))
+            XCTAssertTrue(unshared.text.contains("Share with Agents"))
+            XCTAssertFalse(unshared.text.contains("passwordpie_list"))
+            XCTAssertFalse(unshared.text.contains("folder"))
+            XCTAssertTrue(unshared.text.hasSuffix(AgentConstants.mcpGuidance))
+        }
+    }
+
+    func testWalletCLIMCPRequestsAndPublicRepliesOnly() async throws {
+        server.stop()
+        server = AgentServer(handler: { [unowned self] request, _ in
+            sent.append(request)
+            return walletCLIAnswer(request)
+        }, peerCheck: { _ in true })
+        try server.start(path: socketPath)
+        try await connect()
+        let ref = "pp://Agents/Studio"
+        let listed = try await call("passwordpie_wallet_list", [:])
+        let wallets = try XCTUnwrap(listed.structured["wallets"] as? [[String: Any]])
+        XCTAssertEqual(wallets.first?["ref"] as? String, ref)
+        let address = try await call("passwordpie_wallet_address", ["ref": ref])
+        XCTAssertEqual(address.structured["address"] as? String, "0xabc")
+        let log = try await call("passwordpie_wallet_log", ["ref": ref])
+        let entries = try XCTUnwrap(log.structured["log"] as? [[String: Any]])
+        XCTAssertEqual(entries.first?["status"] as? String, "signed")
+        XCTAssertEqual(sent.map(\.walletAction), [.list, .address, .log])
+        XCTAssertEqual(sent.map(\.walletRef), [nil, ref, ref])
+        for result in [listed, address, log] { XCTAssertFalse(result.raw.contains("unexpected-secret")) }
+        let payload = "{ \"value\": 9007199254740993000000 }\n"
+        for key in ["transaction", "typedData"] {
+            let result = try await call("passwordpie_wallet_sign", ["ref": ref, key: payload, "wait": 7, "reason": "invoice"])
+            XCTAssertFalse(result.isError)
+            XCTAssertFalse(result.raw.contains("unexpected-secret"))
+            XCTAssertEqual(result.structured["signature"] as? String, "0xdef")
+            XCTAssertEqual(result.structured["signedTransaction"] as? String, key == "transaction" ? "0x123" : nil)
+            let request = try XCTUnwrap(sent.last)
+            XCTAssertEqual(request.transaction, key == "transaction" ? payload : nil)
+            XCTAssertEqual(request.typedData, key == "typedData" ? payload : nil)
+            XCTAssertEqual(request.walletRef, ref)
+            XCTAssertEqual(request.wait, 7)
+            XCTAssertEqual(request.reason, "invoice")
+        }
+        XCTAssertEqual(sent.map(\.type), [.walletRead, .walletRead, .walletRead, .walletSign, .walletSign])
+        XCTAssertTrue(sent.allSatisfy { $0.client == "mcp" && $0.mcpClient == "test-client 9.9" && $0.secrets == nil })
+        let paused = try await call("passwordpie_wallet_sign", ["ref": ref, "transaction": payload, "reason": "paused"])
+        XCTAssertTrue(paused.isError)
+        XCTAssertEqual(paused.structured["error"] as? String, "signing-paused")
     }
 
     // MARK: passwordpie_save

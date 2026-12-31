@@ -23,7 +23,7 @@ let package = Package(
         .executable(name: "PasswordPieBrowserHost", targets: ["PasswordPieBrowserHost"]),
         .executable(name: "PasswordPieUpdater", targets: ["PasswordPieUpdater"]),
         .executable(name: "PasswordPieCLI", targets: ["PasswordPieCLI"])
-    ],
+    ].filter { !storeBuild || $0.name != "PasswordPieCLI" },
     targets: [
         .target(
             name: "CArgon2",
@@ -179,5 +179,5 @@ let package = Package(
             dependencies: ["PasswordPie", "PasswordPieBridge"],
             swiftSettings: [.swiftLanguageMode(.v5)] + channelSettings
         )
-    ]
+    ].filter { !storeBuild || !["PasswordPieAgent", "PasswordPieCLI", "PasswordPieAgentTests"].contains($0.name) }
 )

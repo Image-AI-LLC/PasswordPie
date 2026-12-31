@@ -138,8 +138,8 @@ private struct QueuedWrite {
     /// Reading a replaced file or merging a copy in, which nobody asked for at this moment: no change of this Mac's,
     /// no beep and no red line when it fails, and it does not count as the person being active.
     var quiet = false
-    /// What the write did, before `done`.
-    var settled: (VaultFileSave) -> Void = { _ in }
+    /// What the write did and where the saved database is open, before `done`.
+    var settled: (VaultFileSave, String) -> Void = { _, _ in }
 }
 
 /// A decrypted database and the key file that opened it.
@@ -366,6 +366,10 @@ final class VaultSession: ObservableObject {
     var onAutoLockChange: ((AutoLockSettings) -> Void)?
     /// Called for every vault action and unlock, so the idle timer restarts.
     var onActivity: (() -> Void)?
+    var walletWindows: WalletWindows?
+    #if PP_DIRECT
+    weak var walletService: WalletService?
+    #endif
     /// The app a copy is for, when it is one an account can be linked to. See `VaultSession+AppLinks.swift`.
     var copyTargetApp: (() -> LinkedApp?)?
     /// Running desktop apps available for manual linking or Preferences exclusion. Replaced in tests.
@@ -427,7 +431,7 @@ final class VaultSession: ObservableObject {
     private let clipboard: ClipboardGuard
     /// Who has Premium. Changes without a relaunch, and it is never written to the database or to disk.
     let premium: PremiumStore
-    let secretStore = TouchIDSecretStore()
+    let secretStore: KeyFileKeychain
     /// The App Store app's allowed folders (docs/UX.md, "The App Store app asks once for a database's folder"). A no-op
     /// outside the sandbox.
     let folderAccess: FolderAccess
@@ -464,10 +468,12 @@ final class VaultSession: ObservableObject {
         premium: PremiumStore? = nil,
         pasteboard: PasteboardLike? = nil,
         keyFileMemory: KeyFileKeychain? = nil,
+        secretStore: KeyFileKeychain = TouchIDSecretStore(),
         folderAccess: FolderAccess? = nil,
         writes: WriteRunner = .background
     ) {
         writeRunner = writes
+        self.secretStore = secretStore
         self.premium = premium ?? PremiumChannel.makeStore()
         self.folderAccess = folderAccess ?? FolderAccess()
         // Before any database is read: the sandbox lets the app into the allowed folders only once access starts.
@@ -825,6 +831,10 @@ final class VaultSession: ObservableObject {
     }
 
     func lock() {
+        walletWindows?.close()
+        #if PP_DIRECT
+        walletService?.lock()
+        #endif
         // A database with no password: its key file is the only secret, so the lock screen must not keep it.
         let keyOnlyDatabase = databaseUsesKeyFile && masterPassword.isEmpty
         unlockGeneration &+= 1
@@ -1281,6 +1291,10 @@ final class VaultSession: ObservableObject {
         guard !editorSaving else { return }
         onActivity?()
         editorError = ""
+        if category == .cryptoWallet {
+            walletWindows?.edit(nil)
+            return
+        }
         editingCategory = ItemTemplate.creatable.contains(category) ? category : .login
         editingChoosesKind = true
         editing = VaultEntry()
@@ -1302,6 +1316,10 @@ final class VaultSession: ObservableObject {
             return
         }
         guard let entry = storedEntry(id) else { return }
+        if CryptoWallet.isWallet(entry) {
+            walletWindows?.edit(entry)
+            return
+        }
         onActivity?()
         editingCategory = editorCategory(of: entry)
         editingChoosesKind = false
@@ -1313,7 +1331,7 @@ final class VaultSession: ObservableObject {
     /// Save in the editor. The file is written off the main thread; the editor closes when it has been.
     func saveEditing(_ entry: VaultEntry) {
         guard !editorSaving else { return }
-        runEditorSave(of: entry.id, change: { [weak self] in
+        runEditorSave(of: entry, change: { [weak self] in
             guard let self else { return nil }
             var entry = entry
             self.carryPasswordBookkeeping(into: &entry)
@@ -1324,19 +1342,32 @@ final class VaultSession: ObservableObject {
         })
     }
 
+    /// A preceding queued write (including a file merge) may have replaced a login
+    /// with a wallet. Check the draft and the current row, including trashed rows.
+    private func acceptsGenericEdit(_ draft: VaultEntry) -> Bool {
+        !CryptoWallet.isWallet(draft) && !entries.contains { $0.id == draft.id && CryptoWallet.isWallet($0) }
+    }
+
     /// One of the editor's writes. The editor shows Saving… until the file has been replaced, then closes. A write that
     /// fails leaves it open with what was typed and says why. Nothing in the list changes before the file has.
-    private func runEditorSave(of id: UUID, change: @escaping () -> String?, saved: @escaping () -> Void = {}) {
+    private func runEditorSave(of draft: VaultEntry, change: @escaping () -> String?, saved: @escaping () -> Void = {}) {
         editorSaving = true
         editorError = ""
-        enqueueWrite(change) { [weak self] failure in
+        var refusal: String?
+        enqueueWrite({ [weak self] in
+            guard self?.acceptsGenericEdit(draft) == true else {
+                refusal = "This item is a wallet. Reopen it in the wallet editor."
+                return nil
+            }
+            return change()
+        }) { [weak self] failure in
             guard let self else { return }
             self.editorSaving = false
-            if let failure {
+            if let failure = refusal ?? failure {
                 self.editorError = failure
                 return
             }
-            if self.editing?.id == id { self.editing = nil }
+            if self.editing?.id == draft.id { self.editing = nil }
             saved()
         }
     }
@@ -1344,7 +1375,12 @@ final class VaultSession: ObservableObject {
     /// Writes one item, new or changed, to its database file. Leaves the editor alone, so a scanned code can be added while
     /// another item is open in it. `done` gets false when the file could not be written; `message` then says why.
     func storeEntry(_ entry: VaultEntry, then done: @escaping (Bool) -> Void = { _ in }) {
-        enqueueWrite({ [weak self] in self?.placeStored(entry) }, done: { done($0 == nil) })
+        var placed = false
+        enqueueWrite({ [weak self] in
+            guard let self, self.acceptsGenericEdit(entry) else { return nil }
+            placed = true
+            return self.placeStored(entry)
+        }, done: { done(placed && $0 == nil) })
     }
 
     /// Puts a scanned code in a stored item. The item is read when it is this save's turn, so a save still being written
@@ -1357,6 +1393,7 @@ final class VaultSession: ObservableObject {
                 self.reportSaveFailure(Self.itemGoneText)
                 return nil
             }
+            guard !CryptoWallet.isWallet(entry) else { return nil }
             found = true
             entry.otp = otp
             return self.placeStored(entry)
@@ -1407,7 +1444,7 @@ final class VaultSession: ObservableObject {
     /// Restores the accounts from before this one was merged, and marks each so it stays separate.
     func splitEditing() {
         guard !editorSaving, let current = editing else { return }
-        runEditorSave(of: current.id, change: { [weak self] in self?.placeSplit(of: current) })
+        runEditorSave(of: current, change: { [weak self] in self?.placeSplit(of: current) })
     }
 
     private func placeSplit(of current: VaultEntry) -> String? {
@@ -1464,8 +1501,9 @@ final class VaultSession: ObservableObject {
 
     /// Move to Trash in the editor, which closes when the file has been written.
     func deleteEditing() {
-        guard !editorSaving, let id = editing?.id, storedEntry(id) != nil else { return }
-        runEditorSave(of: id, change: { [weak self] in
+        guard !editorSaving, let draft = editing, storedEntry(draft.id) != nil else { return }
+        let id = draft.id
+        runEditorSave(of: draft, change: { [weak self] in
             guard let self, var entry = self.storedEntry(id) else { return nil }
             entry.trashed = true
             self.replaceStored(entry)
@@ -1625,7 +1663,15 @@ final class VaultSession: ObservableObject {
 
     // MARK: Actions
 
-    func value(of target: CopyTarget, in entry: VaultEntry) -> String {
+    func value(of target: CopyTarget, in entry: VaultEntry) -> String? {
+        if CryptoWallet.isWallet(entry) {
+            guard let wallet = try? CryptoWallet(entry: entry) else { return nil }
+            switch target {
+            case .custom(CryptoWallet.addressKey): return wallet.address
+            case .custom(CryptoWallet.networkKey): return wallet.network
+            default: return nil
+            }
+        }
         switch target {
         case .username: return entry.username
         case .password: return entry.password
@@ -1662,7 +1708,7 @@ final class VaultSession: ObservableObject {
             requestPremium { [weak self] in self?.copy(target, of: id) }
             return
         }
-        let text = value(of: target, in: entry)
+        guard let text = value(of: target, in: entry) else { return }
         copy(text)
         switch target {
         case .username, .password, .oneTimePassword: recordUse(id)
@@ -1680,7 +1726,7 @@ final class VaultSession: ObservableObject {
             copy(target, of: id)
             return .premiumRequired
         }
-        guard !value(of: target, in: entry).isEmpty else { return .nothingToCopy }
+        guard value(of: target, in: entry)?.isEmpty == false else { return .nothingToCopy }
         copy(target, of: id)
         return .copied
     }
@@ -1736,7 +1782,7 @@ final class VaultSession: ObservableObject {
 
     /// Fills the previous app. The panel hides first so keystrokes reach the app that was frontmost.
     func fill(_ id: UUID, _ mode: FillMode, website: String? = nil) {
-        guard let entry = entry(id) else { return }
+        guard let entry = entry(id), !CryptoWallet.isWallet(entry) else { return }
         // The browser extension fills the page itself, without keystrokes or Accessibility.
         if mode != .open, browserFill?(entry, mode, website) == true {
             onActivity?()
@@ -1789,7 +1835,7 @@ final class VaultSession: ObservableObject {
     /// when this cannot type at all, after the check when the caret moved. Never asks for Accessibility.
     /// See "Return types into an app's password box" in docs/UX.md.
     func typePassword(_ id: UUID, into field: PasswordFieldTarget, otherwise usual: @escaping @MainActor () -> Void) {
-        guard let check = passwordFieldCheck, let entry = entry(id), !entry.password.isEmpty, canTypeKeystrokes() else {
+        guard let check = passwordFieldCheck, let entry = entry(id), !CryptoWallet.isWallet(entry), !entry.password.isEmpty, canTypeKeystrokes() else {
             usual()
             return
         }
@@ -1797,7 +1843,7 @@ final class VaultSession: ObservableObject {
         afterFillPause(Self.focusPause) { [weak self] in
             check(field) { stillThere in
                 guard let self else { return }
-                guard stillThere, let entry = self.entry(id), !entry.password.isEmpty else {
+                guard stillThere, let entry = self.entry(id), !CryptoWallet.isWallet(entry), !entry.password.isEmpty else {
                     usual()
                     return
                 }
@@ -1942,6 +1988,10 @@ final class VaultSession: ObservableObject {
             copy.id = item.listID
             return copy
         }
+        walletWindows?.revalidate()
+        #if PP_DIRECT
+        walletService?.revalidate()
+        #endif
         let open = openedFiles.map(\.url.path)
         if open != openDatabasePaths { openDatabasePaths = open }
         #if PP_DIRECT
@@ -2027,6 +2077,26 @@ final class VaultSession: ObservableObject {
     func databaseName(of listID: UUID) -> String? {
         guard openDatabasePaths.count > 1, let path = listPaths[listID] else { return nil }
         return URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    /// Return the opened path of this exact write. An import may have become a sibling
+    /// KDBX, or remained at the source path while migration of its unlock secret is pending.
+    func writeWallet(_ entry: VaultEntry, replacing original: VaultEntry?, in path: String, then done: @escaping (String?) -> Void) {
+        var savedPath: String?
+        queuedWrites.append(QueuedWrite(change: { [weak self] in
+            guard let self, CryptoWallet.isWallet(entry) else { return nil }
+            if let original {
+                guard self.listPaths[entry.id] == path, self.storedEntry(entry.id) == original else { return nil }
+                self.replaceStored(entry)
+            } else {
+                guard self.databaseURL.path == path, self.listPaths[entry.id] == nil else { return nil }
+                self.appendStored(entry, to: path)
+            }
+            return path
+        }, done: { failure in done(failure == nil ? savedPath : nil) }, settled: { _, openedPath in
+            savedPath = openedPath
+        }))
+        runQueuedWrites()
     }
 
     private func appendStored(_ entry: VaultEntry, to path: String) {
@@ -2125,7 +2195,7 @@ final class VaultSession: ObservableObject {
     func enqueueFileWork(path: String, merging other: Vault?, settled: @escaping (VaultFileSave) -> Void, done: @escaping (String?) -> Void) {
         queuedWrites.append(QueuedWrite(
             change: { [weak self] in self?.openedFiles.contains { $0.url.path == path } == true ? path : nil },
-            done: done, merging: other, quiet: true, settled: settled
+            done: done, merging: other, quiet: true, settled: { saved, _ in settled(saved) }
         ))
         runQueuedWrites()
     }
@@ -2216,7 +2286,7 @@ final class VaultSession: ObservableObject {
         }
         switch stageWrite(path: path) {
         case .success(let staged):
-            return reportSaveFailure(finishWrite(staged, staged.perform(), settled: { _ in })) == nil
+            return reportSaveFailure(finishWrite(staged, staged.perform(), settled: { _, _ in })) == nil
         case .failure(let refusal):
             reportSaveFailure(refusal.description)
             return false
@@ -2254,7 +2324,7 @@ final class VaultSession: ObservableObject {
 
     /// Back on the main actor: the file that was written becomes the opened one, and the list is published from it.
     /// Nil when the file was written, otherwise why it was not.
-    private func finishWrite(_ write: FileWrite, _ outcome: Result<VaultFileSave, Error>, settled: (VaultFileSave) -> Void) -> String? {
+    private func finishWrite(_ write: FileWrite, _ outcome: Result<VaultFileSave, Error>, settled: (VaultFileSave, String) -> Void) -> String? {
         let saved: VaultFileSave
         switch outcome {
         case .success(let done):
@@ -2267,7 +2337,7 @@ final class VaultSession: ObservableObject {
         }
         // The file was looked at and holds what this session read from it: nothing happened.
         if write.onlyIfNeeded, !saved.wrote, saved.merge == nil {
-            settled(saved)
+            settled(saved, write.path)
             return nil
         }
         let vault = saved.vault
@@ -2298,6 +2368,7 @@ final class VaultSession: ObservableObject {
             applyingRoster = true
             if write.isCurrent { databaseURL = URL(fileURLWithPath: decision.openedPath) }
             adopt(roster.replacing(path, with: destination.path))
+            walletWindows?.retargetImport(from: path, to: decision.openedPath)
             applyingRoster = false
         } else if let pendingPath = decision.pendingPath {
             rememberPendingImport(source: path, destination: pendingPath)
@@ -2310,7 +2381,7 @@ final class VaultSession: ObservableObject {
             masterPassword = password
         }
         publishCatalog()
-        settled(saved)
+        settled(saved, decision.openedPath)
         mergeSettled(saved, path: decision.openedPath, readAgain: write.onlyIfNeeded)
         return nil
     }

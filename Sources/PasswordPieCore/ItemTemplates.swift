@@ -264,12 +264,18 @@ public struct ItemTemplate: Sendable {
         case .identity: return ItemTemplate(category: category, fields: identity + extras)
         case .password: return ItemTemplate(category: category, fields: [passwordRow] + extras.filter { $0.source != .standard(.password) })
         case .secureNote, .document: return ItemTemplate(category: category, fields: extras)
+        case .cryptoWallet:
+            // Only the public identity is a template. Policy changes and key material use the wallet editor.
+            return ItemTemplate(category: category, fields: [
+                TemplateField("wallet.address", "Address", custom(CryptoWallet.addressKey)),
+                TemplateField("wallet.network", "Network", custom(CryptoWallet.networkKey))
+            ])
         case .login: return ItemTemplate(category: category, fields: [])
         }
     }
 
     /// The kinds New Item offers, in the order of its picker.
-    public static let creatable: [ItemCategory] = [.login, .creditCard, .identity, .secureNote, .password]
+    public static let creatable: [ItemCategory] = [.login, .creditCard, .identity, .secureNote, .password, .cryptoWallet]
 
     /// How the form lays its rows out: the rows of a line sit side by side, in proportion to `weights`. A row no line
     /// names gets a line of its own at the end. DESIGN.md, "Item editor".
@@ -288,7 +294,7 @@ public struct ItemTemplate: Sendable {
             ]
         case .password:
             return [TemplateLine("password.password")]
-        case .login, .secureNote, .document:
+        case .login, .secureNote, .document, .cryptoWallet:
             return []
         }
     }

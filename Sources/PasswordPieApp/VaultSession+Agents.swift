@@ -106,7 +106,7 @@ extension VaultSession: AgentVault {
                 $locked.map { _ in () }, $unlocking.map { _ in () }, $openDatabasePaths.map { _ in () },
                 $openingOthers.map { _ in () }, $agentDatabaseChoice.map { _ in () }, $databasePaths.map { _ in () }
             ),
-            $agentSwitches.map { _ in () }
+            Publishers.Merge($agentSwitches.map { _ in () }, $entries.map { _ in () })
         ).eraseToAnyPublisher()
     }
 
@@ -332,6 +332,24 @@ extension VaultSession: AgentVault {
         }
     }
 
+    /// Deliberately separate from agentSharedItems: a wallet has no login, attachments or deliverable fields.
+    func sharedWalletItems() -> [AgentItem] {
+        agentFiles.flatMap { file in
+            let sharing = AgentSharing(customData: file.vault.customData)
+            return file.vault.entries.filter(sharing.explicitlySharesWallet).map {
+                AgentItem(id: $0.id, database: file.url.path, folder: $0.groupPath, title: $0.title, fields: [], attachments: [], isWallet: true)
+            }
+        }
+    }
+
+    func sharedWalletEntry(_ item: AgentItem) -> VaultEntry? {
+        guard !locked, let file = agentFile(item.database) else { return nil }
+        let live = file.vault.entries.filter { $0.id == item.id && !$0.trashed }
+        guard live.count == 1, let entry = live.first, entry.title == item.title, entry.groupPath == item.folder,
+              AgentSharing(customData: file.vault.customData).explicitlySharesWallet(entry) else { return nil }
+        return entry
+    }
+
     func agentSharedItems() -> [AgentItem] {
         agentFiles.flatMap { file -> [AgentItem] in
             let sharing = AgentSharing(customData: file.vault.customData)
@@ -354,14 +372,14 @@ extension VaultSession: AgentVault {
     /// The entry behind a shared item, read now from its own database: open, its switch on, the item still there, outside
     /// the Recycle Bin and still shared. The request may have been resolved minutes ago.
     private func agentSharedEntry(_ item: AgentItem) -> (file: OpenedFile, entry: VaultEntry)? {
-        guard let file = agentFile(item.database),
+        guard !locked, !item.isWallet, let file = agentFile(item.database),
               let entry = file.vault.entries.first(where: { $0.id == item.id && !$0.trashed }),
               AgentSharing(customData: file.vault.customData).covers(entry) else { return nil }
         return (file, entry)
     }
 
     func agentSecret(_ item: AgentItem, field: AgentField) -> Data? {
-        guard let found = agentSharedEntry(item) else { return nil }
+        guard !field.isWalletMaterial, let found = agentSharedEntry(item) else { return nil }
         let (file, entry) = (found.file, found.entry)
         switch field {
         case .attachment(let name):
@@ -391,11 +409,12 @@ extension VaultSession: AgentVault {
 
     /// The custom fields an agent may name: what the details view shows as fields, without PasswordPie's own bookkeeping.
     static func agentFieldNames(_ entry: VaultEntry) -> [String] {
+        guard !CryptoWallet.isWallet(entry) else { return [] }
         // The two-step secret, in any of the ways KeePass apps keep it, is not a field agents get.
         let standard: Set<String> = ["title", "username", "password", "url", "notes", "otp", "totp seed", "totp settings"]
         return entry.fields.filter { field in
             !standard.contains(field.key.lowercased()) && !field.key.lowercased().hasPrefix("timeotp")
-                && !EntryMerge.isReservedKey(field.key) && !field.value.isEmpty
+                && !EntryMerge.isReservedKey(field.key) && !AgentField.isWalletField(field.key) && !field.value.isEmpty
         }.map(\.key)
     }
 
@@ -426,19 +445,38 @@ extension VaultSession: AgentVault {
     /// Shared on its own or through its folder, in the database that holds it.
     func isSharedWithAgents(_ listID: UUID) -> Bool {
         guard let stored = agentStoredEntry(listID) else { return false }
-        return agentSharing(in: stored.path).covers(stored.entry)
+        let sharing = agentSharing(in: stored.path)
+        return sharing.covers(stored.entry) || sharing.explicitlySharesWallet(stored.entry)
     }
 
     /// The shared folder an item is in, when that is why it is shared.
     func agentSharedFolder(of listID: UUID) -> [String]? {
         guard let stored = agentStoredEntry(listID) else { return nil }
+        guard !CryptoWallet.isWallet(stored.entry) else { return nil }
         return agentSharing(in: stored.path).folderCovering(stored.entry.groupPath)
     }
 
     /// Shares or unshares an item in the database that holds it: one write of that file, and of no other.
     func setSharedWithAgents(_ listID: UUID, _ shared: Bool, then done: @escaping (Bool) -> Void = { _ in }) {
         guard let stored = agentStoredID(listID) else { return done(false) }
-        changeAgentSharing(in: stored.path, { $0.set(item: stored.id, shared: shared) }, then: done)
+        var expectedWalletAddress: String?
+        if shared, let entry = storedEntry(listID), CryptoWallet.isWallet(entry) {
+            guard !agentSharing(in: stored.path).items.contains(stored.id),
+                  let wallet = try? CryptoWallet(entry: entry),
+                  let service = walletService else { return done(false) }
+            do { try service.enroll(wallet.address) }
+            catch { return done(false) }
+            expectedWalletAddress = wallet.address
+        }
+        changeAgentSharing(in: stored.path, guardVault: { vault in
+            guard shared else { return true }
+            let live = vault.entries.filter { $0.id == stored.id && !$0.trashed }
+            guard live.count == 1, let entry = live.first else { return false }
+            if let expectedWalletAddress {
+                return (try? CryptoWallet(entry: entry).address) == expectedWalletAddress
+            }
+            return !CryptoWallet.isWallet(entry)
+        }, { $0.set(item: stored.id, shared: shared) }, then: done)
     }
 
     /// Shares or unshares a folder of the database at `database` (nil: the default database for agent saves).
@@ -467,10 +505,11 @@ extension VaultSession: AgentVault {
 
     /// Unsharing an item or a folder also ends every standing permission of that file that names an item no longer
     /// shared, in the same write. Only while agents may use the database.
-    private func changeAgentSharing(in path: String, _ change: @escaping (inout AgentSharing) -> Void, then done: @escaping (Bool) -> Void) {
+    private func changeAgentSharing(in path: String, guardVault: ((Vault) -> Bool)? = nil, _ change: @escaping (inout AgentSharing) -> Void, then done: @escaping (Bool) -> Void) {
         guard agentFile(path) != nil else { return done(false) }
         changeDatabase(at: path, { vault in
             guard AgentDatabaseAccess(customData: vault.customData).enabled else { return false }
+            if let guardVault, !guardVault(vault) { return false }
             var sharing = AgentSharing(customData: vault.customData)
             let before = sharing
             change(&sharing)

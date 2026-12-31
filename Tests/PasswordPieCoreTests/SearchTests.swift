@@ -110,6 +110,18 @@ final class SearchTests: XCTestCase {
 }
 
 final class CategoryTests: XCTestCase {
+    func testWalletAddressOnALoginIsNotAWalletMarker() {
+        var login = VaultEntry()
+        login.username = "owner"
+        login.password = "login"
+        login.setValue("0x1234", for: "Wallet Address")
+        XCTAssertEqual(login.category, .login)
+        XCTAssertFalse(CryptoWallet.isWallet(login))
+        login.setValue("broken", for: "passwordpie.WALLET.Keystore")
+        XCTAssertTrue(CryptoWallet.isWallet(login))
+        XCTAssertEqual(login.category, .cryptoWallet)
+    }
+
     func testMapping() {
         XCTAssertEqual(entry("a", user: "u", password: "p").category, .login)
         XCTAssertEqual(entry("a", url: "https://x.test").category, .login)
@@ -125,7 +137,7 @@ final class CategoryTests: XCTestCase {
     }
 
     func testNamesAndOrder() {
-        XCTAssertEqual(ItemCategory.allCases.sorted().map(\.pluralName), ["Logins", "Secure Notes", "Credit Cards", "Identities", "Passwords", "Documents"])
+        XCTAssertEqual(ItemCategory.allCases.sorted().map(\.pluralName), ["Logins", "Secure Notes", "Credit Cards", "Identities", "Passwords", "Documents", "Crypto Wallets"])
         XCTAssertEqual(ItemCategory.login.searchGroupTitle, "Open Login")
         XCTAssertEqual(ItemCategory.password.searchGroupTitle, "Show Password")
         XCTAssertEqual(ItemCategory.secureNote.searchGroupTitle, "Secure Notes")
@@ -137,13 +149,13 @@ final class TopLevelMenuTests: XCTestCase {
         rows.map { $0.kind == .separator ? "-" : $0.title }
     }
 
-    /// docs/UX.md, "A form for each kind of item": New Item opens the five kinds, Login first, with no shortcuts.
+    /// docs/UX.md, "A form for each kind of item": New Item opens the six kinds, Login first, with no shortcuts.
     func testNewItemOpensTheKinds() {
         for entries in [[], [entry("GitHub", user: "u", password: "p")]] {
             let rows = MenuBuilder.topLevel(entries: entries, channel: .direct)
             guard let newItem = rows.first(where: { $0.title == "New Item" }) else { return XCTFail("no New Item") }
             XCTAssertEqual(newItem.kind, .submenu)
-            XCTAssertEqual(newItem.children.map(\.title), ["Login", "Credit Card", "Identity", "Secure Note", "Password"])
+            XCTAssertEqual(newItem.children.map(\.title), ["Login", "Credit Card", "Identity", "Secure Note", "Password", "Crypto Wallet"])
             XCTAssertEqual(newItem.children.map(\.kind), ItemTemplate.creatable.map { .action(.newItem($0)) })
             XCTAssertEqual(newItem.children.map(\.icon), ItemTemplate.creatable.map { .kind($0) })
         }

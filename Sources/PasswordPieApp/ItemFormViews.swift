@@ -187,7 +187,8 @@ struct KindStrip: View {
 
     var body: some View {
         let dark = colorScheme == .dark
-        let kinds = ItemTemplate.creatable
+        // Wallets have their own secure editor. A generic draft cannot be turned into one.
+        let kinds = ItemTemplate.creatable.filter { $0 != .cryptoWallet }
         let widths = kinds.map { CGFloat(kindStripName($0).count) * 6.6 + 30 }
         let scale = FormMetrics.width / widths.reduce(0, +)
         HStack(spacing: 0) {
@@ -266,6 +267,7 @@ struct FormAddButton: View {
 
 /// Cancel: white, quiet, 76 by 28.
 struct FormQuietButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
     @Environment(\.colorScheme) private var colorScheme
 
     func makeBody(configuration: Configuration) -> some View {
@@ -277,12 +279,13 @@ struct FormQuietButtonStyle: ButtonStyle {
             .frame(minWidth: 76, minHeight: 28)
             .background(RoundedRectangle(cornerRadius: 6).fill(dark ? Palette.fieldSurface(dark: true) : Color(hex: 0xFFFDF8)))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.text(dark: dark).opacity(0.16), lineWidth: 0.6))
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
     }
 }
 
 /// Save: orange with dark text, 76 by 28.
 struct FormPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .semibold))
@@ -290,6 +293,7 @@ struct FormPrimaryButtonStyle: ButtonStyle {
             .frame(minWidth: 76, minHeight: 28)
             .padding(.horizontal, 4)
             .background(Palette.brandAccent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 6))
+            .opacity(enabled ? 1 : 0.45)
     }
 }
 

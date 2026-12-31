@@ -124,7 +124,7 @@ extension VaultSession {
         guard destination != source, let from = openedFiles.first(where: { $0.url.path == source }),
               let into = openedFiles.first(where: { $0.url.path == destination }) else { return .noOtherDatabase }
         guard Self.follows(from), Self.follows(into) else { return .notKeePass }
-        if editing?.id == listID { return .editing }
+        if editing?.id == listID || walletWindows?.editingID == listID { return .editing }
         let id = listOrigins[listID] ?? listID
         guard MovedAway(customData: from.vault.customData).isReadable else { return .problem(.unreadableRecord) }
         do {
@@ -151,6 +151,23 @@ extension VaultSession {
         if let refusal = moveRefusal(listID, to: destination, keepingHistory: keepingHistory) { return done(.refused(refusal)) }
         guard let source = listPaths[listID] else { return done(.refused(.notStored)) }
         let id = listOrigins[listID] ?? listID
+        #if PP_DIRECT
+        var revokeBinding: (() -> Void)?
+        let finish: (MoveOutcome) -> Void
+        if let entry = storedEntry(listID), CryptoWallet.isWallet(entry), let service = walletService {
+            let address = entry.value(for: CryptoWallet.addressKey)
+            guard service.beginChange(address) else { return done(.refused(.editing)) }
+            revokeBinding = { service.store?.revoke(entry) }
+            finish = { outcome in
+                service.endChange(address)
+                done(outcome)
+            }
+        } else {
+            finish = done
+        }
+        #else
+        let finish = done
+        #endif
         let now = Date()
         var refused: MoveRefusal?
         // The destination already held this version and its sharing was already settled: nothing to write there.
@@ -182,13 +199,16 @@ extension VaultSession {
                 refused = Self.moveRefusal(error)
                 return false
             }
-        }, then: { [weak self] written in
-            if let refused { return done(.refused(refused)) }
-            guard written || alreadySettled else { return done(.destinationNotWritten) }
+        }, then: { written in
+            if let refused { return finish(.refused(refused)) }
+            guard written || alreadySettled else { return finish(.destinationNotWritten) }
+            #if PP_DIRECT
+            revokeBinding?()
+            #endif
             destinationHoldsIt = true
         })
         // Queued back to back with the destination's write, so no other write to the source runs between the two.
-        removeMoved(id, from: source, to: destination, now: now, destinationHoldsIt: { destinationHoldsIt }, then: done)
+        removeMoved(id, from: source, to: destination, now: now, destinationHoldsIt: { destinationHoldsIt }, then: finish)
     }
 
     /// The second half: the source without the item.

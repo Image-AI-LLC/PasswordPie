@@ -420,6 +420,8 @@ do {
     command = try Arguments.parse(Array(CommandLine.arguments.dropFirst()))
 } catch let problem as UsageError {
     refuse(.usage, detail: problem.message)
+} catch let refusal as Refusal {
+    refuse(refusal.code, detail: refusal.detail)
 } catch {
     refuse(.usage)
 }
@@ -435,6 +437,9 @@ case .list(let query, let json, let wait):
     listCommand(query: query, json: json, wait: wait)
 case .read(let options):
     readCommand(options)
+case .wallet(let request):
+    guard let data = WalletCLI.output(ask(request), for: request) else { refuse(.appUnavailable) }
+    FileHandle.standardOutput.write(data + Data("\n".utf8))
 case .login(let options):
     loginCommand(options)
 case .run(let options):

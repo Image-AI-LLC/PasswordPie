@@ -19,7 +19,7 @@ struct ChangedOnBothView: View {
     }
 
     static let windowTitle = "Changed on Both Macs"
-    static let explanation = "Each of these was changed on two Macs before either had the other's change. The later change is the item now. The earlier one is in its history: Restore brings it back, and can be taken back the same way."
+    static let explanation = "Each of these was changed on two Macs before either had the other's change. The later change is the item now. Open History to compare versions and see which ones you can restore."
 
     static func when(_ date: Date?) -> String {
         guard let date else { return "an unknown time" }
@@ -29,7 +29,10 @@ struct ChangedOnBothView: View {
     /// As tall as what it lists, within what a window should take.
     static func listHeight(_ items: [ChangedOnBothItem], opened: Set<String>) -> CGFloat {
         let rows = items.reduce(CGFloat(0)) { height, item in
-            height + 74 + (opened.contains(item.id) ? CGFloat(max(item.versions.count, 1)) * 40 : 0)
+            guard opened.contains(item.id) else { return height + 74 }
+            let wallet = item.versions.contains(where: \.walletProtected)
+            let versionHeight: CGFloat = wallet ? 54 : 40
+            return height + (wallet ? 106 : 74) + CGFloat(max(item.versions.count, 1)) * versionHeight
         }
         return min(max(rows, 90), 380)
     }
@@ -101,6 +104,11 @@ struct ChangedOnBothView: View {
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if opened.contains(item.id) {
+                if item.versions.contains(where: \.walletProtected) {
+                    Text("Wallet history is read-only. Use Edit to change wallet security settings.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if item.versions.isEmpty {
                     Text("The database keeps no earlier versions of this item.")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -118,7 +126,7 @@ struct ChangedOnBothView: View {
                         // while it is in the Recycle Bin.
                         Button("Restore") { restore(version, of: item) }
                             .controlSize(.small)
-                            .disabled(session.savesPending || version.differing.isEmpty || item.trashed)
+                            .disabled(session.savesPending || version.differing.isEmpty || item.trashed || version.walletProtected)
                     }
                     .padding(.leading, 12)
                     .padding(.top, 3)

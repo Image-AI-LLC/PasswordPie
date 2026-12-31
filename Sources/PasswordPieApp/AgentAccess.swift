@@ -3,6 +3,7 @@ import Combine
 import Darwin
 import Foundation
 import PasswordPieAgent
+import PasswordPieCore
 
 /// Agent access in the app: the switch, `agent.sock` (only while the switch is on), the broker, the approval windows and
 /// the activity log. See docs/AGENTS.md and "Agents" in docs/UX.md.
@@ -62,6 +63,7 @@ final class AgentAccess: ObservableObject {
 
     let session: VaultSession
     let broker: VaultBroker
+    let walletService: WalletService
     let approver: AgentApprovalController
     let grants: StandingPermissions
     let saves: AgentSaves
@@ -125,6 +127,11 @@ final class AgentAccess: ObservableObject {
         )
         self.grants = grants
         let broker = VaultBroker(vault: session, approver: approver, grants: grants, activity: relay) { false }
+        let walletURL = logURL.deletingLastPathComponent().appendingPathComponent("wallet-signatures.sqlite")
+        walletService = WalletService(session: session, ledger: WalletSigningLedger(url: walletURL))
+        walletService.approver = WalletSignApprovalWindow()
+        walletService.quickSign = WalletQuickSignStore.live(beside: walletURL)
+        broker.wallets = walletService
         broker.folders = DotenvFolderCheck()
         broker.mac = mac
         let saves = AgentSaves(session: session)
@@ -274,7 +281,11 @@ final class AgentAccess: ObservableObject {
         if needs, !neededUnlock, session.agentWaitingLine != nil { onNeedsUnlock?() }
         let now = (open: Set(session.agentOpenDatabases), closed: session.agentLockedDatabases)
         let savesTo = session.agentDatabasePath
-        guard now != served || savesTo != savesGoTo else { return }
+        guard now != served || savesTo != savesGoTo else {
+            // Sharing or renaming an item can resolve a reference without opening another database.
+            broker.vaultStateChanged()
+            return
+        }
         let left = !served.open.isSubset(of: now.open)
         let moved = savesTo != savesGoTo
         let joined = !now.open.isSubset(of: served.open)

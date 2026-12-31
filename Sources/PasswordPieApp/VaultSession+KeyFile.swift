@@ -2,8 +2,9 @@ import AppKit
 import PasswordPieCore
 import Security
 
-/// One database's remembered key file in the login keychain. `TouchIDSecretStore` is the real one.
+/// One database’s remembered key file or unlock secret. Production uses separate Keychain services.
 protocol KeyFileKeychain {
+    func probe(account: String) -> OSStatus
     func save(secret: Data, account: String) -> OSStatus
     func load(account: String) -> (status: OSStatus, secret: Data?)
     func delete(account: String) -> OSStatus

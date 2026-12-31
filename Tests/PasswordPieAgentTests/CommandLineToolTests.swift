@@ -4,6 +4,26 @@ import XCTest
 @testable import PasswordPieAgent
 import PasswordPieBridge
 
+/// Same socket fixture for the real CLI and MCP server. Deliberately include an unrelated secret in the envelope.
+func walletCLIAnswer(_ request: AgentRequest) -> AgentResponse {
+    if request.reason == "paused" { return .error(.signingPaused, id: request.id) }
+    var answer = AgentResponse(type: request.type.rawValue, id: request.id)
+    answer.secrets = [AgentSecretValue(name: nil, ref: "pp://Other", bytes: Data("unexpected-secret".utf8))]
+    let wallet = AgentWalletSummary(ref: "pp://Agents/Studio", idRef: AgentReference.id(UUID()), title: "Studio",
+        folder: "Agents", address: "0xabc", network: "Polygon", dailyLimitUsd: "1000", signedTodayUsd: "250.000001",
+        resetsAtUtc: "2027-01-01T00:00:00Z", signingPaused: false)
+    switch request.walletAction {
+    case .list: answer.wallets = [wallet]
+    case .address: answer.wallet = wallet
+    case .log:
+        answer.walletLog = [AgentWalletLogEntry(time: "2026-12-31T00:00:00Z", chainId: 137, actionSummary: "Transfer", digest: "0xabc", status: "signed")]
+    case nil:
+        answer.walletSignature = AgentWalletSignature(address: wallet.address, signature: "0xdef", signedTransaction: request.transaction == nil ? nil : "0x123",
+            digest: "0xabc", actionSummary: "Transfer", signedTodayUsd: wallet.signedTodayUsd, dailyLimitUsd: wallet.dailyLimitUsd)
+    }
+    return answer
+}
+
 /// The real `passwordpie` binary against an in-process server with a scripted vault and approver. The server's peer check
 /// is off here (the test binary is not signed by our team); `AgentSocketPeerTests` covers it. The tool reads
 /// `PASSWORDPIE_AGENT_SOCKET` only in debug builds.
@@ -131,6 +151,110 @@ final class CommandLineToolTests: XCTestCase {
             let all = Set(prompt.rows.indices)
             DispatchQueue.main.async { self.approver.answer(.allow(all)) }
         }
+    }
+
+    // MARK: wallet
+
+    func testUnavailableWalletPointsToWalletListAndIndividualSharing() async throws {
+        let service = TestWalletService()
+        service.shared = false
+        broker.wallets = service
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("tx.json"))
+        for action in ["address", "log", "sign"] {
+            let flags = action == "sign" ? ["--tx-file", "tx.json"] : []
+            let unshared = try await run(["wallet", action, "pp://Agents/Studio"] + flags)
+            let absent = try await run(["wallet", action, "pp://Agents/Absent"] + flags)
+            XCTAssertEqual(unshared.code, AgentErrorCode.notAvailable.exitCode)
+            XCTAssertEqual(absent.code, unshared.code)
+            XCTAssertEqual(unshared.err, absent.err)
+            XCTAssertTrue(unshared.err.contains("passwordpie wallet list"))
+            XCTAssertTrue(unshared.err.contains("Share with Agents"))
+            XCTAssertFalse(unshared.err.contains("passwordpie list"))
+            XCTAssertFalse(unshared.err.contains("folder"))
+            XCTAssertTrue(unshared.out.isEmpty && absent.out.isEmpty)
+        }
+    }
+
+    func testWalletCLIRequestsAndOutputs() async throws {
+        server.stop()
+        server = AgentServer(handler: { [unowned self] request, _ in
+            sent.append(request)
+            return walletCLIAnswer(request)
+        }, peerCheck: { _ in true })
+        try server.start(path: socketPath)
+        let ref = "pp://Agents/Studio"
+        for (args, part) in [(["list"], "pp://Agents/Studio"), (["address", ref], "250.000001"), (["log", ref], "signed")] {
+            let ran = try await run(["wallet"] + args)
+            XCTAssertEqual(ran.code, 0, ran.err)
+            XCTAssertTrue(ran.out.contains(part))
+            XCTAssertFalse(ran.out.contains("unexpected-secret"))
+        }
+        XCTAssertEqual(sent.map(\.walletAction), [.list, .address, .log])
+        XCTAssertEqual(sent.map(\.walletRef), [nil, ref, ref])
+        let payload = "{ \"value\": 9007199254740993000000 }\n"
+        try Data(payload.utf8).write(to: folder.appendingPathComponent("payload.json"))
+        for flag in ["--tx-file", "--typed-data-file"] {
+            let ran = try await run(["wallet", "sign", ref, flag + "=payload.json", "--wait=0", "--reason", "invoice"])
+            XCTAssertEqual(ran.code, 0, ran.err)
+            let reply = try XCTUnwrap(AgentCoding.decode(AgentWalletSignature.self, from: Data(ran.out.utf8)))
+            XCTAssertEqual(reply.signature, "0xdef")
+            XCTAssertEqual(reply.signedTransaction, flag == "--tx-file" ? "0x123" : nil)
+            XCTAssertFalse(ran.out.contains("unexpected-secret"))
+            let request = try XCTUnwrap(sent.last)
+            XCTAssertEqual(request.transaction, flag == "--tx-file" ? payload : nil)
+            XCTAssertEqual(request.typedData, flag == "--typed-data-file" ? payload : nil)
+            XCTAssertEqual(request.walletRef, ref)
+            XCTAssertEqual(request.wait, 0)
+            XCTAssertEqual(request.reason, "invoice")
+        }
+        XCTAssertEqual(sent.map(\.type), [.walletRead, .walletRead, .walletRead, .walletSign, .walletSign])
+        XCTAssertTrue(sent.allSatisfy { $0.client == "cli" && $0.secrets == nil })
+        let paused = try await run(["wallet", "sign", ref, "--tx-file", "payload.json", "--reason", "paused"])
+        XCTAssertEqual(paused.code, 83)
+        XCTAssertTrue(paused.out.isEmpty)
+    }
+
+    func testWalletCLIHelpAndFileGuards() async throws {
+        let ref = "pp://Agents/Studio"
+        let help = try await run(["help"])
+        for action in ["list", "address", "log", "sign"] {
+            XCTAssertTrue(help.out.contains("passwordpie wallet " + action), action)
+        }
+        let file = folder.appendingPathComponent("tx.json")
+        try Data("{}".utf8).write(to: file)
+        let link = folder.appendingPathComponent("link.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        for arguments in [
+            ["list", ref], ["log"], ["address", "Studio"], ["sign", ref],
+            ["log", AgentReference.id(UUID(), field: .password)],
+            ["sign", ref, "--tx-file", file.path, "--typed-data-file", file.path],
+            ["sign", ref, "--tx-file", file.path, "--tx-file", file.path],
+            ["sign", ref, "--tx-file", file.path, "--wait", "601"],
+            ["sign", ref, "--tx-file", file.path, "--password", planted],
+            ["sign", ref, "--tx-file", "missing.json"],
+            ["sign", ref, "--tx-file", link.path],
+        ] {
+            let ran = try await run(["wallet"] + arguments)
+            XCTAssertEqual(ran.code, 64)
+            XCTAssertFalse((ran.out + ran.err).contains(planted))
+        }
+        for flag in ["--hash", "--digest", "--eth-sign", "--eth_sign"] {
+            let ran = try await run(["wallet", "sign", ref, flag, planted])
+            XCTAssertEqual(ran.code, 82)
+            XCTAssertFalse((ran.out + ran.err).contains(planted))
+        }
+        for invalid in [Data(), Data([0xff]), Data(repeating: 32, count: 65537)] {
+            try invalid.write(to: file)
+            let ran = try await run(["wallet", "sign", ref, "--tx-file", file.path])
+            XCTAssertEqual(ran.code, 64)
+        }
+        for hash in [Data(repeating: 0xab, count: 32), Data(("0x" + String(repeating: "ab", count: 32)).utf8)] {
+            try hash.write(to: file)
+            let ran = try await run(["wallet", "sign", ref, "--tx-file", file.path])
+            XCTAssertEqual(ran.code, 82)
+            XCTAssertTrue(ran.out.isEmpty)
+        }
+        XCTAssertTrue(sent.isEmpty)
     }
 
     // MARK: save

@@ -22,6 +22,7 @@ import Foundation
 //   content, and the other version goes into the history. A move at the same time follows the same rule.
 // - A history item is one version, by its time and content. KeePassXC keys history by time alone and drops one of two
 //   different versions with the same time.
+// - For wallets, proven ancestry outranks clocks. Divergent edits keep the more restrictive signing policy.
 // - Moving an item to the Recycle Bin is how PasswordPie deletes. An item changed on the other Mac after that move stays
 //   out of the bin, as an item changed after a `DeletedObjects` time stays in the database.
 // - The database's custom data is merged key by key and never last-writer-wins as a whole (`KDBXCustomDataMerge.swift`).
@@ -138,6 +139,7 @@ final class KDBXMerger {
     private var targetTop: XMLTreeElement?
     private var deletions: [UUID: Deletion] = [:]
     private var conflicts: [MergeConflictLog.Record] = []
+    private var walletCollisions = Set<UUID>()
     /// The inner header's pieces as the target had them. Binaries that come with merged items are added after its own.
     private let originalPieces: [InnerPiece]
 
@@ -391,8 +393,7 @@ final class KDBXMerger {
 
         // Times are whole seconds, so a version saved in the same second as the one before it has that one's time. A
         // copy whose history holds the other copy's current version was made from it, and is the later one, whatever
-        // the second says. Only a tie is decided this way; neither or both holding the other's falls back to the rules
-        // below.
+        // the second says. This breaks ties for ordinary items and outranks the clock for wallets.
         let history = direct(existing, "History").first
         let ourVersions = (history.map { direct($0, "Entry") } ?? []).map {
             Version(key: versionKey($0, pool: targetPool), element: $0, fromSource: false)
@@ -438,7 +439,44 @@ final class KDBXMerger {
         let ourContent = digest(of: existing, pool: targetPool, kind: .content)
         let theirContent = digest(of: source, pool: sourcePool, kind: .content)
         let differs = ourContent != theirContent
-        let sourceWins = ours != theirs ? theirs > ours : (theyFollow || weFollow ? theyFollow : differs && theirContent > ourContent)
+        var sourceWins = ours != theirs ? theirs > ours : (theyFollow || weFollow ? theyFollow : differs && theirContent > ourContent)
+
+        // Never restrict a linear edit (an intentional resume, limit increase or rotation).
+        // Resolve before touching either document so both original versions remain recoverable.
+        var walletFields: [VaultField]?
+        var walletStamp: String?
+        if differs || weFollow || theyFollow {
+            let a = VaultEntry(id: id, fields: target.fields(of: existing))
+            let b = VaultEntry(id: id, fields: self.source.fields(of: source))
+            let walletA = CryptoWallet.isWallet(a), walletB = CryptoWallet.isWallet(b)
+            // An item grant follows a valid wallet address, not just a shared UUID. The
+            // initializer canonicalizes checksums and rejects incomplete/duplicate fields.
+            if walletA || walletB {
+                let first = try? CryptoWallet(entry: a).address
+                let second = try? CryptoWallet(entry: b).address
+                if first == nil || first != second { walletCollisions.insert(id) }
+            }
+            if weFollow || theyFollow {
+                // A proven descendant may have tightened the policy on a Mac whose clock is behind.
+                if walletA || walletB { sourceWins = theyFollow }
+            } else if let resolution = CryptoWallet.concurrentMerge(
+                preferred: sourceWins ? b : a, other: sourceWins ? a : b, commonHistory: {
+                    ourVersions.filter { theirHistory.contains($0.key) }.map {
+                        VaultEntry(id: id, fields: target.fields(of: $0.element))
+                    }
+                }
+            ) {
+                if resolution.useOther {
+                    // A valid wallet wins a UUID collision with a login or a broken copy. Give
+                    // the result the later timestamp so replay cannot restore the other entry.
+                    if ours != theirs { walletStamp = timeText(sourceWins ? source : existing, "LastModificationTime") }
+                    sourceWins.toggle()
+                }
+                if walletStamp != nil || resolution.fields != (sourceWins ? b : a).fields {
+                    walletFields = resolution.fields
+                }
+            }
+        }
 
         // The history: both histories, and the current version that lost unless the winner already has it there.
         var known = ourHistory
@@ -451,6 +489,13 @@ final class KDBXMerger {
             let winnersHistory = sourceWins ? theirHistory : ourHistory
             if known.insert(loserKey).inserted {
                 versions.append(Version(key: loserKey, element: loser, fromSource: !sourceWins, current: true))
+            }
+            if walletFields != nil {
+                let winner = sourceWins ? source : existing
+                let key = versionKey(winner, pool: sourceWins ? sourcePool : targetPool)
+                if known.insert(key).inserted {
+                    versions.append(Version(key: key, element: winner, fromSource: sourceWins, current: true))
+                }
             }
             // In the winner's history already: the winner was made from it, so only one copy changed. Bookkeeping
             // PasswordPie writes without a new version (older passwords) is not a change of the item either.
@@ -497,6 +542,13 @@ final class KDBXMerger {
                 index += 1
             }
             if differs { report.updated += 1 }
+            touched = true
+        }
+
+        if let walletFields {
+            try target.applyFields(walletFields, to: existing)
+            if let walletStamp { setTime("LastModificationTime", of: existing, to: walletStamp) }
+            if !sourceWins { report.updated += 1 }
             touched = true
         }
 
@@ -696,13 +748,17 @@ final class KDBXMerger {
     /// is the same whichever copy is merged into which.
     private func mergeCustomData(movedAway: String?) {
         let ours = customItems(of: target), theirs = customItems(of: source)
-        for key in Set(ours.keys).union(theirs.keys).union(conflicts.isEmpty ? [] : [MergeConflictLog.customDataKey]).sorted() {
+        var keys = Set(ours.keys).union(theirs.keys)
+        if !conflicts.isEmpty { keys.insert(MergeConflictLog.customDataKey) }
+        if !walletCollisions.isEmpty { keys.insert(AgentSharingRecord.customDataKey) }
+        for key in keys.sorted() {
             let (mine, other) = (ours[key], theirs[key])
             switch key {
             case MovedAwayRecord.customDataKey:
                 setCustomData(key, to: movedAway, ours: mine)
             case AgentSharingRecord.customDataKey:
-                setCustomData(key, to: AgentSharingRecord.merged(mine?.value, other?.value), ours: mine)
+                let sharing = AgentSharingRecord.merged(mine?.value, other?.value, unsharing: walletCollisions)
+                setCustomData(key, to: sharing, ours: mine)
             case AgentAccessRecord.customDataKey:
                 setCustomData(key, to: AgentAccessRecord.merged(mine?.value, other?.value), ours: mine)
             case AgentGrantsRecord.customDataKey:
