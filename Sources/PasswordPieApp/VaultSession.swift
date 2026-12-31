@@ -366,6 +366,10 @@ final class VaultSession: ObservableObject {
     var onAutoLockChange: ((AutoLockSettings) -> Void)?
     /// Called for every vault action and unlock, so the idle timer restarts.
     var onActivity: (() -> Void)?
+    var walletWindows: WalletWindows?
+    #if PP_DIRECT
+    weak var walletService: WalletService?
+    #endif
     /// The app a copy is for, when it is one an account can be linked to. See `VaultSession+AppLinks.swift`.
     var copyTargetApp: (() -> LinkedApp?)?
     /// Running desktop apps available for manual linking or Preferences exclusion. Replaced in tests.
@@ -825,6 +829,10 @@ final class VaultSession: ObservableObject {
     }
 
     func lock() {
+        walletWindows?.close()
+        #if PP_DIRECT
+        walletService?.lock()
+        #endif
         // A database with no password: its key file is the only secret, so the lock screen must not keep it.
         let keyOnlyDatabase = databaseUsesKeyFile && masterPassword.isEmpty
         unlockGeneration &+= 1
@@ -1281,6 +1289,10 @@ final class VaultSession: ObservableObject {
         guard !editorSaving else { return }
         onActivity?()
         editorError = ""
+        if category == .cryptoWallet {
+            walletWindows?.edit(nil)
+            return
+        }
         editingCategory = ItemTemplate.creatable.contains(category) ? category : .login
         editingChoosesKind = true
         editing = VaultEntry()
@@ -1301,7 +1313,11 @@ final class VaultSession: ObservableObject {
             editingIsNew = true
             return
         }
-        guard let entry = storedEntry(id), !CryptoWallet.isWallet(entry) else { return }
+        guard let entry = storedEntry(id) else { return }
+        if CryptoWallet.isWallet(entry) {
+            walletWindows?.edit(entry)
+            return
+        }
         onActivity?()
         editingCategory = editorCategory(of: entry)
         editingChoosesKind = false
@@ -1739,7 +1755,7 @@ final class VaultSession: ObservableObject {
 
     /// Fills the previous app. The panel hides first so keystrokes reach the app that was frontmost.
     func fill(_ id: UUID, _ mode: FillMode, website: String? = nil) {
-        guard let entry = entry(id) else { return }
+        guard let entry = entry(id), !CryptoWallet.isWallet(entry) else { return }
         // The browser extension fills the page itself, without keystrokes or Accessibility.
         if mode != .open, browserFill?(entry, mode, website) == true {
             onActivity?()
@@ -1792,7 +1808,7 @@ final class VaultSession: ObservableObject {
     /// when this cannot type at all, after the check when the caret moved. Never asks for Accessibility.
     /// See "Return types into an app's password box" in docs/UX.md.
     func typePassword(_ id: UUID, into field: PasswordFieldTarget, otherwise usual: @escaping @MainActor () -> Void) {
-        guard let check = passwordFieldCheck, let entry = entry(id), !entry.password.isEmpty, canTypeKeystrokes() else {
+        guard let check = passwordFieldCheck, let entry = entry(id), !CryptoWallet.isWallet(entry), !entry.password.isEmpty, canTypeKeystrokes() else {
             usual()
             return
         }
@@ -1800,7 +1816,7 @@ final class VaultSession: ObservableObject {
         afterFillPause(Self.focusPause) { [weak self] in
             check(field) { stillThere in
                 guard let self else { return }
-                guard stillThere, let entry = self.entry(id), !entry.password.isEmpty else {
+                guard stillThere, let entry = self.entry(id), !CryptoWallet.isWallet(entry), !entry.password.isEmpty else {
                     usual()
                     return
                 }
@@ -1945,6 +1961,10 @@ final class VaultSession: ObservableObject {
             copy.id = item.listID
             return copy
         }
+        walletWindows?.revalidate()
+        #if PP_DIRECT
+        walletService?.revalidate()
+        #endif
         let open = openedFiles.map(\.url.path)
         if open != openDatabasePaths { openDatabasePaths = open }
         #if PP_DIRECT
@@ -2030,6 +2050,17 @@ final class VaultSession: ObservableObject {
     func databaseName(of listID: UUID) -> String? {
         guard openDatabasePaths.count > 1, let path = listPaths[listID] else { return nil }
         return URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    /// Like any first item, a wallet can be the first write to a brand-new database.
+    func appendWallet(_ entry: VaultEntry, to path: String, then done: @escaping (Bool) -> Void) {
+        var placed = false
+        enqueueWrite({ [weak self] in
+            guard let self, self.databaseURL.path == path, self.listPaths[entry.id] == nil else { return nil }
+            self.appendStored(entry, to: path)
+            placed = true
+            return path
+        }, done: { done(placed && $0 == nil) })
     }
 
     private func appendStored(_ entry: VaultEntry, to path: String) {

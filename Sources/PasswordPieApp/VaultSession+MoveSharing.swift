@@ -10,6 +10,8 @@ extension VaultSession {
     /// agents may use the source: ticks in a database whose switch is off do not become a share somewhere else.
     static func movedSharing(_ id: UUID, from source: Vault, into customData: [String: String]) -> (agents: MoveAgents, onItsOwn: Bool) {
         let entry = source.entries.first { $0.id == id && !$0.trashed }
+        // Wallet access never follows a folder or a transfer to another database.
+        if let entry, CryptoWallet.isWallet(entry) { return (.notShared, false) }
         let wasShared = AgentDatabaseAccess(customData: source.customData).enabled
             && (entry.map(AgentSharing(customData: source.customData).covers) ?? false)
         let allowed = AgentDatabaseAccess(customData: customData).enabled

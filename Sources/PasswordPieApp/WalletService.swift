@@ -14,6 +14,7 @@ struct WalletApproval {
     let caller: AgentCaller
     let reason: String?
     let via: String?
+    let verifyPassword: @MainActor (String) -> Bool
 }
 
 enum WalletApprovalDecision {
@@ -38,6 +39,7 @@ protocol WalletQuickSignBinding: AnyObject {
 
 @MainActor
 final class WalletService: WalletSigningBroker {
+    static let ledgerChanged = Notification.Name("PasswordPie.WalletLedgerChanged")
     private let session: VaultSession
     let ledger: WalletSigningLedger
     var approver: WalletApprover?
@@ -49,6 +51,31 @@ final class WalletService: WalletSigningBroker {
     init(session: VaultSession, ledger: WalletSigningLedger) {
         self.session = session
         self.ledger = ledger
+        session.walletService = self
+    }
+
+    var store: WalletQuickSignStore? { quickSign as? WalletQuickSignStore }
+
+    // Block approvals while a pause or edit is waiting for the database write, not just after it.
+    private var changing = Set<String>()
+
+    func beginChange(_ address: String) -> Bool {
+        guard changing.insert(address).inserted else { return false }
+        withdraw(for: address)
+        return true
+    }
+
+    func withdraw(for address: String) {
+        for (id, snapshot) in pending where snapshot.entry.value(for: CryptoWallet.addressKey).lowercased() == address.lowercased() {
+            withdraw(id)
+        }
+    }
+
+    func endChange(_ address: String) { changing.remove(address) }
+
+    func lock() {
+        for id in Array(pending.keys) { withdraw(id) }
+        changing.removeAll()
     }
 
     func sharedWallets() -> [AgentItem] { session.sharedWalletItems() }
@@ -66,7 +93,7 @@ final class WalletService: WalletSigningBroker {
             title: item.title, folder: item.folderText, address: wallet.address, network: wallet.network,
             dailyLimitUsd: CryptoWallet.usd(wallet.dailyLimitMicros),
             signedTodayUsd: try? CryptoWallet.usd(ledger.signedToday(address: wallet.address, now: now)),
-            resetsAtUtc: ISO8601DateFormatter().string(from: WalletSigningLedger.reset(after: now)), signingPaused: wallet.paused
+            resetsAtUtc: ISO8601DateFormatter().string(from: WalletSigningLedger.reset(after: now)), signingPaused: wallet.paused || changing.contains(wallet.address)
         )
     }
 
@@ -101,7 +128,7 @@ final class WalletService: WalletSigningBroker {
         guard let entry = session.sharedWalletEntry(item), let wallet = try? CryptoWallet(entry: entry) else {
             throw AgentErrorCode.notAvailable
         }
-        guard !wallet.paused else { throw AgentErrorCode.signingPaused }
+        guard !wallet.paused, !changing.contains(wallet.address) else { throw AgentErrorCode.signingPaused }
         guard let approver else { throw AgentErrorCode.denied }
         let id = intent.id
         let keystore = entry.value(for: CryptoWallet.keystoreKey)
@@ -122,8 +149,14 @@ final class WalletService: WalletSigningBroker {
         }
         let today = try? ledger.signedToday(address: wallet.address, now: now)
         func ask(_ policy: WalletPolicyDecision) async -> WalletApprovalDecision {
-            await approver.present(WalletApproval(id: id, item: item, wallet: wallet, signedToday: today, decision: policy,
-                                                  request: request, caller: intent.caller, reason: intent.reason, via: intent.via))
+            let verify: @MainActor (String) -> Bool = { [weak self] password in
+                guard case .walletPassword = policy, let self, let snapshot = self.pending[id],
+                      self.session.sharedWalletEntry(item) == snapshot.entry else { return false }
+                return wallet.accepts(password: password, in: snapshot.entry)
+            }
+            return await approver.present(WalletApproval(id: id, item: item, wallet: wallet, signedToday: today, decision: policy,
+                                                        request: request, caller: intent.caller, reason: intent.reason,
+                                                        via: intent.via, verifyPassword: verify))
         }
         try check()
         var answer = await ask(decision)
@@ -151,6 +184,7 @@ final class WalletService: WalletSigningBroker {
             key = try Web3Keystore.decrypt(json: keystore, password: password)
         }
         try check()
+        defer { NotificationCenter.default.post(name: Self.ledgerChanged, object: self) }
         let signed = try ledger.sign(wallet: wallet, request: request, authorized: authorized, privateKey: key)
         return AgentWalletSignature(address: wallet.address, signature: "0x" + signed.bytes.ethereumHex,
                                     signedTransaction: signed.transaction.map { "0x" + $0.ethereumHex },

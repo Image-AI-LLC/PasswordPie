@@ -129,6 +129,8 @@ final class AgentAccess: ObservableObject {
         let broker = VaultBroker(vault: session, approver: approver, grants: grants, activity: relay) { false }
         let walletURL = logURL.deletingLastPathComponent().appendingPathComponent("wallet-signatures.sqlite")
         walletService = WalletService(session: session, ledger: WalletSigningLedger(url: walletURL))
+        walletService.approver = WalletSignApprovalWindow()
+        walletService.quickSign = WalletQuickSignStore.live(beside: walletURL)
         broker.wallets = walletService
         broker.folders = DotenvFolderCheck()
         broker.mac = mac

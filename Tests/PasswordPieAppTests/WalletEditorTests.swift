@@ -1,0 +1,266 @@
+import AppKit
+import PasswordPieCore
+import SwiftUI
+import XCTest
+@testable import PasswordPie
+
+@MainActor
+final class WalletEditorTests: XCTestCase {
+    // Public EIP-155 example, never a real wallet.
+    private let example = String(repeating: "46", count: 32)
+    private let address = "0x9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F"
+
+    private func create() -> WalletEditorModel {
+        let model = WalletEditorModel(entry: nil)
+        model.title = "Studio Wallet"
+        model.network = "Polygon"
+        model.password = "sample password"
+        model.confirmation = model.password
+        return model
+    }
+
+    private func save(_ model: WalletEditorModel, binding: String? = nil) throws -> VaultEntry {
+        var result: VaultEntry?
+        model.submit { entry, password, finish in
+            XCTAssertEqual(password, binding)
+            result = entry
+            finish(nil)
+        }
+        return try XCTUnwrap(result)
+    }
+
+    private func entry(quick: Bool = false, paused: Bool = false) throws -> VaultEntry {
+        var entry = VaultEntry(groupPath: ["Test"], tags: "Favorite")
+        entry.title = "Studio Wallet"
+        let wallet = try CryptoWallet(address: address, network: "Base", paused: paused, quickSign: quick)
+        let json = try Web3Keystore.encrypt(privateKey: Data(repeating: 0x46, count: 32), password: "original", address: address)
+        wallet.write(into: &entry, keystore: json)
+        return entry
+    }
+
+    func testGenerateAndSaveOnlyEncryptedKey() throws {
+        let model = create()
+        let address = model.address
+        XCTAssertTrue(EthereumAddress.isValid(address))
+        XCTAssertFalse(model.quickSign)
+        let saved = try save(model)
+        let wallet = try CryptoWallet(entry: saved)
+        XCTAssertEqual(wallet.address, address)
+        XCTAssertEqual(wallet.network, "Polygon")
+        XCTAssertEqual(wallet.dailyLimitMicros, 1_000_000_000)
+        XCTAssertFalse(wallet.quickSign)
+        XCTAssertTrue(saved.password.isEmpty)
+        XCTAssertTrue(saved.fields.contains { $0.key == CryptoWallet.keystoreKey && $0.protected })
+        var key = try Web3Keystore.decrypt(json: saved.value(for: CryptoWallet.keystoreKey), password: "sample password")
+        defer { Secp256k1.wipe(&key) }
+        XCTAssertEqual(try Secp256k1.address(privateKey: key), address)
+        XCTAssertFalse(model.hasKey)
+        XCTAssertEqual(model.password, "")
+        XCTAssertEqual(model.confirmation, "")
+        XCTAssertFalse(model.canSave)
+    }
+
+    func testPasteRejectsBadKeysAndNeverWritesHexOrPasswords() throws {
+        let model = create()
+        model.source = .paste
+        XCTAssertTrue(model.address.isEmpty)
+        for bad in ["0x", "xy", String(repeating: "0", count: 64), String(repeating: "f", count: 64), example + "00"] {
+            model.paste(bad)
+            XCTAssertFalse(model.canSave)
+            XCTAssertFalse(model.hasKey)
+        }
+        model.paste("0x" + example)
+        XCTAssertEqual(model.address, address)
+        XCTAssertTrue(model.keyInput.isEmpty)
+        XCTAssertTrue(model.canSave)
+        let saved = try save(model)
+        XCTAssertFalse(saved.fields.contains { $0.value.contains(example) || $0.value.contains("sample password") })
+        XCTAssertEqual(try CryptoWallet(entry: saved).address, address)
+        XCTAssertFalse(model.hasKey)
+    }
+
+    func testSwitchSourceCancelAndInvalidConfirmation() {
+        let model = create()
+        model.confirmation = "wrong"
+        XCTAssertFalse(model.canSave)
+        model.password = "é"
+        model.confirmation = "e\u{301}"
+        XCTAssertFalse(model.canSave, "Wallet passwords must match as bytes.")
+        model.source = .paste
+        model.paste(example)
+        model.source = .generate
+        XCTAssertNotEqual(model.address, address)
+        model.source = .paste
+        model.paste(example)
+        model.paste("bad")
+        XCTAssertFalse(model.hasKey)
+        XCTAssertTrue(model.address.isEmpty)
+        model.clear()
+        XCTAssertTrue(model.keyInput.isEmpty)
+        XCTAssertTrue(model.password.isEmpty)
+        XCTAssertTrue(model.confirmation.isEmpty)
+        XCTAssertFalse(model.hasKey)
+        model.paste(example)
+        XCTAssertFalse(model.hasKey)
+    }
+
+    func testBadAmountAndMissingTitleNeverSave() {
+        let model = create()
+        for amount in ["", "-1", "1e6", "9,00", "1,000.0000001", "1,000.0,0", "18446744073710"] {
+            model.limit = amount
+            XCTAssertFalse(model.canSave, amount)
+        }
+        model.limit = "$1,000.000001"
+        XCTAssertTrue(model.canSave)
+        model.title = "   "
+        XCTAssertFalse(model.canSave)
+        model.submit { _, _, _ in XCTFail() }
+        model.clear()
+    }
+
+    func testEditsPreserveIdentityAndKeystoreButRaiseNeedsProof() throws {
+        let original = try entry()
+        let lower = WalletEditorModel(entry: original)
+        lower.title = "Renamed"
+        lower.network = "Arbitrum"
+        lower.limit = "99.000001"
+        lower.paste(example)
+        XCTAssertFalse(lower.hasKey)
+        let saved = try save(lower)
+        XCTAssertEqual(saved.title, "Renamed")
+        XCTAssertEqual(saved.id, original.id)
+        XCTAssertEqual(saved.tags, original.tags)
+        XCTAssertEqual(saved.groupPath, original.groupPath)
+        XCTAssertEqual(try CryptoWallet(entry: saved).network, "Arbitrum")
+        XCTAssertEqual(try CryptoWallet(entry: saved).dailyLimitMicros, 99_000_001)
+        XCTAssertEqual(saved.value(for: CryptoWallet.keystoreKey), original.value(for: CryptoWallet.keystoreKey))
+
+        let raise = WalletEditorModel(entry: saved)
+        raise.limit = "99.000002"
+        XCTAssertTrue(raise.requiresCurrent)
+        XCTAssertFalse(raise.canSave)
+        raise.currentPassword = "bad"
+        raise.submit { _, _, _ in XCTFail() }
+        XCTAssertNotNil(raise.error)
+        raise.currentPassword = "original"
+        XCTAssertEqual(try CryptoWallet(entry: save(raise)).dailyLimitMicros, 99_000_002)
+    }
+
+    func testWrongWalletAndIncompleteWalletFailClosed() throws {
+        let incomplete = WalletEditorModel(entry: VaultEntry())
+        XCTAssertFalse(incomplete.canSave)
+        XCTAssertNotNil(incomplete.error)
+        var changed = try entry()
+        changed.setValue("0x0000000000000000000000000000000000000000", for: CryptoWallet.addressKey)
+        let model = WalletEditorModel(entry: changed)
+        model.limit = "1500"
+        model.currentPassword = "original"
+        model.submit { _, _, _ in XCTFail() }
+        XCTAssertNotNil(model.error)
+    }
+
+    func testChangingPasswordRequiresOldAndRevokesQuickSign() throws {
+        let original = try entry(quick: true)
+        let model = WalletEditorModel(entry: original)
+        model.hasLocalBinding = true
+        model.changingPassword = true
+        model.password = "replacement"
+        model.confirmation = model.password
+        XCTAssertFalse(model.canSave)
+        model.currentPassword = "wrong"
+        model.submit { _, _, _ in XCTFail() }
+        XCTAssertNotNil(model.error)
+        model.currentPassword = "original"
+        let saved = try save(model)
+        XCTAssertFalse(try CryptoWallet(entry: saved).quickSign)
+        let json = saved.value(for: CryptoWallet.keystoreKey)
+        XCTAssertThrowsError(try Web3Keystore.decrypt(json: json, password: "original"))
+        var key = try Web3Keystore.decrypt(json: json, password: "replacement")
+        defer { Secp256k1.wipe(&key) }
+        XCTAssertEqual(key.ethereumHex, example)
+    }
+
+    #if PP_DIRECT
+    func testBindingPasswordOnlyForExplicitEnrollment() throws {
+        let model = create()
+        model.quickSign = true
+        let saved = try save(model, binding: "sample password")
+        XCTAssertTrue(try CryptoWallet(entry: saved).quickSign)
+        let remote = WalletEditorModel(entry: saved)
+        remote.title = "Another Mac"
+        XCTAssertTrue(try CryptoWallet(entry: save(remote)).quickSign)
+        let newMac = WalletEditorModel(entry: saved)
+        XCTAssertFalse(newMac.quickSign)
+        newMac.quickSign = true
+        XCTAssertFalse(newMac.canSave)
+        newMac.currentPassword = "wrong"
+        newMac.submit { _, _, _ in XCTFail() }
+        newMac.currentPassword = "sample password"
+        _ = try save(newMac, binding: "sample password")
+        let local = WalletEditorModel(entry: saved)
+        local.hasLocalBinding = true
+        XCTAssertTrue(local.quickSign)
+        local.quickSign = false
+        XCTAssertFalse(try CryptoWallet(entry: save(local)).quickSign)
+    }
+
+    func testPausedCannotEnableQuickSigning() throws {
+        let model = WalletEditorModel(entry: try entry(quick: true, paused: true))
+        model.hasLocalBinding = true
+        XCTAssertFalse(model.canEnableQuickSign)
+        let wallet = try CryptoWallet(entry: save(model))
+        XCTAssertTrue(wallet.paused)
+        XCTAssertFalse(wallet.quickSign)
+    }
+    #endif
+
+    func testPendingWritePreventsSecondSaveAndRetriesTheSameWallet() throws {
+        let model = create()
+        let address = model.address
+        var completion: ((String?) -> Void)?
+        var firstID: UUID?
+        model.submit { draft, _, finish in
+            firstID = draft.id
+            completion = finish
+        }
+        XCTAssertFalse(model.hasKey)
+        XCTAssertTrue(model.saving)
+        model.submit { _, _, _ in XCTFail() }
+        try XCTUnwrap(completion)("Disk full.")
+        XCTAssertEqual(model.error, "Disk full.")
+        model.password = "other password"
+        model.confirmation = model.password
+        model.submit { _, _, _ in XCTFail() }
+        model.password = "sample password"
+        model.confirmation = model.password
+        let saved = try save(model)
+        XCTAssertEqual(saved.id, firstID)
+        XCTAssertEqual(try CryptoWallet(entry: saved).address, address)
+    }
+
+    func testEditorFitsAt450InLightAndDark() async throws {
+        let new = create()
+        let edit = WalletEditorModel(entry: try entry())
+        edit.changingPassword = true
+        defer { new.clear(); edit.clear() }
+        for (model, dark) in [(new, false), (new, true), (edit, false)] {
+            let sheet = WalletEditorSheet(model: model, save: { _, _, _ in XCTFail() }, cancel: {})
+            let host = NSHostingView(rootView: sheet)
+            host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            for _ in 0..<4 {
+                host.setFrameSize(host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            XCTAssertEqual(host.bounds.width, 450, accuracy: 0.5)
+            XCTAssertGreaterThan(host.bounds.height, 350)
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            if let directory = ProcessInfo.processInfo.environment["PP_TEST_DUMP"] {
+                let mode = model.editing ? "change" : dark ? "dark" : "light"
+                let output = URL(fileURLWithPath: directory).appendingPathComponent("wallet-editor-\(mode).png")
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output)
+            }
+        }
+    }
+}

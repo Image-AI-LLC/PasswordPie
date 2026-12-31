@@ -275,7 +275,7 @@ public struct ItemTemplate: Sendable {
     }
 
     /// The kinds New Item offers, in the order of its picker.
-    public static let creatable: [ItemCategory] = [.login, .creditCard, .identity, .secureNote, .password]
+    public static let creatable: [ItemCategory] = [.login, .creditCard, .identity, .secureNote, .password, .cryptoWallet]
 
     /// How the form lays its rows out: the rows of a line sit side by side, in proportion to `weights`. A row no line
     /// names gets a line of its own at the end. DESIGN.md, "Item editor".

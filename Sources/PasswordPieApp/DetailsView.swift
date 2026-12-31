@@ -255,6 +255,13 @@ final class DetailsModel: ObservableObject {
         apply(entry)
         focusedRow = .field(fields.first { $0.kind == .password }?.id ?? fields.first?.id ?? "")
         let optionDown = NSEvent.modifierFlags.contains(.option)
+        if category == .cryptoWallet {
+            subscriptions = [session.$allEntries.sink { [weak self] entries in
+                guard let changed = entries.first(where: { $0.id == entry.id && !$0.trashed }) else { return }
+                self?.apply(changed)
+            }]
+            return
+        }
         optionHeld = optionRevealHeld(after: .opened(presentation: presentation, optionDown: optionDown))
         monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             self?.optionHeld = optionRevealHeld(after: .flagsChanged(optionDown: event.modifierFlags.contains(.option)))
@@ -345,7 +352,7 @@ final class DetailsModel: ObservableObject {
         fields = Self.detailFields(of: entry)
         changeInDays = PasswordRotation.daysLeft(of: entry, now: Date())
         #if PP_DIRECT
-        previous = PreviousPasswords.items(of: entry, now: Date())
+        previous = category == .cryptoWallet ? [] : PreviousPasswords.items(of: entry, now: Date())
         #endif
         current = entry
         refreshUpdateLabel()
@@ -353,6 +360,10 @@ final class DetailsModel: ObservableObject {
     }
 
     private var current: VaultEntry?
+    var wallet: CryptoWallet? {
+        guard category == .cryptoWallet else { return nil }
+        return current.flatMap { try? CryptoWallet(entry: $0) }
+    }
 
     private func refreshUpdateLabel() {
         #if PP_DIRECT
@@ -668,6 +679,7 @@ final class DetailsModel: ObservableObject {
     }
 
     func toggleReveal(_ field: DetailField) {
+        guard category != .cryptoWallet else { return }
         if revealed.contains(field.id) { revealed.remove(field.id) } else { revealed.insert(field.id) }
     }
 
@@ -689,6 +701,9 @@ final class DetailsModel: ObservableObject {
     }
 
     func perform(_ action: FieldAction, on field: DetailField) {
+        if category == .cryptoWallet {
+            guard action == .copy, field.kind == .custom(CryptoWallet.addressKey) else { return }
+        }
         switch action {
         case .copy:
             copyValue(field)
@@ -802,51 +817,13 @@ struct DetailsView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 0) {
                 header
-                ForEach(DetailsModel.detailLines(model.fields), id: \.first?.id) { line in
-                    if line.count > 1 {
-                        fieldsSideBySide(line)
-                    } else if let field = line.first {
-                        DetailRow(model: model, premium: model.session.premium, field: field, focused: model.isFocused(.field(field.id)))
-                        // A Proton Pass card's CVV is in the password, and has no strength or history to show.
-                        if field.kind == .password, field.label == "password" {
-                            StrengthRow(password: field.value)
-                            if let days = model.changeInDays { PasswordReminderRow(model: model, days: days) }
-                            if model.updateFailed { UpdateFailedRow(model: model) }
-                            if !model.previous.isEmpty { PreviousPasswordsSection(model: model) }
-                        }
-                    }
+                if model.category == .cryptoWallet {
+                    WalletDetails(model: model, session: model.session)
+                } else {
+                    standardDetails
                 }
-                if !model.tags.isEmpty {
-                    DetailChrome(label: "tags") {
-                        Text(model.tags.joined(separator: ", ")).font(.system(size: 13))
-                    }
-                }
-                if !model.attachments.isEmpty {
-                    DetailChrome(label: model.attachments.count == 1 ? "attachment" : "attachments") {
-                        Text(model.attachments.joined(separator: ", "))
-                            .font(.system(size: 13))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                // With more than one database open, which one the item is in ("Two databases at once" in docs/UX.md).
-                if let database = model.session.databaseName(of: model.entryID) {
-                    DetailChrome(label: "database") {
-                        HStack(spacing: 8) {
-                            Text(database).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 0)
-                            // "Move an item to another database" in docs/UX.md.
-                            if model.session.canMoveToAnotherDatabase(model.entryID) {
-                                Button(MoveWording.actionTitle) { AppDelegate.shared?.showMoveToDatabase(model.entryID) }
-                                    .controlSize(.small)
-                                    .accessibilityIdentifier("details.moveToDatabase")
-                            }
-                        }
-                    }
-                }
-                #if PP_DIRECT
-                AgentShareSlot(session: model.session, id: model.entryID)
-                #endif
             }
+            .background(model.category == .cryptoWallet ? QuickPalette.surface(dark: colorScheme == .dark) : Color.clear)
             .background(GeometryReader { Color.clear.preference(key: ContentHeightKey.self, value: $0.size.height) })
         }
         .frame(width: 400, height: min(contentHeight, 500))
@@ -856,6 +833,54 @@ struct DetailsView: View {
             let fitted = min(height, 500)
             DispatchQueue.main.async { onHeight?(fitted) }
         }
+    }
+
+    @ViewBuilder
+    private var standardDetails: some View {
+        ForEach(DetailsModel.detailLines(model.fields), id: \.first?.id) { line in
+            if line.count > 1 {
+                fieldsSideBySide(line)
+            } else if let field = line.first {
+                DetailRow(model: model, premium: model.session.premium, field: field, focused: model.isFocused(.field(field.id)))
+                // A Proton Pass card's CVV is in the password, and has no strength or history to show.
+                if field.kind == .password, field.label == "password" {
+                    StrengthRow(password: field.value)
+                    if let days = model.changeInDays { PasswordReminderRow(model: model, days: days) }
+                    if model.updateFailed { UpdateFailedRow(model: model) }
+                    if !model.previous.isEmpty { PreviousPasswordsSection(model: model) }
+                }
+            }
+        }
+        if !model.tags.isEmpty {
+            DetailChrome(label: "tags") {
+                Text(model.tags.joined(separator: ", ")).font(.system(size: 13))
+            }
+        }
+        if !model.attachments.isEmpty {
+            DetailChrome(label: model.attachments.count == 1 ? "attachment" : "attachments") {
+                Text(model.attachments.joined(separator: ", "))
+                    .font(.system(size: 13))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        // With more than one database open, which one the item is in ("Two databases at once" in docs/UX.md).
+        if let database = model.session.databaseName(of: model.entryID) {
+            DetailChrome(label: "database") {
+                HStack(spacing: 8) {
+                    Text(database).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    // "Move an item to another database" in docs/UX.md.
+                    if model.session.canMoveToAnotherDatabase(model.entryID) {
+                        Button(MoveWording.actionTitle) { AppDelegate.shared?.showMoveToDatabase(model.entryID) }
+                            .controlSize(.small)
+                            .accessibilityIdentifier("details.moveToDatabase")
+                    }
+                }
+            }
+        }
+        #if PP_DIRECT
+        AgentShareSlot(session: model.session, id: model.entryID)
+        #endif
     }
 
     /// A card's expiry, CVV and PIN: equal columns, a line above all of them, a line between each.
@@ -915,6 +940,12 @@ struct DetailsView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Edit (⌘E)")
+                }
+                if let wallet = model.wallet {
+                    let id = [1, 137, 8453, 42161, 10] as [UInt64]
+                    let chain = id.first { WalletChain.name($0) == wallet.network }
+                    Text(wallet.network + (chain.map { " · Chain ID \($0)" } ?? ""))
+                        .font(.system(size: 11)).foregroundStyle(QuickPalette.secondaryText(dark: colorScheme == .dark))
                 }
                 // Apps are for accounts. A card, an identity or a note is not filled into one.
                 if model.category == .login || model.category == .password { LinkedAppsLine(model: model) }

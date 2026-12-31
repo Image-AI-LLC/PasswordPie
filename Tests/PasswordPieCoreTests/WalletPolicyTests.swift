@@ -40,6 +40,8 @@ final class WalletPolicyTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(entry.fields.first { $0.key == CryptoWallet.keystoreKey }).protected)
         XCTAssertFalse(TemplateForm.read(entry, as: .cryptoWallet).boundKeys.contains(CryptoWallet.keystoreKey))
         XCTAssertEqual(entry.value(for: "Wallet Daily Limit"), "1000")
+        XCTAssertEqual(CryptoWallet.dollars(1_000_000_000), "$1,000")
+        XCTAssertEqual(CryptoWallet.dollars(12_345_000_001), "$12,345.000001")
         XCTAssertEqual(try CryptoWallet.parseUSD("12.345678"), 12_345_678)
         for bad in ["1e3", "0.0000001", "-1", "100000000000000000000", "1.", ""] {
             XCTAssertThrowsError(try CryptoWallet.parseUSD(bad))

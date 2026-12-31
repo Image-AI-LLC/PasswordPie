@@ -77,7 +77,7 @@ public enum CryptoWalletPolicy {
         }
     }
 
-    static func quote(_ request: DecodedSigningRequest) -> UInt64? {
+    public static func quote(_ request: DecodedSigningRequest) -> UInt64? {
         guard request.action == .erc20Transfer, let chain = request.chainID, let contract = request.contract,
               let amount = request.amount, let token = WalletStablecoin.lookup(chainID: chain, contract: contract) else { return nil }
         return token.usdMicros(amount)

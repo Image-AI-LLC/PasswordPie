@@ -5,6 +5,8 @@ public struct CryptoWallet: Equatable, Sendable {
     public static let keystoreKey = "PasswordPie.Wallet.Keystore"
     public static let addressKey = "Wallet Address"
     public static let networkKey = "Wallet Network"
+    public static let limitCurrency = "USD"
+    public static let defaultDailyLimitMicros: UInt64 = 1_000_000_000
     private static let limitKey = "Wallet Daily Limit"
     private static let pausedKey = "Wallet Signing Paused"
     private static let quickKey = "Wallet Touch ID Quick Sign"
@@ -24,7 +26,7 @@ public struct CryptoWallet: Equatable, Sendable {
         }
     }
 
-    public init(address: String, network: String, dailyLimitMicros: UInt64 = 1_000_000_000, paused: Bool = false, quickSign: Bool = false) throws {
+    public init(address: String, network: String, dailyLimitMicros: UInt64 = CryptoWallet.defaultDailyLimitMicros, paused: Bool = false, quickSign: Bool = false) throws {
         guard EthereumAddress.isValid(address), !network.isEmpty else { throw Problem.invalidEntry }
         self.address = try EthereumAddress.checksummed(address)
         self.network = network
@@ -70,7 +72,24 @@ public struct CryptoWallet: Equatable, Sendable {
 
     public static func usd(_ micros: UInt64) -> String { decimal(String(micros), places: 6) }
 
-    static func decimal(_ raw: String, places: Int) -> String {
+    public static func dollars(_ micros: UInt64) -> String {
+        "$" + grouped(usd(micros))
+    }
+
+    public static func grouped(_ value: String) -> String {
+        let parts = value.split(separator: ".")
+        guard !parts.isEmpty else { return value }
+        let whole = String(parts[0])
+        var text = ""
+        for (index, digit) in whole.enumerated() {
+            if index > 0, (whole.count - index).isMultiple(of: 3) { text += "," }
+            text.append(digit)
+        }
+        if parts.count == 2 { text += "." + parts[1] }
+        return text
+    }
+
+    public static func decimal(_ raw: String, places: Int) -> String {
         let digits = String(repeating: "0", count: max(0, places + 1 - raw.count)) + raw
         var fraction = digits.suffix(places)
         while fraction.last == "0" { fraction.removeLast() }

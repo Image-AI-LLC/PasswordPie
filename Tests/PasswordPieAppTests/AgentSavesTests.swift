@@ -72,6 +72,234 @@ final class AgentSavesTests: XCTestCase {
         return session
     }
 
+    func testWalletDetailsAndWindowRouting() async throws {
+        let session = unlocked()
+        let ledger = WalletSigningLedger(url: directory.appendingPathComponent("wallet.sqlite"))
+        let service = WalletService(session: session, ledger: ledger)
+        defer { withExtendedLifetime(service) {} }
+        let windows = WalletWindows(session: session, present: { _ in })
+        session.walletWindows = windows
+        session.newEntry(.cryptoWallet)
+        XCTAssertNil(session.editing)
+        let editor = try XCTUnwrap(windows.editor)
+        XCTAssertTrue(editor.hasKey)
+        windows.close()
+        XCTAssertFalse(editor.hasKey)
+
+        var key = Data(repeating: 0x46, count: 32)
+        defer { Secp256k1.wipe(&key) }
+        let address = try Secp256k1.address(privateKey: key)
+        let wallet = try CryptoWallet(address: address, network: "Polygon")
+        var entry = VaultEntry()
+        entry.title = "Studio Wallet"
+        wallet.write(into: &entry, keystore: try Web3Keystore.encrypt(privateKey: key, password: "owner", address: address))
+        session.saveWallet(entry, replacing: nil, in: database.path, bindingPassword: nil) { XCTAssertNil($0) }
+        entry = try XCTUnwrap(session.storedEntry(entry.id))
+        session.setSharedWithAgents(entry.id, true)
+        for (nonce, raw) in [40_000_000, 80_000_000].enumerated() {
+            let data = "0xa9059cbb" + String(repeating: "0", count: 24) + String(repeating: "35", count: 20)
+                + String(format: "%064x", raw)
+            let tx = #"{"chainId":137,"nonce":\#(nonce),"gasPrice":1,"gasLimit":65000,"to":"0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359","data":"\#(data)"}"#
+            let request = try DecodedSigningRequest(transaction: Data(tx.utf8))
+            _ = try ledger.sign(wallet: wallet, request: request, authorized: .walletPassword, privateKey: key)
+        }
+        XCTAssertEqual(try ledger.signedToday(address: address), 120_000_000)
+        let details = DetailsModel(entry: entry, session: session, done: {})
+        XCTAssertEqual(details.wallet?.address, address)
+        XCTAssertTrue(details.previous.isEmpty)
+        XCTAssertFalse(details.optionHeld)
+        for dark in [false, true] {
+            let host = NSHostingView(rootView: DetailsView(model: details))
+            host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            for _ in 0..<6 {
+                host.setFrameSize(host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            XCTAssertEqual(host.bounds.width, 400, accuracy: 0.5)
+            XCTAssertTrue((340...500).contains(host.bounds.height), "\(host.bounds)")
+            if let directory = ProcessInfo.processInfo.environment["PP_TEST_DUMP"] {
+                let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: image)
+                let file = URL(fileURLWithPath: directory).appendingPathComponent("wallet-details-\(dark ? "dark" : "light").png")
+                try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: file)
+            }
+        }
+        details.edit()
+        XCTAssertNil(session.editing)
+        XCTAssertEqual(windows.editor?.address, address)
+        windows.close()
+        windows.reveal(entry.id)
+        let model = try XCTUnwrap(windows.privateKey)
+        model.password = "owner"
+        windows.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: windows.panel))
+        XCTAssertTrue(model.password.isEmpty)
+        session.lock()
+        XCTAssertNil(windows.panel)
+        XCTAssertNil(windows.privateKey)
+    }
+
+    func testWalletCanBeFirstItemInANewDatabase() throws {
+        let session = VaultSession(writes: .inline)
+        session.restore()
+        session.passwordDraft = "pw"
+        session.confirmDraft = "pw"
+        session.unlock()
+        let ledger = WalletSigningLedger(url: directory.appendingPathComponent("ledger.sqlite"))
+        let service = WalletService(session: session, ledger: ledger)
+        defer { withExtendedLifetime(service) {} }
+        let editor = WalletEditorModel(entry: nil)
+        editor.title = "First"
+        editor.password = "owner"
+        editor.confirmation = "owner"
+        editor.submit { entry, password, finish in
+            session.saveWallet(entry, replacing: nil, in: database.path, bindingPassword: password, then: finish)
+        }
+        XCTAssertNil(editor.error)
+        let entry = try XCTUnwrap(try onDisk().entries.first)
+        XCTAssertEqual(try CryptoWallet(entry: entry).address, editor.address)
+        XCTAssertEqual(try ledger.signedToday(address: editor.address), 0)
+    }
+
+    func testWalletBindingAndLifecycle() throws {
+        let session = unlocked()
+        let ledger = WalletSigningLedger(url: directory.appendingPathComponent("wallet.sqlite"))
+        let service = WalletService(session: session, ledger: ledger)
+        let backing = TestWalletKeychain()
+        let store = WalletQuickSignStore(folder: directory.appendingPathComponent("bindings"), backing: backing)
+        service.quickSign = store
+        var key = try Secp256k1.generatePrivateKey()
+        defer { Secp256k1.wipe(&key) }
+        let address = try Secp256k1.address(privateKey: key)
+        let password = "wallet-password-only"
+        var json = try Web3Keystore.encrypt(privateKey: key, password: password, address: address)
+        var wallet = try CryptoWallet(address: address, network: "Polygon", quickSign: true)
+        var entry = VaultEntry()
+        entry.title = "Studio"
+        wallet.write(into: &entry, keystore: json)
+        XCTAssertThrowsError(try store.enable(address: address, keystore: json, password: "wrong"))
+        XCTAssertTrue(backing.values.isEmpty)
+        func save(_ original: VaultEntry?, password: String? = nil) throws {
+            var result: String? = "did not finish"
+            session.saveWallet(entry, replacing: original, in: database.path, bindingPassword: password) { result = $0 }
+            XCTAssertNil(result)
+            entry = try XCTUnwrap(session.storedEntry(entry.id))
+        }
+        try save(nil, password: password)
+        XCTAssertEqual(try ledger.signedToday(address: address), 0)
+        XCTAssertTrue(store.available(address: address, keystore: json))
+        XCTAssertFalse(store.available(address: address, keystore: json + " "))
+        XCTAssertFalse(store.available(address: "0x" + String(repeating: "00", count: 20), keystore: json))
+        XCTAssertEqual(backing.reads, 0)
+        XCTAssertNotEqual(backing.values.first?.value, key)
+        XCTAssertNotEqual(backing.values.first?.value, Data(password.utf8))
+        var opened = try store.privateKey(address: address, keystore: json)
+        defer { Secp256k1.wipe(&opened) }
+        XCTAssertEqual(opened, key)
+        let old = entry
+        session.setWalletPaused(true, entry: entry, password: "") { XCTAssertNil($0) }
+        XCTAssertTrue(backing.values.isEmpty)
+        entry = try XCTUnwrap(session.storedEntry(entry.id))
+        XCTAssertTrue(try CryptoWallet(entry: entry).paused)
+        session.saveWallet(old, replacing: old, in: database.path, bindingPassword: password) { XCTAssertNotNil($0) }
+        session.setWalletPaused(false, entry: entry, password: "bad") { XCTAssertNotNil($0) }
+        XCTAssertTrue(try CryptoWallet(entry: XCTUnwrap(session.storedEntry(entry.id))).paused)
+        session.setWalletPaused(false, entry: entry, password: password) { XCTAssertNil($0) }
+        entry = try XCTUnwrap(session.storedEntry(entry.id))
+        XCTAssertFalse(try CryptoWallet(entry: entry).paused)
+        XCTAssertFalse(try CryptoWallet(entry: entry).quickSign)
+        XCTAssertTrue(backing.values.isEmpty)
+        for action in ["disable", "change", "delete"] {
+            let original = entry
+            wallet.quickSign = true
+            wallet.write(into: &entry, keystore: json)
+            try save(original, password: action == "delete" ? "changed" : password)
+            XCTAssertEqual(backing.values.count, 1)
+            let enabled = entry
+            if action == "change" { json = try Web3Keystore.changePassword(json: json, oldPassword: password, newPassword: "changed") }
+            wallet.quickSign = false
+            wallet.write(into: &entry, keystore: json)
+            if action == "delete" {
+                session.trashWallet(enabled) { XCTAssertTrue($0) }
+                XCTAssertNil(session.storedEntry(entry.id))
+            } else {
+                try save(enabled)
+            }
+            XCTAssertTrue(backing.values.isEmpty)
+        }
+        XCTAssertEqual(try ledger.signedToday(address: address), 0)
+    }
+
+    func testWalletServiceInlineRetryNeverReadsQuickKeyForEscalations() async throws {
+        let session = unlocked()
+        let ledger = WalletSigningLedger(url: directory.appendingPathComponent("ledger.sqlite"))
+        let service = WalletService(session: session, ledger: ledger)
+        let backing = TestWalletKeychain()
+        service.quickSign = WalletQuickSignStore(folder: directory.appendingPathComponent("bindings"), backing: backing)
+        let confirmation = Reasons()
+        service.makeConfirmation = { confirmation }
+        let editor = WalletEditorModel(entry: nil)
+        editor.title = "Studio"
+        editor.network = "Polygon"
+        editor.quickSign = true
+        editor.password = "owner"
+        editor.confirmation = "owner"
+        var id: UUID?
+        editor.submit { entry, password, finished in
+            id = entry.id
+            session.saveWallet(entry, replacing: nil, in: database.path, bindingPassword: password, then: finished)
+        }
+        let walletID = try XCTUnwrap(id)
+        session.setSharedWithAgents(walletID, true)
+        let (broker, _) = broker(session, answer: .deny)
+        broker.wallets = service
+        var decisions: [WalletPolicyDecision] = []
+        service.approver = WalletSignApprovalWindow { model in
+            decisions.append(model.prompt.decision)
+            if !model.touchID {
+                model.password = "pw" // The database password must not approve a signature.
+                model.sign()
+                XCTAssertNotNil(model.error)
+                XCTAssertTrue(model.password.isEmpty)
+                model.password = "owner"
+            }
+            model.sign()
+            XCTAssertTrue(model.password.isEmpty)
+            model.deny() // Never leave the continuation hanging on a failed assertion.
+            return {}
+        }
+        func tx(_ nonce: Int, selector: String = "a9059cbb", recipient: String = "35",
+                amount: Int = 250, gasPrice: Int = 1) -> String {
+            let data = "0x" + selector + String(repeating: "0", count: 24) + String(repeating: recipient, count: 20)
+                + String(format: "%064x", amount * 1_000_000)
+            return #"{"chainId":137,"nonce":\#(nonce),"gasPrice":\#(gasPrice),"gasLimit":65000,"to":"0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359","data":"\#(data)"}"#
+        }
+        let cases: [(String?, WalletPolicyDecision)] = [
+            (tx(9), .touchID),
+            (tx(10, selector: "095ea7b3"), .walletPassword(reasons: [.approval])),
+            (tx(9, recipient: "36"), .walletPassword(reasons: [.nonceConflict])),
+            (tx(11, gasPrice: 200_000_000_000_000), .walletPassword(reasons: [.gasCap])),
+            (tx(12, amount: 300), .walletPassword(reasons: [.overLimit(today: 750_000_000, amount: 300_000_000, limit: 1_000_000_000)])),
+            (nil, .walletPassword(reasons: [.typedData]))
+        ]
+        for (transaction, expected) in cases {
+            var request = AgentRequest(type: .walletSign, id: 1)
+            request.walletRef = AgentReference.id(walletID)
+            request.transaction = transaction
+            if transaction == nil {
+                request.typedData = #"{"types":{"Order":[{"name":"price","type":"uint256"}]},"domain":{"chainId":137},"primaryType":"Order","message":{"price":7}}"#
+            }
+            let answer = await broker.handle(request, from: caller)
+            XCTAssertNil(answer.errorCode)
+            XCTAssertNotNil(answer.walletSignature)
+            XCTAssertEqual(decisions.last, expected)
+            XCTAssertEqual(backing.reads, 1)
+            XCTAssertEqual(confirmation.asked.count, 1)
+        }
+        XCTAssertEqual(decisions.count, cases.count)
+        XCTAssertEqual(try ledger.log(address: editor.address).count, cases.count)
+    }
+
     func testWalletQuickSigningRequiresLocalBindingAndOwnerConfirmationEveryTime() async throws {
         let session = unlocked()
         let binding = TestQuickSign()
@@ -120,7 +348,7 @@ final class AgentSavesTests: XCTestCase {
         defer { Secp256k1.wipe(&key) }
         let address = try Secp256k1.address(privateKey: key)
         let encrypted = try Web3Keystore.encrypt(privateKey: key, password: "wallet-only", address: address)
-        var wallet = try CryptoWallet(address: address, network: "Ethereum", quickSign: true)
+        let wallet = try CryptoWallet(address: address, network: "Ethereum", quickSign: true)
         var entry = VaultEntry(groupPath: ["Agents"])
         entry.title = "Studio"
         entry.password = "PLANTED-WALLET-PASSWORD"
@@ -169,10 +397,16 @@ final class AgentSavesTests: XCTestCase {
         var answer = await broker.handle(request, from: caller)
         XCTAssertEqual(answer.errorCode, .denied)
         XCTAssertEqual(ui.last?.request.nativeValueWei, "1000000000000000000")
+        XCTAssertFalse(ui.last!.verifyPassword("wallet-only"), "Expired prompts cannot check passwords")
         XCTAssertEqual(ui.last?.decision, .walletPassword(reasons: [.nativeTransfer]))
         XCTAssertEqual(try ledger.log(address: address), [])
         ui.answer = .walletPassword("pw")
+        ui.onApproval = { [weak ui] in
+            XCTAssertEqual(ui?.last?.verifyPassword("pw"), false)
+            XCTAssertEqual(ui?.last?.verifyPassword("wallet-only"), true)
+        }
         answer = await broker.handle(request, from: caller)
+        ui.onApproval = nil
         XCTAssertEqual(answer.errorCode, .denied)
         ui.answer = .walletPassword("wallet-only")
         answer = await broker.handle(request, from: caller)
@@ -187,13 +421,22 @@ final class AgentSavesTests: XCTestCase {
         }
         XCTAssertEqual(try ledger.log(address: address).map(\.status), ["signed"])
         ui.onApproval = {
-            wallet.paused = true
-            wallet.write(into: &entry, keystore: encrypted)
-            session.saveEditing(entry)
-            service.revalidate()
+            session.setWalletPaused(true, entry: session.storedEntry(entry.id)!, password: "") { XCTAssertNil($0) }
+            XCTAssertTrue(ui.withdrawn)
         }
         answer = await broker.handle(request, from: caller)
         XCTAssertTrue(ui.withdrawn)
+        XCTAssertNil(answer.walletSignature)
+        XCTAssertEqual(try ledger.log(address: address).count, 1)
+        session.setWalletPaused(false, entry: try XCTUnwrap(session.storedEntry(entry.id)), password: "wallet-only") { XCTAssertNil($0) }
+        ui.withdrawn = false
+        ui.onApproval = { session.lock() }
+        let (freshBroker, _) = self.broker(session, answer: .deny)
+        freshBroker.wallets = service
+        answer = await freshBroker.handle(request, from: caller)
+        XCTAssertTrue(session.locked)
+        XCTAssertTrue(ui.withdrawn)
+        XCTAssertFalse(ui.last!.verifyPassword("wallet-only"))
         XCTAssertNil(answer.walletSignature)
         XCTAssertEqual(try ledger.log(address: address).count, 1)
     }
@@ -805,6 +1048,18 @@ private final class Answers: AgentApprover {
     init(_ decision: AgentApprovalDecision) { self.decision = decision }
     func present(_ prompt: AgentApprovalPrompt) async -> AgentApprovalDecision { decision }
     func withdraw(_ id: UUID) {}
+}
+
+@MainActor
+final class TestWalletKeychain: WalletBindingBacking {
+    var values: [String: Data] = [:]
+    var reads = 0
+    func save(_ value: Data, account: String) throws { values[account] = value }
+    func load(_ account: String) throws -> Data {
+        reads += 1
+        return try XCTUnwrap(values[account])
+    }
+    func delete(_ account: String) throws { values[account] = nil }
 }
 
 @MainActor

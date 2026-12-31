@@ -263,6 +263,33 @@ final class MoveToDatabaseTests: XCTestCase {
     /// The destination's file holds the item (same UUID, fields, attachment bytes, its earlier version and previous
     /// passwords); the source's file does not, not in its Recycle Bin either, and lists it as deleted and moved away. The
     /// list shows it under the destination, and nothing of it is left in the source's model.
+    func testMovingWalletRevokesLocalBindingAndNeverSharesByFolder() async throws {
+        let session = try await bothOpen()
+        let backing = TestWalletKeychain()
+        let service = WalletService(session: session, ledger: WalletSigningLedger(url: directory.appendingPathComponent("ledger.sqlite")))
+        service.quickSign = WalletQuickSignStore(folder: directory.appendingPathComponent("bindings"), backing: backing)
+        var key = try Secp256k1.generatePrivateKey()
+        defer { Secp256k1.wipe(&key) }
+        let address = try Secp256k1.address(privateKey: key)
+        let wallet = try CryptoWallet(address: address, network: "Polygon", quickSign: true)
+        var entry = VaultEntry(groupPath: ["Agents"])
+        entry.title = "Wallet"
+        wallet.write(into: &entry, keystore: try Web3Keystore.encrypt(privateKey: key, password: "secret", address: address))
+        session.saveWallet(entry, replacing: nil, in: personal.path, bindingPassword: "secret") { XCTAssertNil($0) }
+        XCTAssertEqual(backing.values.count, 1)
+        let row = try listID(session, "Wallet")
+        XCTAssertTrue(service.beginChange(address))
+        let busy = await move(session, row, to: agents)
+        XCTAssertEqual(busy, .refused(.editing))
+        service.endChange(address)
+        let outcome = await move(session, row, to: agents)
+        XCTAssertTrue(service.beginChange(address))
+        service.endChange(address)
+        guard case .moved(let id) = outcome else { return XCTFail("Wallet not moved") }
+        XCTAssertTrue(backing.values.isEmpty)
+        XCTAssertFalse(session.isSharedWithAgents(id))
+    }
+
     func testAMoveLeavesTheItemInTheDestinationFileOnly() async throws {
         let session = try await bothOpen()
         let row = try listID(session, "Bank")
