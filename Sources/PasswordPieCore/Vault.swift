@@ -171,7 +171,7 @@ public struct Vault: Equatable, Sendable {
 
     /// The names of an entry's attachments, as the file holds them. Empty for a database not read from a KDBX file.
     public func attachmentNames(of id: UUID) -> [String] {
-        preserve?.attachments(of: id).map(\.name) ?? []
+        preserve?.attachmentNames(of: [id])[id] ?? []
     }
 
     /// The attachment names of the live entries in `ids` (every entry when nil), read in one pass without decoding.
@@ -186,7 +186,7 @@ public struct Vault: Equatable, Sendable {
 
     /// One attachment's bytes.
     public func attachment(named name: String, of id: UUID) -> Data? {
-        preserve?.attachments(of: id).first { $0.name == name }?.data
+        preserve?.attachment(named: name, of: id)
     }
 
     /// The earlier versions of an entry that the file keeps in its history, oldest first. Empty for a database not read

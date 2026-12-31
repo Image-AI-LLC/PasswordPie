@@ -36,7 +36,9 @@ func rawInflate(_ source: Data, limit: Int = .max) throws -> Data {
     return try transform(source, stream: &stream, finish: true, inflate: true, limit: limit)
 }
 
-func gzipDecompress(_ source: Data, limit: Int = 256 * 1024 * 1024) throws -> Data {
+let kdbxMaxInnerPayloadSize = 256 * 1024 * 1024
+
+func gzipDecompress(_ source: Data, limit: Int = kdbxMaxInnerPayloadSize) throws -> Data {
     var stream = z_stream()
     let status = inflateInit2_(
         &stream,

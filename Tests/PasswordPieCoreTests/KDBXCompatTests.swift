@@ -736,13 +736,20 @@ final class KDBXCompatTests: XCTestCase {
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <KeePassFile>
         <Meta><DatabaseName>PluginTS</DatabaseName><DatabaseNameChanged>2023-01-10T08:00:00Z</DatabaseNameChanged>
+        <EntryTemplatesGroupChanged>2023-02-11T09:00:00Z</EntryTemplatesGroupChanged>
         <CustomData><Item><Key>K</Key><Value>V</Value><LastModificationTime>2023-01-10T08:00:00Z</LastModificationTime></Item></CustomData>
         <CustomPlugin><Item><LastModificationTime>\(pluginISO)</LastModificationTime></Item></CustomPlugin>
+        <PluginNested><KeePassFile><Meta><SettingsChanged>\(pluginISO)</SettingsChanged></Meta></KeePassFile></PluginNested>
+        <PluginBinary><Binary><Value Ref="plugin-only"/></Binary></PluginBinary>
+        <Binaries><Binary ID="5">\(Data("five".utf8).base64EncodedString())</Binary></Binaries>
         </Meta>
         <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
         <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID>
         <Times><LastModificationTime>2023-01-10T08:00:00Z</LastModificationTime></Times>
         <String><Key>Title</Key><Value>Item</Value></String>
+        <Binary><Key>five.bin</Key><Value Ref="5"/></Binary>
+        <PluginData><Binary><Value Ref="plugin-only"/></Binary><Binary><Value Ref="5"/></Binary></PluginData>
+        <History><Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Old</Value></String><Binary><Key>old.bin</Key><Value Ref="5"/></Binary></Entry></History>
         </Entry></Group></Root></KeePassFile>
         """
         let legacyBytes = try KDBX.testingKDBX3Database(xml: xml, password: "secret")
@@ -752,10 +759,148 @@ final class KDBXCompatTests: XCTestCase {
         let root = try XCTUnwrap(upgraded.preserve?.document.rootElement())
         let meta = try XCTUnwrap(direct(root, "Meta").first)
         XCTAssertNotEqual(direct(meta, "DatabaseNameChanged").first?.stringValue, "2023-01-10T08:00:00Z")
+        XCTAssertNotEqual(direct(meta, "EntryTemplatesGroupChanged").first?.stringValue, "2023-02-11T09:00:00Z")
         let customItem = try XCTUnwrap(direct(direct(meta, "CustomData").first!, "Item").first)
         XCTAssertNotEqual(direct(customItem, "LastModificationTime").first?.stringValue, "2023-01-10T08:00:00Z")
         let pluginItem = try XCTUnwrap(direct(direct(meta, "CustomPlugin").first!, "Item").first)
         XCTAssertEqual(direct(pluginItem, "LastModificationTime").first?.stringValue, pluginISO)
+        let nestedSettings = try XCTUnwrap(
+            direct(direct(direct(direct(meta, "PluginNested").first!, "KeePassFile").first!, "Meta").first!, "SettingsChanged").first
+        )
+        XCTAssertEqual(nestedSettings.stringValue, pluginISO)
+        let metaPluginRef = try XCTUnwrap(
+            direct(direct(direct(meta, "PluginBinary").first!, "Binary").first!, "Value").first?.attribute(forName: "Ref")?.stringValue
+        )
+        XCTAssertEqual(metaPluginRef, "plugin-only")
+        let entry = try XCTUnwrap(direct(direct(direct(root, "Root").first!, "Group").first!, "Entry").first)
+        let entryPluginBinaries = direct(direct(entry, "PluginData").first!, "Binary")
+        XCTAssertEqual(direct(entryPluginBinaries[0], "Value").first?.attribute(forName: "Ref")?.stringValue, "plugin-only")
+        XCTAssertEqual(direct(entryPluginBinaries[1], "Value").first?.attribute(forName: "Ref")?.stringValue, "5")
+        XCTAssertEqual(direct(direct(entry, "Binary").first!, "Value").first?.attribute(forName: "Ref")?.stringValue, "0")
+        let histEntry = try XCTUnwrap(direct(direct(entry, "History").first!, "Entry").first)
+        XCTAssertEqual(direct(direct(histEntry, "Binary").first!, "Value").first?.attribute(forName: "Ref")?.stringValue, "0")
+    }
+
+    func testKDBX31RejectsStreamProtectedMetaBinaryAndAllowsPluginProtectedBinary() throws {
+        let protectedMetaXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>ProtBin</DatabaseName>
+        <Binaries><Binary ID="0" Protected="True">\(Data("secret-bin".utf8).base64EncodedString())</Binary></Binaries>
+        </Meta><Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Item</Value></String><String><Key>Password</Key><Value Protected="True">pw</Value></String></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let badBytes = try KDBX.testingKDBX3Database(rawXML: Data(protectedMetaXML.utf8), password: "secret", innerAlgorithm: .salsa20, compressed: false)
+        XCTAssertThrowsError(try KDBX.load(data: badBytes, password: "secret")) { error in
+            guard case KDBXError.unsupported = error else {
+                return XCTFail("Expected KDBXError.unsupported, got \(error)")
+            }
+        }
+
+        let pluginProtectedXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>PluginProt</DatabaseName>
+        <Plugin><Binaries><Binary ID="0" Protected="True">\(Data("ok".utf8).base64EncodedString())</Binary></Binaries></Plugin>
+        </Meta><Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Item</Value></String><String><Key>Password</Key><Value Protected="True">pw</Value></String></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let okBytes = try KDBX.testingKDBX3Database(xml: pluginProtectedXML, password: "secret")
+        XCTAssertEqual(try KDBX.load(data: okBytes, password: "secret").entries.first?.password, "pw")
+    }
+
+    func testKDBX31UpgradeRejectsCanonicalUnicodeFieldEdits() throws {
+        let precomposed = "caf\u{00E9}"
+        let decomposed = "cafe\u{0301}"
+        XCTAssertEqual(precomposed, decomposed)
+        XCTAssertFalse(precomposed.utf8.elementsEqual(decomposed.utf8))
+
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>\(precomposed)</DatabaseName>
+        <CustomData><Item><Key>\(precomposed)</Key><Value>v</Value></Item></CustomData></Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>Item</Value></String><String><Key>Password</Key><Value Protected="True">\(precomposed)</Value></String></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let loaded = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: xml, password: "secret"), password: "secret")
+
+        var editedPassword = loaded
+        editedPassword.entries[0].password = decomposed
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: editedPassword, password: "secret", keyFile: nil, kdf: .fastTest))
+
+        var editedName = loaded
+        editedName.name = decomposed
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: editedName, password: "secret", keyFile: nil, kdf: .fastTest))
+
+        var editedCustomKey = loaded
+        editedCustomKey.customData = [decomposed: "v"]
+        XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: editedCustomKey, password: "secret", keyFile: nil, kdf: .fastTest))
+    }
+
+    func testPackFileEnforcesInnerPayloadLimitForCompressedAndUncompressed() throws {
+        let xml = Data("<KeePassFile/>".utf8)
+        let streamKey = Data(repeating: 1, count: 64)
+        let binary = Data(repeating: 0x42, count: 64)
+        let exactSize = 9 + (5 + streamKey.count) + (6 + binary.count) + 5 + xml.count
+        let fields = [HeaderField(type: 0, payload: Data([0x0d, 0x0a, 0x0d, 0x0a]))]
+
+        for compressed in [false, true] {
+            XCTAssertNoThrow(try packFile(
+                version: 0x00040000,
+                outerCipher: .aes256,
+                fields: fields,
+                masterSeed: Data(repeating: 2, count: 32),
+                transformed: Data(repeating: 3, count: 32),
+                iv: Data(repeating: 4, count: 16),
+                compressed: compressed,
+                xml: xml,
+                streamKey: streamKey,
+                pieces: [.binary(flags: 0x01, data: binary)],
+                innerLimit: exactSize
+            ))
+            XCTAssertThrowsError(try packFile(
+                version: 0x00040000,
+                outerCipher: .aes256,
+                fields: fields,
+                masterSeed: Data(repeating: 2, count: 32),
+                transformed: Data(repeating: 3, count: 32),
+                iv: Data(repeating: 4, count: 16),
+                compressed: compressed,
+                xml: xml,
+                streamKey: streamKey,
+                pieces: [.binary(flags: 0x01, data: binary)],
+                innerLimit: exactSize - 1
+            )) { error in
+                guard case KDBXError.unsupported = error else {
+                    return XCTFail("Expected KDBXError.unsupported, got \(error)")
+                }
+            }
+        }
+    }
+
+    func testLegacyAttachmentNamesDoNotDecodeCorruptPoolAndOnlyDecodeRequestedIDs() throws {
+        let validBytes = Data("good-attachment".utf8)
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>LazyPool</DatabaseName>
+        <Binaries>
+        <Binary ID="0" Compressed="False">\(validBytes.base64EncodedString())</Binary>
+        <Binary ID="1" Compressed="True">\(Data("not-valid-gzip".utf8).base64EncodedString())</Binary>
+        </Binaries></Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>A</Value></String><Binary><Key>a.bin</Key><Value Ref="0"/></Binary></Entry>
+        <Entry><UUID>\(id("33333333-3333-3333-3333-333333333333"))</UUID><String><Key>Title</Key><Value>B</Value></String><Binary><Key>b.bin</Key><Value Ref="1"/></Binary></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let vault = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: xml, password: "secret"), password: "secret")
+        let entryA = try XCTUnwrap(vault.entries.first { $0.title == "A" })
+        let entryB = try XCTUnwrap(vault.entries.first { $0.title == "B" })
+        // Names-only lookup succeeds even when the referenced binary has corrupt gzip.
+        XCTAssertEqual(vault.attachmentNames(of: entryB.id), ["b.bin"])
+        XCTAssertEqual(vault.attachment(named: "a.bin", of: entryA.id), validBytes)
+        XCTAssertEqual(vault.preserve?.metaBinaries(onlyIDs: ["0"]), ["0": validBytes])
+        XCTAssertEqual(vault.preserve?.metaBinaries(onlyIDs: []), [:])
     }
 
     func testKDBX31UpgradeChaCha20TwofishPreservesCipherAndKeyFile() throws {

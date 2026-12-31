@@ -118,7 +118,7 @@ public enum VaultFile {
     /// names a file that already exists.
     public static func upgradedKDBX4URL(
         beside source: URL,
-        exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+        exists: (String) -> Bool = { var info = stat(); return lstat($0, &info) == 0 }
     ) -> URL {
         let directory = source.deletingLastPathComponent()
         let stem = source.deletingPathExtension().lastPathComponent
@@ -317,7 +317,8 @@ public enum VaultFile {
         password: String,
         keyFile: Data? = nil,
         backupDirectory: URL? = nil,
-        beforeReplace: () throws -> Void
+        beforeReplace: () throws -> Void,
+        coordinatedWriter: (Int32, Data) throws -> Void = { try writeAll(fd: $0, bytes: $1) }
     ) throws -> Vault {
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
@@ -350,14 +351,20 @@ public enum VaultFile {
                 expecting: healed,
                 baseline: decoded,
                 backupDirectory: backupDirectory,
-                beforeReplace: beforeReplace
+                recoveryCopyPath: backup.path,
+                beforeReplace: beforeReplace,
+                coordinatedWriter: coordinatedWriter
             )
             vault = healed
             vault.noteFileContents(data)
             vault.recoveryNotice = "Repaired \(name). The damaged file was kept as \(backup.lastPathComponent).\n\n\(recovery.summary)"
         } catch {
             let reason = (error as? VaultWriteError)?.description ?? error.localizedDescription
-            vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file was not changed: \(reason)\n\n\(recovery.summary)"
+            if reason.hasPrefix(rollbackFailedPrefix) {
+                vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file may have been partially overwritten: \(reason)\n\n\(recovery.summary)"
+            } else {
+                vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file was not changed: \(reason)\n\n\(recovery.summary)"
+            }
         }
         return vault
         #endif
@@ -372,6 +379,7 @@ public enum VaultFile {
         baseline: Data? = nil,
         keepingSnapshot: Bool = false,
         backupDirectory: URL? = nil,
+        recoveryCopyPath: String? = nil,
         createOnly: Bool = false,
         forMerging: Bool = false,
         beforeSnapshotCommit: () throws -> Void = {},
@@ -395,14 +403,15 @@ public enum VaultFile {
         if baseline != nil, !exists {
             throw VaultWriteError("The database is no longer on disk.")
         }
-        if let baseline, keepingSnapshot, try readVaultBytes(at: url, coordinated: backupDirectory != nil) != baseline {
+        if let baseline, keepingSnapshot, try readVaultBytes(at: url, coordinated: backupDirectory != nil, noFollow: true) != baseline {
             throw changedOnDisk
         }
         let storageFolder = backupFolder(for: url, in: backupDirectory)
         if backupDirectory != nil {
             try ensureBackupFolder(storageFolder)
         }
-        if exists, baseline == nil || keepingSnapshot {
+        let wroteSnapshot = exists && (baseline == nil || keepingSnapshot)
+        if wroteSnapshot {
             try copySnapshot(of: url, backupDirectory: backupDirectory, beforeCommit: beforeSnapshotCommit)
             if backupDirectory == nil {
                 try restrict(url)
@@ -447,6 +456,7 @@ public enum VaultFile {
             } else {
                 reference = nil
             }
+            let recoveryPath = recoveryCopyPath ?? (wroteSnapshot ? snapshotURL(for: url, backupDirectory: backupDirectory).path : nil)
             try commitCoordinatedInPlace(
                 bytes: stagedBytes,
                 to: url,
@@ -454,7 +464,7 @@ public enum VaultFile {
                 createOnly: createOnly,
                 reference: reference,
                 forMerging: forMerging,
-                snapshotPath: snapshotURL(for: url, backupDirectory: backupDirectory).path,
+                recoveryPath: recoveryPath,
                 writer: coordinatedWriter
             )
             // `temp` stays in `backupDirectory` and is removed by defer.
@@ -483,15 +493,33 @@ public enum VaultFile {
         }
     }
 
-    static func readVaultBytes(at url: URL, coordinated: Bool) throws -> Data {
+    static func readVaultBytes(at url: URL, coordinated: Bool, noFollow: Bool = false) throws -> Data {
+        func readFile(at target: URL) throws -> Data {
+            guard noFollow else {
+                return try Data(contentsOf: target)
+            }
+            let fd = open(target.path, O_RDONLY | O_NOFOLLOW)
+            guard fd >= 0 else {
+                if errno == ELOOP {
+                    throw VaultWriteError("The database path is a symbolic link, so nothing was changed.")
+                }
+                throw VaultWriteError("The database could not be read (\(errno)).")
+            }
+            defer { _ = close(fd) }
+            var info = stat()
+            guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+                throw VaultWriteError("The database path is not a regular file, so nothing was changed.")
+            }
+            return try readAll(fd: fd)
+        }
         guard coordinated else {
-            return try Data(contentsOf: url)
+            return try readFile(at: url)
         }
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
         var readResult: Result<Data, Error>?
         coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { coordinatedURL in
-            readResult = Result { try Data(contentsOf: coordinatedURL) }
+            readResult = Result { try readFile(at: coordinatedURL) }
         }
         if let coordinationError {
             throw coordinationError
@@ -502,11 +530,21 @@ public enum VaultFile {
         return try readResult.get()
     }
 
+    static let rollbackFailedPrefix = "The database write failed and restoring the previous bytes failed."
+
+    private static func pathMatches(_ path: String, descriptor info: stat) -> Bool {
+        var pathInfo = stat()
+        return lstat(path, &pathInfo) == 0
+            && (pathInfo.st_mode & S_IFMT) == S_IFREG
+            && pathInfo.st_dev == info.st_dev
+            && pathInfo.st_ino == info.st_ino
+    }
+
     /// Commits already-verified bytes directly to `url` through `NSFileCoordinator`, without creating sibling files
     /// in `url.deletingLastPathComponent()` and without cross-device `renamex_np`.
     /// New files are created exclusively with `0o600` (`O_CREAT | O_EXCL | O_NOFOLLOW`). Existing files are updated on
     /// the same open descriptor without upfront `O_TRUNC` and rolled back if writing, truncating, or `fsync` fails; the
-    /// snapshot in `backupDirectory` remains the recovery fallback if rollback itself fails.
+    /// path is re-checked against `(st_dev, st_ino)` so a non-coordinated atomic rename never reports false success.
     private static func commitCoordinatedInPlace(
         bytes: Data,
         to url: URL,
@@ -514,7 +552,7 @@ public enum VaultFile {
         createOnly: Bool,
         reference: Data?,
         forMerging: Bool,
-        snapshotPath: String,
+        recoveryPath: String?,
         writer: (Int32, Data) throws -> Void
     ) throws {
         let coordinator = NSFileCoordinator(filePresenter: nil)
@@ -530,15 +568,28 @@ public enum VaultFile {
                         if errno == ELOOP { throw VaultWriteError("The database path is a symbolic link, so nothing was changed.") }
                         throw VaultWriteError("The database could not be created (\(errno)).")
                     }
+                    var info = stat()
+                    guard fstat(fd, &info) == 0 else {
+                        _ = unlink(coordinatedURL.path)
+                        _ = close(fd)
+                        throw VaultWriteError("The database could not be inspected (\(errno)).")
+                    }
                     var succeeded = false
+                    var stillOwnsPath = true
                     defer {
-                        if !succeeded { _ = unlink(coordinatedURL.path) }
+                        if !succeeded && stillOwnsPath && pathMatches(coordinatedURL.path, descriptor: info) {
+                            _ = unlink(coordinatedURL.path)
+                        }
                         _ = close(fd)
                     }
                     _ = fchmod(fd, 0o600)
                     try writer(fd, bytes)
                     guard fsync(fd) == 0 else {
                         throw VaultWriteError("The database could not be flushed to disk (\(errno)).")
+                    }
+                    guard pathMatches(coordinatedURL.path, descriptor: info) else {
+                        stillOwnsPath = false
+                        throw changedOnDisk
                     }
                     succeeded = true
                 } else {
@@ -552,6 +603,9 @@ public enum VaultFile {
                     var info = stat()
                     guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
                         throw VaultWriteError("The database path is not a regular file, so nothing was changed.")
+                    }
+                    guard pathMatches(coordinatedURL.path, descriptor: info) else {
+                        throw changedOnDisk
                     }
                     let original = try readAll(fd: fd)
                     if let reference, original != reference {
@@ -569,6 +623,9 @@ public enum VaultFile {
                             throw VaultWriteError("The database could not be flushed to disk (\(errno)).")
                         }
                     } catch {
+                        guard pathMatches(coordinatedURL.path, descriptor: info) else {
+                            throw changedOnDisk
+                        }
                         var rollbackOK = lseek(fd, 0, SEEK_SET) == 0
                         if rollbackOK, bytes.count > original.count {
                             rollbackOK = ftruncate(fd, Int64(original.count)) == 0
@@ -582,9 +639,15 @@ public enum VaultFile {
                             }
                         }
                         if !rollbackOK {
-                            throw VaultWriteError("The database write failed and restoring the previous bytes failed. The previous copy is kept at \(snapshotPath).")
+                            if let recoveryPath {
+                                throw VaultWriteError("\(rollbackFailedPrefix) The previous copy is kept at \(recoveryPath).")
+                            }
+                            throw VaultWriteError(rollbackFailedPrefix)
                         }
                         throw error
+                    }
+                    guard pathMatches(coordinatedURL.path, descriptor: info) else {
+                        throw changedOnDisk
                     }
                 }
             } catch {
@@ -780,7 +843,7 @@ public enum VaultFile {
             if !consumed, manager.fileExists(atPath: staging.path) { try? manager.removeItem(at: staging) }
         }
         if backupDirectory != nil {
-            let bytes = try readVaultBytes(at: url, coordinated: true)
+            let bytes = try readVaultBytes(at: url, coordinated: true, noFollow: true)
             try bytes.write(to: staging, options: .atomic)
         } else {
             try manager.copyItem(at: url, to: staging)

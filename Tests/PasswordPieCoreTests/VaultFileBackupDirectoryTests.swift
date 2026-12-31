@@ -323,6 +323,8 @@ final class VaultFileBackupDirectoryTests: XCTestCase {
         // Remove symlink and lock parent dir to 0o555, then simulate partial write failure.
         try FileManager.default.removeItem(at: linkURL)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnlyDirectory.path)
+        let simulated = VaultWriteError("Simulated disk limit failure.")
+        var writerRan = false
         XCTAssertThrowsError(try VaultFile.replace(
             realURL,
             with: bytes2,
@@ -336,11 +338,159 @@ final class VaultFileBackupDirectoryTests: XCTestCase {
             coordinatedWriter: { fd, data in
                 let partial = data.prefix(max(1, data.count / 3))
                 try VaultFile.writeAll(fd: fd, bytes: Data(partial))
-                throw VaultWriteError("Simulated disk limit failure.")
+                writerRan = true
+                throw simulated
             }
-        ))
+        )) { error in
+            XCTAssertEqual(error as? VaultWriteError, simulated)
+        }
+        XCTAssertTrue(writerRan, "The injected partial write must execute before rollback is asserted")
         XCTAssertEqual(try Data(contentsOf: realURL), bytes1, "Failed coordinated update must roll back original bytes")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: readOnlyDirectory.path), ["Real.kdbx"])
+    }
+
+    func testCoordinatedWriteDetectsNonCoordinatedAtomicReplacement() throws {
+        let dir = rootDirectory.appendingPathComponent("atomic-race", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("Passwords.kdbx")
+        var v1 = makeVault(name: "V1", title: "Alpha", password: "pw1")
+        let bytes1 = try KDBX.save(vault: &v1, password: "secret")
+        try bytes1.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        var v2 = v1
+        v2.entries[0].password = "pw2"
+        let bytes2 = try KDBX.save(vault: &v2, password: "secret")
+        let replacement = Data("other-writer-atomic".utf8)
+        var writerRan = false
+        XCTAssertThrowsError(try VaultFile.replace(
+            url,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: true,
+            backupDirectory: backupDirectory,
+            beforeReplace: {},
+            coordinatedWriter: { fd, data in
+                try VaultFile.writeAll(fd: fd, bytes: data)
+                try replacement.write(to: url, options: .atomic)
+                writerRan = true
+            }
+        )) { error in
+            XCTAssertEqual(error as? VaultWriteError, VaultFile.changedOnDisk)
+        }
+        XCTAssertTrue(writerRan)
+        XCTAssertEqual(try Data(contentsOf: url), replacement)
+    }
+
+    func testUpgradedKDBX4URLSkipsDanglingSymlinkAndReadVaultBytesNoFollow() throws {
+        let dir = rootDirectory.appendingPathComponent("dangling-url", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let source = dir.appendingPathComponent("Legacy.kdbx")
+        try Data("src".utf8).write(to: source)
+        let candidate1 = dir.appendingPathComponent("Legacy (KDBX 4).kdbx")
+        let missingTarget = dir.appendingPathComponent("missing.kdbx")
+        try FileManager.default.createSymbolicLink(at: candidate1, withDestinationURL: missingTarget)
+        XCTAssertEqual(VaultFile.upgradedKDBX4URL(beside: source).lastPathComponent, "Legacy (KDBX 4) 2.kdbx")
+
+        let real = dir.appendingPathComponent("Real.kdbx")
+        try Data("real".utf8).write(to: real)
+        let link = dir.appendingPathComponent("Link.kdbx")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        for coordinated in [false, true] {
+            XCTAssertThrowsError(try VaultFile.readVaultBytes(at: link, coordinated: coordinated, noFollow: true)) { error in
+                let message = (error as? VaultWriteError)?.description ?? ""
+                XCTAssertTrue(message.contains("symbolic link"), "Expected symlink refusal, got: \(message)")
+            }
+        }
+    }
+
+    func testRollbackFailureReportsActualRecoveryPathWithoutClaimingUnchanged() throws {
+        let dir = rootDirectory.appendingPathComponent("rollback-msg", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("Passwords.kdbx")
+        var v1 = makeVault(name: "V1", title: "Alpha", password: "pw1")
+        let bytes1 = try KDBX.save(vault: &v1, password: "secret")
+        try bytes1.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        var v2 = v1
+        v2.entries[0].password = "pw2"
+        let bytes2 = try KDBX.save(vault: &v2, password: "secret")
+
+        // With keepingSnapshot: false and explicit recoveryCopyPath, closed fd forces rollback failure.
+        XCTAssertThrowsError(try VaultFile.replace(
+            url,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: false,
+            backupDirectory: backupDirectory,
+            recoveryCopyPath: "/tmp/actual-damaged-copy",
+            beforeReplace: {},
+            coordinatedWriter: { fd, _ in
+                _ = close(fd)
+                throw VaultWriteError("Simulated write failure.")
+            }
+        )) { error in
+            let message = (error as? VaultWriteError)?.description ?? ""
+            XCTAssertTrue(message.hasPrefix(VaultFile.rollbackFailedPrefix))
+            XCTAssertTrue(message.contains("/tmp/actual-damaged-copy"))
+            XCTAssertFalse(message.contains(".snapshot"))
+        }
+
+        // With keepingSnapshot: false and no recoveryCopyPath, error omits `.snapshot`.
+        XCTAssertThrowsError(try VaultFile.replace(
+            url,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: false,
+            backupDirectory: backupDirectory,
+            beforeReplace: {},
+            coordinatedWriter: { fd, _ in
+                _ = close(fd)
+                throw VaultWriteError("Simulated write failure.")
+            }
+        )) { error in
+            let message = (error as? VaultWriteError)?.description ?? ""
+            XCTAssertEqual(message, VaultFile.rollbackFailedPrefix)
+        }
+
+        #if os(macOS)
+        let damagedXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>Damaged4</DatabaseName></Meta><Root><Group><UUID>\(base64UUID(UUID(uuidString: "33333333-3333-3333-3333-333333333333")!))</UUID><Name>Root</Name>
+        <Entry><UUID>\(base64UUID(UUID(uuidString: "44444444-4444-4444-4444-444444444444")!))</UUID>
+        <String><Key>Title</Key><Value>Tom & Jerry</Value></String>
+        <String><Key>Password</Key><Value Protected="True">pw</Value></String>
+        </Entry></Group></Root></KeePassFile>
+        """
+        let damagedBytes = try KDBX.testingDatabase(rawXML: Data(damagedXML.utf8), streamKey: Data(repeating: 7, count: 64), password: "secret", innerAlgorithm: .none)
+        let damagedURL = dir.appendingPathComponent("DamagedDoubleFault.kdbx")
+        try damagedBytes.write(to: damagedURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: damagedURL.path)
+        let opened = try VaultFile.openRecovering(
+            url: damagedURL,
+            password: "secret",
+            keyFile: nil,
+            backupDirectory: backupDirectory,
+            beforeReplace: {},
+            coordinatedWriter: { fd, _ in
+                _ = close(fd)
+                throw VaultWriteError("Simulated double fault.")
+            }
+        )
+        let notice = try XCTUnwrap(opened.recoveryNotice)
+        XCTAssertTrue(notice.contains("may have been partially overwritten"), "Got: \(notice)")
+        XCTAssertFalse(notice.contains("was not changed"), "Got: \(notice)")
+        XCTAssertTrue(notice.contains(".damaged-"), "Got: \(notice)")
+        XCTAssertFalse(notice.contains(".snapshot"), "Got: \(notice)")
+        #endif
     }
 
     func testRekeyResolvesSymlinkPathForBackupNamespace() throws {

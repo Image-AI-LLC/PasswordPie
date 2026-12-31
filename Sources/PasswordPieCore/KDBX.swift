@@ -191,6 +191,14 @@ public enum KDBX {
                 throw KDBXError.crypto("The header hash does not match.")
             }
         }
+        if let root = document.rootElement(),
+           let meta = direct(root, "Meta").first {
+            for binaries in direct(meta, "Binaries") {
+                for binary in direct(binaries, "Binary") where isInnerProtected(binary) {
+                    throw KDBXError.unsupported("Stream-protected attachments in KDBX 3.1 Meta/Binaries are not supported.")
+                }
+            }
+        }
         try decryptProtectedValues(in: document, streamKey: parsed.protectedStreamKey, algorithm: parsed.innerStreamAlgorithm)
         let preserve = KDBXPreserve(
             document: document,
@@ -244,7 +252,7 @@ public enum KDBX {
             throw KDBXError.unsupported("Only KDBX 3.1 databases can be upgraded to KDBX 4.")
         }
         let baseline = source.makeVault(kdf: vault.kdf)
-        guard vault == baseline else {
+        guard !hasUnsavedEdits(vault, relativeTo: baseline) else {
             throw KDBXError.unsupported("KDBX 3.1 databases are read-only and contain unsaved changes. Create a KDBX 4 copy before editing.")
         }
         let preserve = try source.isolatedCopy()
@@ -642,7 +650,46 @@ private func savePreserved(vault: inout Vault, composite: Data) throws -> Data {
     return output
 }
 
-private func packFile(
+private func exactStringEqual(_ lhs: String, _ rhs: String) -> Bool {
+    lhs.utf8.elementsEqual(rhs.utf8)
+}
+
+private func hasUnsavedEdits(_ vault: Vault, relativeTo baseline: Vault) -> Bool {
+    guard vault.kdf == baseline.kdf,
+          exactStringEqual(vault.name, baseline.name),
+          exactStringEqual(vault.rootName, baseline.rootName),
+          vault.customData.count == baseline.customData.count,
+          vault.entries.count == baseline.entries.count else {
+        return true
+    }
+    let lhsCustom = vault.customData.sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
+    let rhsCustom = baseline.customData.sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
+    for (lhs, rhs) in zip(lhsCustom, rhsCustom) {
+        if !exactStringEqual(lhs.key, rhs.key) || !exactStringEqual(lhs.value, rhs.value) {
+            return true
+        }
+    }
+    for (lhs, rhs) in zip(vault.entries, baseline.entries) {
+        guard lhs.id == rhs.id,
+              lhs.trashed == rhs.trashed,
+              exactStringEqual(lhs.tags, rhs.tags),
+              lhs.groupPath.count == rhs.groupPath.count,
+              zip(lhs.groupPath, rhs.groupPath).allSatisfy({ exactStringEqual($0, $1) }),
+              lhs.fields.count == rhs.fields.count,
+              zip(lhs.fields, rhs.fields).allSatisfy({
+                  $0.protected == $1.protected && exactStringEqual($0.key, $1.key) && exactStringEqual($0.value, $1.value)
+              }),
+              lhs.attachments.count == rhs.attachments.count,
+              zip(lhs.attachments, rhs.attachments).allSatisfy({
+                  exactStringEqual($0.name, $1.name) && $0.data == $1.data && $0.keepsHeld == $1.keepsHeld
+              }) else {
+            return true
+        }
+    }
+    return false
+}
+
+func packFile(
     version: UInt32,
     outerCipher: KDBXOuterCipher,
     fields: [HeaderField],
@@ -653,8 +700,29 @@ private func packFile(
     xml: Data,
     streamKey: Data,
     innerAlgorithm: KDBXInnerStreamAlgorithm = .chacha20,
-    pieces: [InnerPiece]
+    pieces: [InnerPiece],
+    innerLimit: Int = kdbxMaxInnerPayloadSize
 ) throws -> Data {
+    var remaining = innerLimit
+    func reserve(_ count: Int) throws {
+        guard count >= 0, count <= remaining else {
+            throw KDBXError.unsupported("This file is too large to save.")
+        }
+        remaining -= count
+    }
+    try reserve(9) // inner field 1 (algorithm ID, 4 bytes)
+    try reserve(5 + streamKey.count) // inner field 2 (stream key)
+    for piece in pieces {
+        switch piece {
+        case .binary(_, let data):
+            try reserve(6 + data.count) // 5-byte TLV + 1-byte flags + data
+        case .other(_, let payload):
+            try reserve(5 + payload.count)
+        }
+    }
+    try reserve(5) // inner end field 0
+    try reserve(xml.count)
+
     var header = Data()
     appendU32(0x9AA2D903, to: &header)
     appendU32(0xB54BFB67, to: &header)

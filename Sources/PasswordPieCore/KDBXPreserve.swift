@@ -223,18 +223,69 @@ final class KDBXPreserve: @unchecked Sendable {
     /// The attachments of the live entry `id`, by name, read from the file on demand: the model does not hold them.
     func attachments(of id: UUID) -> [(name: String, data: Data)] {
         guard let live = walkDatabase().entries.first(where: { $0.id == id && !$0.location.trashed }) else { return [] }
-        return readAttachments(live.element, payloads: binaryPayloads, metaBinaries: metaBinaries())
+        let payloads = binaryPayloads
+        let needed = referencedMetaBinaryIDs(in: direct(live.element, "Binary"), innerBinaryCount: payloads.count)
+        return readAttachments(live.element, payloads: payloads, metaBinaries: metaBinaries(onlyIDs: needed))
+    }
+
+    /// One attachment's bytes for live entry `id`, decoding only the referenced legacy `<Meta><Binaries>` entry.
+    func attachment(named name: String, of id: UUID) -> Data? {
+        guard let live = walkDatabase().entries.first(where: { $0.id == id && !$0.location.trashed }) else { return nil }
+        let matching = direct(live.element, "Binary").filter {
+            direct($0, "Key").first?.stringValue == name
+        }
+        guard !matching.isEmpty else { return nil }
+        let payloads = binaryPayloads
+        let needed = referencedMetaBinaryIDs(in: matching, innerBinaryCount: payloads.count)
+        let resolved = metaBinaries(onlyIDs: needed)
+        for binary in matching {
+            guard let value = direct(binary, "Value").first else { continue }
+            if let ref = value.attribute(forName: "Ref")?.stringValue {
+                if let index = Int(ref), payloads.indices.contains(index) {
+                    return payloads[index]
+                } else if let data = resolved[ref] {
+                    return data
+                }
+            } else if !isInnerProtected(value) {
+                let text = (value.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty, let data = Data(base64Encoded: text, options: .ignoreUnknownCharacters) else { continue }
+                let compressed = value.attribute(forName: "Compressed")?.stringValue?.lowercased() == "true"
+                if let bytes = compressed ? try? gzipDecompress(data) : data {
+                    return bytes
+                }
+            }
+        }
+        return nil
     }
 
     /// The attachments of the live entries in `ids`, by entry, in one walk.
     func attachments(of ids: Set<UUID>) -> [UUID: [(name: String, data: Data)]] {
         let payloads = binaryPayloads
-        let inlineMeta = metaBinaries()
+        let matches = walkDatabase().entries.filter { !$0.location.trashed && ids.contains($0.id) }
+        var needed = Set<String>()
+        for live in matches {
+            needed.formUnion(referencedMetaBinaryIDs(in: direct(live.element, "Binary"), innerBinaryCount: payloads.count))
+        }
+        let inlineMeta = metaBinaries(onlyIDs: needed)
         var found: [UUID: [(name: String, data: Data)]] = [:]
-        for live in walkDatabase().entries where !live.location.trashed && ids.contains(live.id) {
+        for live in matches {
             found[live.id] = readAttachments(live.element, payloads: payloads, metaBinaries: inlineMeta)
         }
         return found
+    }
+
+    private func referencedMetaBinaryIDs(in binaries: [XMLTreeElement], innerBinaryCount: Int) -> Set<String> {
+        var needed = Set<String>()
+        for binary in binaries {
+            guard let value = direct(binary, "Value").first,
+                  let ref = value.attribute(forName: "Ref")?.stringValue,
+                  !ref.isEmpty else { continue }
+            if let index = Int(ref), (0..<innerBinaryCount).contains(index) {
+                continue
+            }
+            needed.insert(ref)
+        }
+        return needed
     }
 
     /// IDs declared in KDBX 3.1 `<Meta><Binaries><Binary ID="...">`, without decoding attachment bytes.
@@ -252,13 +303,15 @@ final class KDBXPreserve: @unchecked Sendable {
     }
 
     /// Decoded payloads of KDBX 3.1 `<Meta><Binaries><Binary ID="..." Compressed="...">` entries.
-    private func metaBinaries() -> [String: Data] {
+    func metaBinaries(onlyIDs: Set<String>? = nil) -> [String: Data] {
+        if onlyIDs?.isEmpty == true { return [:] }
         guard let file = document.rootElement(), let meta = direct(file, "Meta").first else { return [:] }
         var found: [String: Data] = [:]
-        var remaining = 256 * 1024 * 1024
+        var remaining = kdbxMaxInnerPayloadSize
         for binaries in direct(meta, "Binaries") {
             for binary in direct(binaries, "Binary") {
                 guard let id = binary.attribute(forName: "ID")?.stringValue, !id.isEmpty else { continue }
+                if let onlyIDs, !onlyIDs.contains(id) { continue }
                 let text = (binary.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let raw: Data
                 if text.isEmpty {
@@ -315,7 +368,7 @@ final class KDBXPreserve: @unchecked Sendable {
         var sawMetaBinaries = false
         var idMap: [String: Int] = [:]
         if let meta = direct(root, "Meta").first {
-            var remaining = 256 * 1024 * 1024
+            var remaining = kdbxMaxInnerPayloadSize
             var nextIndex = binaryPayloads.count
             for binaries in direct(meta, "Binaries") {
                 sawMetaBinaries = true
@@ -359,7 +412,9 @@ final class KDBXPreserve: @unchecked Sendable {
             var missingRef: String?
             walkElements(root) { element in
                 guard missingRef == nil,
-                      element.name == "Value", element.parent?.name == "Binary",
+                      element.name == "Value",
+                      let binary = element.parent, binary.name == "Binary",
+                      let entry = binary.parent, isKeePassEntry(entry, in: root),
                       let refAttr = element.attribute(forName: "Ref"),
                       let oldRef = refAttr.stringValue else { return }
                 guard let newIndex = idMap[oldRef] else {
@@ -375,55 +430,62 @@ final class KDBXPreserve: @unchecked Sendable {
         convertISO8601TimestampsToBinary(in: root)
     }
 
+    private func isKeePassGroup(_ node: XMLTreeNode, in root: XMLTreeElement) -> Bool {
+        var cursor: XMLTreeNode? = node
+        while let current = cursor {
+            guard let name = current.name else { return false }
+            if name == "Root" {
+                return current.parent === root
+            }
+            guard name == "Group" else { return false }
+            cursor = current.parent
+        }
+        return false
+    }
+
+    private func isKeePassEntry(_ node: XMLTreeNode, in root: XMLTreeElement) -> Bool {
+        guard node.name == "Entry", var parent = node.parent else { return false }
+        if parent.name == "History" {
+            guard let owner = parent.parent, owner.name == "Entry", let ownerParent = owner.parent else { return false }
+            parent = ownerParent
+        }
+        return parent.name == "Group" && isKeePassGroup(parent, in: root)
+    }
+
     private func convertISO8601TimestampsToBinary(in root: XMLTreeElement) {
         let timesChildren: Set<String> = [
             "CreationTime", "LastModificationTime", "LastAccessTime", "ExpiryTime", "LocationChanged"
         ]
         let metaTimeChildren: Set<String> = [
             "DatabaseNameChanged", "DatabaseDescriptionChanged", "DefaultUserNameChanged",
-            "MasterKeyChanged", "RecycleBinChanged", "SettingsChanged"
+            "EntryTemplatesGroupChanged", "MasterKeyChanged", "RecycleBinChanged", "SettingsChanged"
         ]
-        func isUnderRoot(_ node: XMLTreeNode) -> Bool {
-            var cursor = node.parent
-            while let current = cursor {
-                guard let currentName = current.name else { return false }
-                if currentName == "Root" {
-                    return current.parent?.name == "KeePassFile"
-                }
-                guard currentName == "Group" || currentName == "Entry" || currentName == "History" else {
-                    return false
-                }
-                cursor = current.parent
-            }
-            return false
-        }
         func isKeePassTimestamp(_ element: XMLTreeElement) -> Bool {
             guard let name = element.name, let parent = element.parent, let parentName = parent.name else { return false }
             let grand = parent.parent
             let grandName = grand?.name
-            let greatGrandName = grand?.parent?.name
-            if parentName == "Meta", grandName == "KeePassFile", metaTimeChildren.contains(name) {
+            let greatGrand = grand?.parent
+            if parentName == "Meta", grand === root, metaTimeChildren.contains(name) {
                 return true
             }
             if name == "LastModificationTime", parentName == "Icon", grandName == "CustomIcons",
-               greatGrandName == "Meta", grand?.parent?.parent?.name == "KeePassFile" {
+               greatGrand?.name == "Meta", greatGrand?.parent === root {
                 return true
             }
             if name == "DeletionTime", parentName == "DeletedObject", grandName == "DeletedObjects",
-               greatGrandName == "Root", grand?.parent?.parent?.name == "KeePassFile" {
+               greatGrand?.name == "Root", greatGrand?.parent === root {
                 return true
             }
             if parentName == "Times", timesChildren.contains(name),
-               let owner = grand, owner.name == "Entry" || owner.name == "Group",
-               isUnderRoot(owner) {
+               let owner = grand, isKeePassEntry(owner, in: root) || (owner.name == "Group" && isKeePassGroup(owner, in: root)) {
                 return true
             }
             if name == "LastModificationTime", parentName == "Item", grandName == "CustomData",
-               let owner = grand?.parent {
-                if owner.name == "Meta", owner.parent?.name == "KeePassFile" {
+               let owner = greatGrand {
+                if owner.name == "Meta", owner.parent === root {
                     return true
                 }
-                if (owner.name == "Entry" || owner.name == "Group") && isUnderRoot(owner) {
+                if isKeePassEntry(owner, in: root) || (owner.name == "Group" && isKeePassGroup(owner, in: root)) {
                     return true
                 }
             }
@@ -1258,30 +1320,32 @@ func cryptProtectedValues(
     algorithm: KDBXInnerStreamAlgorithm = .chacha20,
     encrypting: Bool
 ) throws {
-    var chacha: ChaCha20?
-    var salsa: Salsa20?
+    enum InnerStream {
+        case salsa20(Salsa20)
+        case chacha20(ChaCha20)
+    }
+    var stream: InnerStream
     switch algorithm {
     case .none:
         return
     case .salsa20:
-        salsa = Salsa20(protectedStreamKey: streamKey)
+        stream = .salsa20(Salsa20(protectedStreamKey: streamKey))
     case .chacha20:
         let parts = sha512SplitKey(protectedStreamKey: streamKey)
-        chacha = ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0)
+        stream = .chacha20(ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0))
     }
     guard let root = document.rootElement() else { return }
     func xorStream(_ input: Data) -> Data {
-        if var c = chacha {
-            let out = c.xor(input)
-            chacha = c
-            return out
-        }
-        if var s = salsa {
+        switch stream {
+        case .salsa20(var s):
             let out = s.xor(input)
-            salsa = s
+            stream = .salsa20(s)
+            return out
+        case .chacha20(var c):
+            let out = c.xor(input)
+            stream = .chacha20(c)
             return out
         }
-        return input
     }
     var failure: Error?
     walkElements(root) { element in

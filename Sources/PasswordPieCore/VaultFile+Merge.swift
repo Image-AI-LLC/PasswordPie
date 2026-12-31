@@ -124,7 +124,7 @@ extension VaultFile {
         }
         let onDisk: Data?
         if pathExistsOrSymlink(url) {
-            onDisk = try readVaultBytes(at: url, coordinated: backupDirectory != nil)
+            onDisk = try readVaultBytes(at: url, coordinated: backupDirectory != nil, noFollow: true)
         } else {
             onDisk = nil
         }
