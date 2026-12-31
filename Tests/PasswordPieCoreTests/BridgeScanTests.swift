@@ -124,7 +124,7 @@ final class BridgeScanTests: XCTestCase {
         let loaded = try KDBX.load(data: try KDBX.save(vault: &vault, password: "pw"), password: "pw")
         XCTAssertEqual(loaded.entries.first?.otp, entry.otp)
         let document = try XCTUnwrap(loaded.preserve?.document)
-        let versions = try XCTUnwrap(document.nodes(forXPath: "//Entry/History/Entry") as? [XMLElement])
+        let versions = try XCTUnwrap(document.nodes(forXPath: "//Entry/History/Entry") as? [XMLTreeElement])
         let oldValues = versions.flatMap { direct($0, "String") }
             .filter { direct($0, "Key").first?.stringValue == "otp" }
             .compactMap { direct($0, "Value").first?.stringValue }

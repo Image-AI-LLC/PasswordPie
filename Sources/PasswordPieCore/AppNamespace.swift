@@ -22,6 +22,25 @@ public enum AppNamespace {
     public static let releaseName = "PasswordPie"
     /// `DEV_NAME` in the Makefile, which `make install` writes into the bundle.
     public static let developmentName = "PasswordPie Dev"
+    /// Team ID shared across macOS and iOS entitlements.
+    public static let teamID = "2S468LUF8V"
+    /// App Group identifier on iOS (`group.<id>`).
+    public static let iOSAppGroupID = "group.\(id)"
+    /// App Group identifier on macOS (`<team-id>.<release>`), matching `Entitlements/*.entitlements` and `BridgeConstants.appGroup`.
+    public static let macOSAppGroupID = "\(teamID).\(release)"
+    /// Platform-appropriate App Group identifier for this build.
+    #if os(iOS)
+    public static let appGroupID = iOSAppGroupID
+    #else
+    public static let appGroupID = macOSAppGroupID
+    #endif
+    /// Suffix for the shared Data Protection Keychain access group (`<AppIdentifierPrefix><sharedKeychainSuffix>`).
+    public static let sharedKeychainSuffix = "\(id).shared"
+    /// Full shared keychain access group identifier for a team prefix (e.g. `"2S468LUF8V."` or `"2S468LUF8V"`).
+    public static func keychainAccessGroup(teamPrefix: String = "\(teamID).") -> String {
+        let prefix = teamPrefix.hasSuffix(".") ? teamPrefix : "\(teamPrefix)."
+        return "\(prefix)\(sharedKeychainSuffix)"
+    }
 
     /// The name this copy shows for itself (its menus, About, the windows that ask something): PasswordPie Dev when its
     /// bundle is named so, PasswordPie otherwise. From the bundle and not from the build flag, so the name on screen is

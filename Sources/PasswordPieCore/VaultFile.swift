@@ -263,13 +263,13 @@ public enum VaultFile {
     }
 
     /// The whole decrypted document, history and metadata included. Whitespace between elements does not count.
-    private static func canonicalTree(_ element: XMLElement) -> [String] {
+    private static func canonicalTree(_ element: XMLTreeElement) -> [String] {
         let attributes = (element.attributes ?? []).map { "\($0.name ?? "")=\($0.stringValue ?? "")" }.sorted()
         var lines = ["<\(element.name ?? "") \(attributes.joined(separator: " "))"]
         let children = element.children ?? []
         let hasElements = children.contains { $0.kind == .element }
         for child in children {
-            if let nested = child as? XMLElement {
+            if let nested = child as? XMLTreeElement {
                 lines += canonicalTree(nested)
             } else if child.kind == .comment {
                 lines.append("!\(child.stringValue ?? "")")

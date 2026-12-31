@@ -57,7 +57,7 @@ public enum KDBX {
         let plain = try aesCBCDecrypt(cipherText, key: sha256(parsed.masterSeed + transformed), iv: parsed.iv)
         let inner = parsed.compressed ? try gzipDecompress(plain) : plain
         let split = try splitInner(inner)
-        let document: XMLDocument
+        let document: XMLTreeDocument
         var repair: KDBXXMLRepair.Result?
         do {
             document = try parseKDBXDocument(split.xml)

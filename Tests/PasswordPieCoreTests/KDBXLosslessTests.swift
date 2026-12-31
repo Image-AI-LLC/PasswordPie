@@ -127,7 +127,7 @@ final class KDBXLosslessTests: XCTestCase {
         XCTAssertEqual(history(live).count, 1)
         XCTAssertEqual(field(history(live)[0], "UserName"), "ada")
         XCTAssertEqual(field(history(live)[0], "Password"), "pw")
-        let names = (live.children ?? []).compactMap { $0 as? XMLElement }.map { $0.name ?? "" }
+        let names = (live.children ?? []).compactMap { $0 as? XMLTreeElement }.map { $0.name ?? "" }
         let lastString = try XCTUnwrap(names.lastIndex(of: "String"))
         let binary = try XCTUnwrap(names.firstIndex(of: "Binary"))
         XCTAssertLessThan(lastString, binary)
@@ -456,15 +456,15 @@ final class KDBXLosslessTests: XCTestCase {
         return result
     }
 
-    private func entry(_ vault: Vault, title: String) throws -> XMLElement {
+    private func entry(_ vault: Vault, title: String) throws -> XMLTreeElement {
         let found = liveEntryElements(try XCTUnwrap(vault.preserve).document).first { field($0, "Title") == title }
         return try XCTUnwrap(found)
     }
 
-    private func liveEntryElements(_ document: XMLDocument) -> [XMLElement] {
+    private func liveEntryElements(_ document: XMLTreeDocument) -> [XMLTreeElement] {
         guard let root = document.rootElement().flatMap({ direct($0, "Root").first }) else { return [] }
-        var result: [XMLElement] = []
-        func walk(_ group: XMLElement) {
+        var result: [XMLTreeElement] = []
+        func walk(_ group: XMLTreeElement) {
             result.append(contentsOf: direct(group, "Entry"))
             for child in direct(group, "Group") { walk(child) }
         }
@@ -472,24 +472,24 @@ final class KDBXLosslessTests: XCTestCase {
         return result
     }
 
-    private func history(_ entry: XMLElement) -> [XMLElement] {
+    private func history(_ entry: XMLTreeElement) -> [XMLTreeElement] {
         guard let history = direct(entry, "History").first else { return [] }
         return direct(history, "Entry")
     }
 
-    private func field(_ entry: XMLElement, _ key: String) -> String? {
+    private func field(_ entry: XMLTreeElement, _ key: String) -> String? {
         for string in direct(entry, "String") where direct(string, "Key").first?.stringValue == key {
             return direct(string, "Value").first?.stringValue
         }
         return nil
     }
 
-    private func time(_ entry: XMLElement, _ name: String) -> String {
+    private func time(_ entry: XMLTreeElement, _ name: String) -> String {
         guard let times = direct(entry, "Times").first else { return "" }
         return direct(times, name).first?.stringValue ?? ""
     }
 
-    private func group(named name: String, in document: XMLDocument) -> XMLElement? {
+    private func group(named name: String, in document: XMLTreeDocument) -> XMLTreeElement? {
         guard let root = document.rootElement().flatMap({ direct($0, "Root").first }) else { return nil }
         var pending = direct(root, "Group")
         while !pending.isEmpty {
@@ -500,10 +500,10 @@ final class KDBXLosslessTests: XCTestCase {
         return nil
     }
 
-    private func fingerprint(_ node: XMLNode) -> String {
+    private func fingerprint(_ node: XMLTreeNode) -> String {
         switch node.kind {
         case .element:
-            guard let element = node as? XMLElement else { return "" }
+            guard let element = node as? XMLTreeElement else { return "" }
             let attributes = (element.attributes ?? [])
                 .map { "\($0.name ?? "")=\($0.stringValue ?? "")" }
                 .sorted()

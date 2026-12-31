@@ -129,13 +129,13 @@ final class KDBXMerger {
     /// is decided by comparing the document before and after.
     private(set) var touched = false
 
-    private var targetEntries: [UUID: XMLElement] = [:]
-    private var targetGroups: [UUID: XMLElement] = [:]
+    private var targetEntries: [UUID: XMLTreeElement] = [:]
+    private var targetGroups: [UUID: XMLTreeElement] = [:]
     let targetPool: BinaryPool
     let sourcePool: BinaryPool
-    private var targetBin: XMLElement?
-    private var sourceBin: XMLElement?
-    private var targetTop: XMLElement?
+    private var targetBin: XMLTreeElement?
+    private var sourceBin: XMLTreeElement?
+    private var targetTop: XMLTreeElement?
     private var deletions: [UUID: Deletion] = [:]
     private var conflicts: [MergeConflictLog.Record] = []
     /// The inner header's pieces as the target had them. Binaries that come with merged items are added after its own.
@@ -143,13 +143,13 @@ final class KDBXMerger {
 
     private struct Deletion {
         var seconds: Int64
-        var element: XMLElement
+        var element: XMLTreeElement
         var fromSource: Bool
     }
 
     private struct Version {
         var key: VersionKey
-        var element: XMLElement
+        var element: XMLTreeElement
         var fromSource: Bool
         /// The current version of the item, not one from its history.
         var current = false
@@ -210,14 +210,14 @@ final class KDBXMerger {
     /// doing the same merge write the same file. An item unchanged since the move was removed by `applyDeletions`.
     private func keepMovedItemsAway(_ record: MovedAwayRecord?) throws {
         guard let record else { return }
-        var found: [(id: UUID, entry: XMLElement, at: Int64)] = []
+        var found: [(id: UUID, entry: XMLTreeElement, at: Int64)] = []
         for (id, state) in record.states where state.away {
             guard let entry = targetEntries[id], entry.parent != nil, !isTrashed(entry, bin: targetBin) else { continue }
             found.append((id, entry, state.at))
         }
         guard !found.isEmpty else { return }
         found.sort { $0.id.uuidString < $1.id.uuidString }
-        let bin: XMLElement
+        let bin: XMLTreeElement
         if let targetBin {
             bin = targetBin
         } else {
@@ -260,7 +260,7 @@ final class KDBXMerger {
                            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 
-    private func index(_ group: XMLElement) {
+    private func index(_ group: XMLTreeElement) {
         if let id = uuid(of: group), targetGroups[id] == nil { targetGroups[id] = group }
         for entry in direct(group, "Entry") {
             if let id = uuid(of: entry), targetEntries[id] == nil { targetEntries[id] = entry }
@@ -270,7 +270,7 @@ final class KDBXMerger {
 
     // MARK: Groups
 
-    private func mergeGroup(_ source: XMLElement, into target: XMLElement) throws {
+    private func mergeGroup(_ source: XMLTreeElement, into target: XMLTreeElement) throws {
         for entry in direct(source, "Entry") {
             guard let id = uuid(of: entry) else { continue }
             if let existing = targetEntries[id] {
@@ -292,12 +292,12 @@ final class KDBXMerger {
 
     /// The group of ours that `source` is, moved under `parent` when the other copy moved it later. One we do not have
     /// is made, empty; if it was deleted here it is removed again at the end unless something came into it.
-    private func mappedGroup(_ source: XMLElement, under parent: XMLElement) throws -> XMLElement {
+    private func mappedGroup(_ source: XMLTreeElement, under parent: XMLTreeElement) throws -> XMLTreeElement {
         let id = uuid(of: source)
         if let id, let existing = targetGroups[id] {
             var location = timeText(existing, "LocationChanged")
             let ours = time(existing, "LocationChanged"), theirs = time(source, "LocationChanged")
-            if let current = existing.parent as? XMLElement, current !== parent, existing !== targetTop {
+            if let current = existing.parent as? XMLTreeElement, current !== parent, existing !== targetTop {
                 let take = theirs > ours || (theirs == ours && orderKey(of: parent) > orderKey(of: current))
                 // Never into itself or a group inside it.
                 if take, !isSelfOrAncestor(existing, of: parent) {
@@ -315,11 +315,11 @@ final class KDBXMerger {
         }
         // Each copy made its own Recycle Bin: they are one.
         if source === sourceBin, let targetBin { return targetBin }
-        guard let shell = source.copy() as? XMLElement else {
+        guard let shell = source.copy() else {
             throw KDBXError.xml("Could not copy a group.")
         }
         for child in shell.children ?? [] {
-            if let element = child as? XMLElement, element.name == "Group" || element.name == "Entry" { element.detach() }
+            if let element = child as? XMLTreeElement, element.name == "Group" || element.name == "Entry" { element.detach() }
         }
         parent.addChild(shell)
         if let id { targetGroups[id] = shell }
@@ -333,7 +333,7 @@ final class KDBXMerger {
 
     /// The later LastModificationTime gives the group its name, notes, icon and every other property. Its items and
     /// subgroups are merged one by one, never replaced.
-    private func resolveGroup(_ source: XMLElement, _ existing: XMLElement, location: String?) {
+    private func resolveGroup(_ source: XMLTreeElement, _ existing: XMLTreeElement, location: String?) {
         let ours = time(existing, "LastModificationTime"), theirs = time(source, "LastModificationTime")
         var take = theirs > ours
         if theirs == ours {
@@ -342,13 +342,13 @@ final class KDBXMerger {
         }
         if take {
             for child in existing.children ?? [] {
-                if let element = child as? XMLElement, element.name == "Group" || element.name == "Entry" { continue }
+                if let element = child as? XMLTreeElement, element.name == "Group" || element.name == "Entry" { continue }
                 child.detach()
             }
             var index = 0
             for child in source.children ?? [] {
-                guard let element = child as? XMLElement, element.name != "Group", element.name != "Entry",
-                      let copy = element.copy() as? XMLElement else { continue }
+                guard let element = child as? XMLTreeElement, element.name != "Group", element.name != "Entry",
+                      let copy = element.copy() else { continue }
                 existing.insertChild(copy, at: index)
                 index += 1
             }
@@ -358,11 +358,11 @@ final class KDBXMerger {
     }
 
     /// We had no Recycle Bin and the other copy's was just added: it becomes ours.
-    private func adoptRecycleBin(_ bin: XMLElement) {
+    private func adoptRecycleBin(_ bin: XMLTreeElement) {
         guard target.recycleBinID() == nil, let id = direct(bin, "UUID").first?.stringValue,
               let file = target.document.rootElement() else { return }
         let meta = direct(file, "Meta").first ?? {
-            let created = XMLElement(name: "Meta")
+            let created = XMLTreeElement(name: "Meta")
             file.insertChild(created, at: 0)
             return created
         }()
@@ -370,7 +370,7 @@ final class KDBXMerger {
             if let existing = direct(meta, name).first {
                 if replacing, existing.stringValue != value { existing.stringValue = value }
             } else {
-                let element = XMLElement(name: name)
+                let element = XMLTreeElement(name: name)
                 element.stringValue = value
                 meta.addChild(element)
             }
@@ -385,7 +385,7 @@ final class KDBXMerger {
 
     // MARK: Items
 
-    private func mergeEntry(_ source: XMLElement, into existing: XMLElement, sourceParent: XMLElement, targetParent: XMLElement) throws {
+    private func mergeEntry(_ source: XMLTreeElement, into existing: XMLTreeElement, sourceParent: XMLTreeElement, targetParent: XMLTreeElement) throws {
         guard let id = uuid(of: existing) else { return }
         let ours = modified(existing), theirs = modified(source)
 
@@ -413,7 +413,7 @@ final class KDBXMerger {
         var location = timeText(existing, "LocationChanged")
         var move = false
         let movedHere = time(existing, "LocationChanged"), movedThere = time(source, "LocationChanged")
-        if let current = existing.parent as? XMLElement, current !== targetParent {
+        if let current = existing.parent as? XMLTreeElement, current !== targetParent {
             let trashedHere = isTrashed(existing, bin: targetBin), trashedThere = isTrashed(source, bin: sourceBin)
             if movedThere != movedHere {
                 move = movedThere > movedHere
@@ -460,24 +460,24 @@ final class KDBXMerger {
             }
         }
         if versions.count > ourVersions.count {
-            var elements: [XMLElement] = []
+            var elements: [XMLTreeElement] = []
             for version in versions.sorted(by: { $0.key < $1.key }) {
                 if !version.fromSource && !version.current {
                     elements.append(version.element)
                     continue
                 }
-                let copy: XMLElement?
+                let copy: XMLTreeElement?
                 if version.fromSource {
                     copy = try cloned(version.element)
                 } else {
-                    copy = version.element.copy() as? XMLElement
+                    copy = version.element.copy()
                 }
                 guard let copy else { continue }
                 for nested in direct(copy, "History") { nested.detach() }
                 elements.append(copy)
             }
             let container = history ?? {
-                let created = XMLElement(name: "History")
+                let created = XMLTreeElement(name: "History")
                 existing.addChild(created)
                 return created
             }()
@@ -492,7 +492,7 @@ final class KDBXMerger {
             for child in existing.children ?? [] where child !== keep { child.detach() }
             var index = 0
             for child in source.children ?? [] {
-                guard let element = child as? XMLElement, element.name != "History", let copy = try cloned(element) else { continue }
+                guard let element = child as? XMLTreeElement, element.name != "History", let copy = try cloned(element) else { continue }
                 existing.insertChild(copy, at: index)
                 index += 1
             }
@@ -518,11 +518,11 @@ final class KDBXMerger {
     }
 
     /// After the group's other items and before its subgroups, where KeePass apps write items.
-    func place(entry: XMLElement, in group: XMLElement) {
+    func place(entry: XMLTreeElement, in group: XMLTreeElement) {
         let children = group.children ?? []
-        if let last = children.lastIndex(where: { ($0 as? XMLElement)?.name == "Entry" }) {
+        if let last = children.lastIndex(where: { ($0 as? XMLTreeElement)?.name == "Entry" }) {
             group.insertChild(entry, at: last + 1)
-        } else if let first = children.firstIndex(where: { ($0 as? XMLElement)?.name == "Group" }) {
+        } else if let first = children.firstIndex(where: { ($0 as? XMLTreeElement)?.name == "Group" }) {
             group.insertChild(entry, at: first)
         } else {
             group.addChild(entry)
@@ -531,11 +531,11 @@ final class KDBXMerger {
 
     /// A copy of an element of the other document for ours: every attachment it names points into our binary pool,
     /// which gets the bytes if it does not have them. Nil for an attachment that names bytes the other file lacks.
-    func cloned(_ element: XMLElement) throws -> XMLElement? {
-        guard let copy = element.copy() as? XMLElement else {
+    func cloned(_ element: XMLTreeElement) throws -> XMLTreeElement? {
+        guard let copy = element.copy() else {
             throw KDBXError.xml("Could not copy an item.")
         }
-        var dangling: [XMLElement] = []
+        var dangling: [XMLTreeElement] = []
         walkElements(copy) { binary in
             guard binary.name == "Binary" else { return }
             for value in direct(binary, "Value") {
@@ -572,7 +572,7 @@ final class KDBXMerger {
         }
     }
 
-    private func applyDeletions(in root: XMLElement, top: XMLElement) {
+    private func applyDeletions(in root: XMLTreeElement, top: XMLTreeElement) {
         var kept: [UUID: Deletion] = [:]
         var groups: [(id: UUID, depth: Int)] = []
         for (id, deletion) in deletions {
@@ -615,7 +615,7 @@ final class KDBXMerger {
             // The other copy deleted it earlier.
             if deletion.fromSource, let text = direct(deletion.element, "DeletionTime").first?.stringValue {
                 let node = direct(object, "DeletionTime").first ?? {
-                    let created = XMLElement(name: "DeletionTime")
+                    let created = XMLTreeElement(name: "DeletionTime")
                     object.addChild(created)
                     return created
                 }()
@@ -628,12 +628,12 @@ final class KDBXMerger {
         let missing = kept.keys.filter { !listed.contains($0) }.sorted { $0.uuidString < $1.uuidString }
         guard !missing.isEmpty else { return }
         if container == nil {
-            let created = XMLElement(name: "DeletedObjects")
+            let created = XMLTreeElement(name: "DeletedObjects")
             root.addChild(created)
             container = created
         }
         for id in missing {
-            guard let copy = kept[id]?.element.copy() as? XMLElement else { continue }
+            guard let copy = kept[id]?.element.copy() else { continue }
             container?.addChild(copy)
         }
         touched = true
@@ -652,14 +652,14 @@ final class KDBXMerger {
         for icon in incoming {
             // KDBX 4.1 lists a deleted icon in `DeletedObjects`.
             guard let id = uuid(of: icon), !have.contains(id), deletions[id] == nil,
-                  let copy = icon.copy() as? XMLElement else { continue }
+                  let copy = icon.copy() else { continue }
             if container == nil {
                 let meta = direct(file, "Meta").first ?? {
-                    let created = XMLElement(name: "Meta")
+                    let created = XMLTreeElement(name: "Meta")
                     file.insertChild(created, at: 0)
                     return created
                 }()
-                let created = XMLElement(name: "CustomIcons")
+                let created = XMLTreeElement(name: "CustomIcons")
                 meta.addChild(created)
                 container = created
             }
@@ -670,7 +670,7 @@ final class KDBXMerger {
     }
 
     private struct CustomItem {
-        var element: XMLElement
+        var element: XMLTreeElement
         var value: String
         var modified: Date?
     }
@@ -726,8 +726,8 @@ final class KDBXMerger {
                 } else {
                     takeTheirs = other.value > mine.value
                 }
-                guard takeTheirs, let copy = other.element.copy() as? XMLElement,
-                      let parent = mine.element.parent as? XMLElement else { continue }
+                guard takeTheirs, let copy = other.element.copy(),
+                      let parent = mine.element.parent as? XMLTreeElement else { continue }
                 parent.replaceChild(at: mine.element.index, with: copy)
                 touched = true
             }
@@ -745,7 +745,7 @@ final class KDBXMerger {
             if let value, let node = direct(ours.element, "Value").first {
                 node.stringValue = value
             } else if let value {
-                let node = XMLElement(name: "Value")
+                let node = XMLTreeElement(name: "Value")
                 node.stringValue = value
                 ours.element.addChild(node)
             } else {
@@ -755,26 +755,26 @@ final class KDBXMerger {
             return
         }
         guard let value else { return }
-        let item = XMLElement(name: "Item")
-        let keyNode = XMLElement(name: "Key")
+        let item = XMLTreeElement(name: "Item")
+        let keyNode = XMLTreeElement(name: "Key")
         keyNode.stringValue = key
-        let valueNode = XMLElement(name: "Value")
+        let valueNode = XMLTreeElement(name: "Value")
         valueNode.stringValue = value
         item.addChild(keyNode)
         item.addChild(valueNode)
         addCustomData(item)
     }
 
-    private func addCustomData(_ item: XMLElement) {
+    private func addCustomData(_ item: XMLTreeElement) {
         guard let file = target.document.rootElement(),
-              let copy = item.parent == nil ? item : item.copy() as? XMLElement else { return }
+              let copy = item.parent == nil ? item : item.copy() else { return }
         let meta = direct(file, "Meta").first ?? {
-            let created = XMLElement(name: "Meta")
+            let created = XMLTreeElement(name: "Meta")
             file.insertChild(created, at: 0)
             return created
         }()
         let custom = direct(meta, "CustomData").first ?? {
-            let created = XMLElement(name: "CustomData")
+            let created = XMLTreeElement(name: "CustomData")
             meta.addChild(created)
             return created
         }()
@@ -784,56 +784,56 @@ final class KDBXMerger {
 
     // MARK: Reading the documents
 
-    private func rootContainer(_ preserve: KDBXPreserve) -> XMLElement? {
+    private func rootContainer(_ preserve: KDBXPreserve) -> XMLTreeElement? {
         preserve.document.rootElement().flatMap { direct($0, "Root").first }
     }
 
-    private func meta(of preserve: KDBXPreserve) -> XMLElement? {
+    private func meta(of preserve: KDBXPreserve) -> XMLTreeElement? {
         preserve.document.rootElement().flatMap { direct($0, "Meta").first }
     }
 
-    func uuid(of element: XMLElement) -> UUID? {
+    func uuid(of element: XMLTreeElement) -> UUID? {
         direct(element, "UUID").first.flatMap { uuidFromBase64($0.stringValue ?? "") }
     }
 
     /// For choosing between two parents when nothing else does: any order that both copies agree on.
-    private func orderKey(of group: XMLElement) -> String {
+    private func orderKey(of group: XMLTreeElement) -> String {
         direct(group, "UUID").first?.stringValue ?? ""
     }
 
-    func title(of entry: XMLElement) -> String {
+    func title(of entry: XMLTreeElement) -> String {
         let field = direct(entry, "String").first { direct($0, "Key").first?.stringValue == "Title" }
         return field.flatMap { direct($0, "Value").first }?.stringValue ?? ""
     }
 
-    private func timeText(_ element: XMLElement, _ name: String) -> String? {
+    private func timeText(_ element: XMLTreeElement, _ name: String) -> String? {
         direct(element, "Times").first.flatMap { direct($0, name).first }?.stringValue
     }
 
     /// Whole seconds, which is all the file holds. A missing or unreadable time is earlier than any other.
-    private func time(_ element: XMLElement, _ name: String) -> Int64 {
+    private func time(_ element: XMLTreeElement, _ name: String) -> Int64 {
         timeText(element, name).flatMap(parseTime).map(wholeSeconds) ?? .min
     }
 
-    private func modified(_ entry: XMLElement) -> Int64 {
+    private func modified(_ entry: XMLTreeElement) -> Int64 {
         time(entry, "LastModificationTime")
     }
 
-    private func setTime(_ name: String, of element: XMLElement, to text: String) {
+    private func setTime(_ name: String, of element: XMLTreeElement, to text: String) {
         guard let times = direct(element, "Times").first else { return }
         if let node = direct(times, name).first {
             guard node.stringValue != text else { return }
             node.stringValue = text
         } else {
-            let node = XMLElement(name: name)
+            let node = XMLTreeElement(name: name)
             node.stringValue = text
             times.addChild(node)
         }
         touched = true
     }
 
-    private func isSelfOrAncestor(_ group: XMLElement, of other: XMLElement) -> Bool {
-        var current: XMLNode? = other
+    private func isSelfOrAncestor(_ group: XMLTreeElement, of other: XMLTreeElement) -> Bool {
+        var current: XMLTreeNode? = other
         while let node = current {
             if node === group { return true }
             current = node.parent
@@ -841,7 +841,7 @@ final class KDBXMerger {
         return false
     }
 
-    private func depth(of element: XMLElement) -> Int {
+    private func depth(of element: XMLTreeElement) -> Int {
         var count = 0
         var current = element.parent
         while let node = current {
@@ -852,9 +852,9 @@ final class KDBXMerger {
     }
 
     /// As the app reads it: in the group `Meta/RecycleBinUUID` names, or in one called "Recycle Bin".
-    func recycleBin(of preserve: KDBXPreserve) -> XMLElement? {
+    func recycleBin(of preserve: KDBXPreserve) -> XMLTreeElement? {
         guard let root = rootContainer(preserve) else { return nil }
-        var groups: [XMLElement] = []
+        var groups: [XMLTreeElement] = []
         var pending = direct(root, "Group")
         while !pending.isEmpty {
             let group = pending.removeFirst()
@@ -865,13 +865,13 @@ final class KDBXMerger {
         return groups.first { isNamedRecycleBin($0) }
     }
 
-    private func isNamedRecycleBin(_ group: XMLElement) -> Bool {
+    private func isNamedRecycleBin(_ group: XMLTreeElement) -> Bool {
         (direct(group, "Name").first?.stringValue ?? "").caseInsensitiveCompare("Recycle Bin") == .orderedSame
     }
 
-    func isTrashed(_ entry: XMLElement, bin: XMLElement?) -> Bool {
+    func isTrashed(_ entry: XMLTreeElement, bin: XMLTreeElement?) -> Bool {
         var current = entry.parent
-        while let group = current as? XMLElement, group.name == "Group" {
+        while let group = current as? XMLTreeElement, group.name == "Group" {
             if group === bin || isNamedRecycleBin(group) { return true }
             current = group.parent
         }
@@ -891,14 +891,14 @@ final class KDBXMerger {
         case group
     }
 
-    func versionKey(_ entry: XMLElement, pool: BinaryPool) -> VersionKey {
+    func versionKey(_ entry: XMLTreeElement, pool: BinaryPool) -> VersionKey {
         VersionKey(seconds: modified(entry), digest: digest(of: entry, pool: pool, kind: .version))
     }
 
-    func digest(of element: XMLElement, pool: BinaryPool, kind: DigestKind) -> String {
+    func digest(of element: XMLTreeElement, pool: BinaryPool, kind: DigestKind) -> String {
         var canon = Canon()
         for child in element.children ?? [] {
-            guard let part = child as? XMLElement else { continue }
+            guard let part = child as? XMLTreeElement else { continue }
             switch part.name ?? "" {
             case "History", "PreviousParentGroup":
                 continue
@@ -908,7 +908,7 @@ final class KDBXMerger {
             case "Times":
                 canon.line("<Times")
                 for time in part.children ?? [] {
-                    guard let time = time as? XMLElement, let name = time.name else { continue }
+                    guard let time = time as? XMLTreeElement, let name = time.name else { continue }
                     if ["LastAccessTime", "UsageCount", "LocationChanged"].contains(name) { continue }
                     if name == "LastModificationTime", kind != .version { continue }
                     let text = time.stringValue ?? ""
@@ -1019,13 +1019,13 @@ private struct Canon {
         hasher.update(data: bytes)
     }
 
-    mutating func add(_ element: XMLElement) {
+    mutating func add(_ element: XMLTreeElement) {
         let attributes = (element.attributes ?? []).map { "\($0.name ?? "")=\($0.stringValue ?? "")" }.sorted()
         line("<\(element.name ?? "") \(attributes.joined(separator: " "))")
         let children = element.children ?? []
         let hasElements = children.contains { $0.kind == .element }
         for child in children {
-            if let nested = child as? XMLElement {
+            if let nested = child as? XMLTreeElement {
                 add(nested)
             } else if child.kind == .comment {
                 line("!\(child.stringValue ?? "")")

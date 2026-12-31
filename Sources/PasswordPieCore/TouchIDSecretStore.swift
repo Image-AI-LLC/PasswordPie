@@ -2,8 +2,40 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/// What to show after a Touch ID prompt. Cancel returns nil so the caller stays quiet.
+/// What to show after a biometric prompt. Cancel returns nil so the caller stays quiet.
 public enum TouchIDPromptMessage {
+    #if os(iOS)
+    public static func message(for code: LAError.Code, biometryType: LABiometryType? = nil) -> String? {
+        let name = biometryName(for: biometryType ?? currentBiometryType())
+        switch code {
+        case .userCancel, .appCancel, .systemCancel, .userFallback:
+            return nil
+        case .biometryLockout:
+            return "\(name) is locked. Use the master password."
+        case .biometryNotEnrolled:
+            return "Set up \(name) in Settings, then try again."
+        case .authenticationFailed:
+            return "\(name) didn't match."
+        default:
+            return "\(name) is not available."
+        }
+    }
+
+    private static func currentBiometryType() -> LABiometryType {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return context.biometryType
+    }
+
+    private static func biometryName(for type: LABiometryType) -> String {
+        switch type {
+        case .faceID: return "Face ID"
+        case .touchID: return "Touch ID"
+        case .opticID: return "Optic ID"
+        default: return "Biometrics"
+        }
+    }
+    #else
     public static func message(for code: LAError.Code) -> String? {
         switch code {
         case .userCancel, .appCancel, .systemCancel, .userFallback:
@@ -18,6 +50,7 @@ public enum TouchIDPromptMessage {
             return "Touch ID is not available."
         }
     }
+    #endif
 }
 
 /// Decisions for one database's Touch ID flag. The keychain call stays in `TouchIDSecretStore`.
@@ -93,6 +126,7 @@ public enum RememberedFile {
     }
 }
 
+#if os(macOS)
 /// Login-keychain copy of one database's master password.
 ///
 /// Biometric keychain access control (`kSecAccessControlBiometryCurrentSet`) returns
@@ -189,3 +223,136 @@ public struct TouchIDSecretStore: Sendable {
         _ = keychainInteractionSetter?(DarwinBoolean(allowed))
     }
 }
+#elseif os(iOS)
+/// Data Protection Keychain copy of one database's secret (master password, Quick AutoFill key, or remembered key file).
+///
+/// Uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` and optional shared `accessGroup` so the main app and AutoFill
+/// extension can share secrets safely. Biometric items use either `.biometryCurrentSet` (no passcode fallback) or
+/// `.userPresence` (biometry or device passcode fallback). Changing `accessPolicy` for an existing account requires
+/// deleting the item before saving again.
+public struct TouchIDSecretStore: Sendable {
+    public enum BiometricAccessPolicy: Equatable, Sendable {
+        /// No `SecAccessControl` flag on the item itself; caller gates access or stores non-biometric shared items.
+        case none
+        /// Requires current enrolled biometry (`SecAccessControlCreateFlags.biometryCurrentSet`). No passcode fallback.
+        case biometryCurrentSet
+        /// Requires biometry or device passcode (`SecAccessControlCreateFlags.userPresence`).
+        case userPresence
+
+        var flags: SecAccessControlCreateFlags? {
+            switch self {
+            case .none: return nil
+            case .biometryCurrentSet: return .biometryCurrentSet
+            case .userPresence: return .userPresence
+            }
+        }
+    }
+
+    public let service: String
+    public let accessGroup: String?
+    public let accessPolicy: BiometricAccessPolicy
+
+    public init(
+        service: String = AppNamespace.id,
+        accessGroup: String? = nil,
+        accessPolicy: BiometricAccessPolicy = .none
+    ) {
+        self.service = service
+        self.accessGroup = accessGroup
+        self.accessPolicy = accessPolicy
+    }
+
+    public func save(secret: Data, account: String) -> OSStatus {
+        guard !secret.isEmpty else { return errSecParam }
+        var query = lookup(account)
+        query[kSecAttrLabel as String] = "PasswordPie"
+        query[kSecValueData as String] = secret
+
+        if let flags = accessPolicy.flags {
+            var error: Unmanaged<CFError>?
+            guard let accessControl = SecAccessControlCreateWithFlags(
+                nil,
+                kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                flags,
+                &error
+            ) else {
+                return errSecParam
+            }
+            query[kSecAttrAccessControl as String] = accessControl
+        } else {
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        }
+
+        let added = SecItemAdd(query as CFDictionary, nil)
+        if added == errSecSuccess { return added }
+        guard added == errSecDuplicateItem else { return added }
+        let attrs = [kSecValueData as String: secret]
+        return SecItemUpdate(lookup(account) as CFDictionary, attrs as CFDictionary)
+    }
+
+    /// `errSecSuccess` when the secret is gone, including when it was already absent.
+    public func delete(account: String) -> OSStatus {
+        let deleted = SecItemDelete(lookup(account) as CFDictionary)
+        return (deleted == errSecSuccess || deleted == errSecItemNotFound) ? errSecSuccess : deleted
+    }
+
+    /// Checks whether a secret exists without displaying authentication UI.
+    /// For `.none` items, reads the bytes so a blanked item counts as missing.
+    /// For biometric-protected items, `errSecInteractionNotAllowed` indicates the item exists and requires auth.
+    public func probe(account: String) -> OSStatus {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        return load(account: account, context: context).status
+    }
+
+    public func load(account: String) -> (status: OSStatus, secret: Data?) {
+        load(account: account, context: nil)
+    }
+
+    public func load(account: String, context: LAContext?) -> (status: OSStatus, secret: Data?) {
+        var query = lookup(account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        if let context {
+            query[kSecUseAuthenticationContext as String] = context
+        }
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let secret = item as? Data, !secret.isEmpty else {
+            if status == errSecSuccess { return (errSecItemNotFound, nil) }
+            return (status, nil)
+        }
+        return (status, secret)
+    }
+
+    /// Saves a `RememberedKeyFile` in this keychain store (typically initialized with the shared access group and `.none` policy).
+    @discardableResult
+    public func save(keyFile: RememberedKeyFile, account: String) -> OSStatus {
+        save(secret: keyFile.encoded, account: account)
+    }
+
+    /// Loads and decodes a `RememberedKeyFile` from this keychain store.
+    public func loadKeyFile(account: String, context: LAContext? = nil) -> (status: OSStatus, keyFile: RememberedKeyFile?) {
+        let result = load(account: account, context: context)
+        guard result.status == errSecSuccess, let data = result.secret else {
+            return (result.status, nil)
+        }
+        guard let keyFile = RememberedKeyFile(stored: data) else {
+            return (errSecDecode, nil)
+        }
+        return (errSecSuccess, keyFile)
+    }
+
+    private func lookup(_ account: String) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        if let accessGroup, !accessGroup.isEmpty {
+            query[kSecAttrAccessGroup as String] = accessGroup
+        }
+        return query
+    }
+}
+#endif

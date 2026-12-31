@@ -77,8 +77,10 @@ enum KDBXXMLRepair {
         var uncertainTexts: Set<String>
     }
 
+    #if os(macOS)
     /// The parse options the old writer used. Kept only to replay it and prove a repair.
     static let legacyXMLOptions: XMLNode.Options = [.nodePreserveAll, .nodeLoadExternalEntitiesNever]
+    #endif
 
     /// Elements that hold only text. Everything up to the matching close tag is content, even a raw `<`.
     private static let textElements: Set<String> = [
@@ -239,14 +241,18 @@ enum KDBXXMLRepair {
 
     /// Runs the old parse-and-write on the repaired text. Equal bytes prove the repair found the source.
     private static func replaysToDamage(_ repaired: [UInt8], damaged: [UInt8]) -> Bool {
+        #if os(macOS)
         var ignored = KDBXRecovery()
         let expected = stripInvalidCharacters(damaged, recovery: &ignored)
         let wrapped = Data("<V>".utf8) + Data(repaired) + Data("</V>".utf8)
-        guard let document = try? XMLDocument(data: wrapped, options: legacyXMLOptions) else { return false }
+        guard let document = try? Foundation.XMLDocument(data: wrapped, options: legacyXMLOptions) else { return false }
         let written = [UInt8](document.xmlData(options: .nodePreserveAll))
         guard let open = find(Array("<V>".utf8), in: written, from: 0),
               let close = find(Array("</V>".utf8), in: written, from: open) else { return false }
         return Array(written[(open + 3)..<close]) == expected
+        #else
+        return false
+        #endif
     }
 
     private static func stripInvalidCharacters(_ text: [UInt8], recovery: inout KDBXRecovery) -> [UInt8] {

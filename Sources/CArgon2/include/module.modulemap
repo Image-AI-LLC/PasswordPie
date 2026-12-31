@@ -1,4 +1,4 @@
 module CArgon2 {
-    header "argon2_shim.h"
+    header "argon2.h"
     export *
 }
