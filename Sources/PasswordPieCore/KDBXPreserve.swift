@@ -284,9 +284,8 @@ final class KDBXPreserve: @unchecked Sendable {
             }()
             for value in direct(binary, "Value") { value.detach() }
             let value = XMLTreeElement(name: "Value")
-            if let ref = XMLTreeNode.attribute(withName: "Ref", stringValue: String(index)) as? XMLTreeNode {
-                value.addAttribute(ref)
-            }
+            let ref = XMLTreeNode.attribute(withName: "Ref", stringValue: String(index))
+            value.addAttribute(ref)
             binary.addChild(value)
         }
     }
@@ -339,7 +338,7 @@ final class KDBXPreserve: @unchecked Sendable {
             throw KDBXError.xml("Could not copy the database XML.")
         }
         try cryptProtectedValues(in: copy, streamKey: streamKey, encrypting: true)
-        return escapingCarriageReturns(copy.xmlData())
+        return escapingCarriageReturns(try copy.xmlDataChecked())
     }
 
     // MARK: Recovery report
@@ -427,7 +426,7 @@ final class KDBXPreserve: @unchecked Sendable {
         }
         var databaseName = "PasswordPie"
         if let meta = direct(file, "Meta").first, let name = direct(meta, "DatabaseName").first {
-            databaseName = name.stringValue ?? ""
+            databaseName = storedXMLText(name.stringValue ?? "")
         }
         let recycleID = recycleBinID()
         var rootName = "PasswordPie"
@@ -440,7 +439,7 @@ final class KDBXPreserve: @unchecked Sendable {
         // before that group's entries are recorded.
         func visit(_ group: XMLTreeElement, ancestors: [GroupFrame]) {
             let nameNode = direct(group, "Name").first
-            let name = nameNode?.stringValue ?? ""
+            let name = storedXMLText(nameNode?.stringValue ?? "")
             if !seenRootName, nameNode != nil {
                 rootName = name
                 seenRootName = true
@@ -479,7 +478,7 @@ final class KDBXPreserve: @unchecked Sendable {
             }()
             node.stringValue = base64UUID(id)
         }
-        let tags = direct(element, "Tags").first?.stringValue ?? ""
+        let tags = storedXMLText(direct(element, "Tags").first?.stringValue ?? "")
         return LiveEntry(
             element: element,
             id: id,
@@ -493,10 +492,12 @@ final class KDBXPreserve: @unchecked Sendable {
         direct(element, "String").map { stringElement in
             let key = direct(stringElement, "Key").first?.stringValue ?? ""
             let valueElement = direct(stringElement, "Value").first
+            let protected = isInnerProtected(valueElement)
+            let rawValue = valueElement?.stringValue ?? ""
             return VaultField(
                 key: key,
-                value: valueElement?.stringValue ?? "",
-                protected: isInnerProtected(valueElement)
+                value: protected ? rawValue : storedXMLText(rawValue),
+                protected: protected
             )
         }
     }
@@ -512,7 +513,7 @@ final class KDBXPreserve: @unchecked Sendable {
                 id: index,
                 modified: modificationTime(of: version),
                 fields: fields(of: version),
-                tags: direct(version, "Tags").first?.stringValue ?? ""
+                tags: storedXMLText(direct(version, "Tags").first?.stringValue ?? "")
             )
         }
     }
@@ -646,8 +647,8 @@ final class KDBXPreserve: @unchecked Sendable {
             stringElement.addChild(leaf("Key", field.key))
             let value = XMLTreeElement(name: "Value")
             value.stringValue = field.value
-            if field.protected, let attribute = XMLTreeNode.attribute(withName: "Protected", stringValue: "True") as? XMLTreeNode {
-                value.addAttribute(attribute)
+            if field.protected {
+                value.addAttribute(XMLTreeNode.attribute(withName: "Protected", stringValue: "True"))
             }
             stringElement.addChild(value)
             entry.addChild(stringElement)
@@ -697,7 +698,7 @@ final class KDBXPreserve: @unchecked Sendable {
 
     /// KeePassXC drops the oldest items down to HistoryMaxItems, then drops the item that crosses HistoryMaxSize and everything older.
     private func rememberPreviousVersion(of entry: XMLTreeElement) throws {
-        guard let clone = entry.copy() as? XMLTreeElement else {
+        guard let clone = entry.copy() else {
             throw KDBXError.xml("Could not copy an entry into its history.")
         }
         for history in direct(clone, "History") {

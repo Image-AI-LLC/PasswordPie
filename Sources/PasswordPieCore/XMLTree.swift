@@ -6,6 +6,7 @@ enum XMLTreeError: Error, LocalizedError, Equatable {
     case parseFailed(String)
     case doctypeNotAllowed
     case copyFailed
+    case saveFailed
     case invalidXPath(String)
 
     var errorDescription: String? {
@@ -16,23 +17,23 @@ enum XMLTreeError: Error, LocalizedError, Equatable {
             return "XML DOCTYPE declarations are not allowed."
         case .copyFailed:
             return "Could not copy the XML document."
+        case .saveFailed:
+            return "Could not serialize the XML document."
         case .invalidXPath(let expression):
             return "Invalid XPath expression: \(expression)"
         }
     }
 }
 
-/// One-time thread-safe libxml2 initialization: disables all external entity loading process-wide.
+/// One-time thread-safe libxml2 initialization without altering the host process's global external entity loader.
 private let initializeLibXMLOnce: Void = {
     xmlInitParser()
-    xmlSetExternalEntityLoader { _, _, _ in
-        nil
-    }
 }()
 
-/// Collects structured parser errors on the current thread without writing to stderr.
+/// Collects structured parser errors and DOCTYPE detection for a single parse invocation.
 private final class XMLParseErrorCollector {
     var messages: [String] = []
+    var sawDoctype = false
 }
 
 private func xmlTreeStructuredErrorCallback(_ userData: UnsafeMutableRawPointer?, _ error: xmlErrorPtr?) {
@@ -42,6 +43,55 @@ private func xmlTreeStructuredErrorCallback(_ userData: UnsafeMutableRawPointer?
     let collector = Unmanaged<XMLParseErrorCollector>.fromOpaque(userData).takeUnretainedValue()
     collector.messages.append(message)
 }
+
+private func xmlTreeIgnoreStructuredErrorCallback(_ userData: UnsafeMutableRawPointer?, _ error: xmlErrorPtr?) {}
+
+private func xmlTreeRejectDoctypeCallback(
+    _ ctx: UnsafeMutableRawPointer?,
+    _ name: UnsafePointer<xmlChar>?,
+    _ externalID: UnsafePointer<xmlChar>?,
+    _ systemID: UnsafePointer<xmlChar>?
+) {
+    guard let ctx else { return }
+    let ctxt = ctx.assumingMemoryBound(to: xmlParserCtxt.self)
+    if let statePtr = ctxt.pointee._private {
+        let state = Unmanaged<XMLParseErrorCollector>.fromOpaque(statePtr).takeUnretainedValue()
+        state.sawDoctype = true
+    }
+    xmlStopParser(ctxt)
+}
+
+private func xmlTreeNullEntityLoaderCallback(
+    _ ctx: UnsafeMutableRawPointer?,
+    _ publicID: UnsafePointer<xmlChar>?,
+    _ systemID: UnsafePointer<xmlChar>?
+) -> xmlParserInputPtr? {
+    nil
+}
+
+private func xmlTreeNullParameterEntityCallback(
+    _ ctx: UnsafeMutableRawPointer?,
+    _ name: UnsafePointer<xmlChar>?
+) -> xmlEntityPtr? {
+    nil
+}
+
+private func xmlTreeIgnoreEntityDeclCallback(
+    _ ctx: UnsafeMutableRawPointer?,
+    _ name: UnsafePointer<xmlChar>?,
+    _ type: Int32,
+    _ publicID: UnsafePointer<xmlChar>?,
+    _ systemID: UnsafePointer<xmlChar>?,
+    _ content: UnsafeMutablePointer<xmlChar>?
+) {}
+
+private func xmlTreeIgnoreUnparsedEntityDeclCallback(
+    _ ctx: UnsafeMutableRawPointer?,
+    _ name: UnsafePointer<xmlChar>?,
+    _ publicID: UnsafePointer<xmlChar>?,
+    _ systemID: UnsafePointer<xmlChar>?,
+    _ notationName: UnsafePointer<xmlChar>?
+) {}
 
 // MARK: - Ownership & Wrapper Identity
 
@@ -67,8 +117,13 @@ private protocol XMLTreeStorage: AnyObject {
     func detachSubtree(rootedAt ptr: xmlNodePtr) -> XMLDetachedStorage
     func adoptDetached(_ detached: XMLDetachedStorage, rootPtr: xmlNodePtr) -> xmlNodePtr
     func registerMigrated(_ wrapper: XMLTreeNode, for ptr: xmlNodePtr)
-    func removeCachedSubtree(rootedAt ptr: xmlNodePtr) -> [XMLTreeNode]
+    func removeCachedSubtree(rootedAt ptr: xmlNodePtr) -> ([XMLTreeNode], [UnsafeMutableRawPointer: String])
+    func evictCachedNode(for ptr: xmlNodePtr)
     func hasCachedWrappers(inSubtreeRootedAt ptr: xmlNodePtr) -> Bool
+    func exactText(for ptr: xmlNodePtr) -> String?
+    func setExactText(_ text: String?, for ptr: xmlNodePtr)
+    func hasExactTextOverrides(inSubtreeRootedAt ptr: xmlNodePtr) -> Bool
+    func snapshotExactTextOverrides(inSubtreeRootedAt ptr: xmlNodePtr) -> [UnsafeMutableRawPointer: String]
 }
 
 /// Owns a live `xmlDocPtr` and maintains the canonical `[xmlNodePtr: XMLTreeNode]` cache for `ObjectIdentifier` stability.
@@ -77,6 +132,7 @@ private final class XMLDocStorage: XMLTreeStorage {
     private let ownedDoc: xmlDocPtr
     private let lock = NSLock()
     private var weakCache: [UnsafeMutableRawPointer: WeakNodeBox] = [:]
+    private var exactTextOverrides: [UnsafeMutableRawPointer: String] = [:]
     weak var pinPool: XMLWrapperPinPool?
 
     init(docPtr: xmlDocPtr) {
@@ -127,23 +183,73 @@ private final class XMLDocStorage: XMLTreeStorage {
         pinPool?.nodes[key] = wrapper
     }
 
-    func removeCachedSubtree(rootedAt ptr: xmlNodePtr) -> [XMLTreeNode] {
-        var collected: [XMLTreeNode] = []
+    func evictCachedNode(for ptr: xmlNodePtr) {
         lock.lock()
         defer { lock.unlock() }
-        collectAndRemoveSubtree(ptr, into: &collected)
-        return collected
+        let key = UnsafeMutableRawPointer(ptr)
+        weakCache.removeValue(forKey: key)
+        pinPool?.nodes.removeValue(forKey: key)
+        exactTextOverrides.removeValue(forKey: key)
     }
 
-    private func collectAndRemoveSubtree(_ ptr: xmlNodePtr, into collected: inout [XMLTreeNode]) {
+    func exactText(for ptr: xmlNodePtr) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return exactTextOverrides[UnsafeMutableRawPointer(ptr)]
+    }
+
+    func setExactText(_ text: String?, for ptr: xmlNodePtr) {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = UnsafeMutableRawPointer(ptr)
+        if let text {
+            exactTextOverrides[key] = text
+        } else {
+            exactTextOverrides.removeValue(forKey: key)
+        }
+    }
+
+    func hasExactTextOverrides(inSubtreeRootedAt ptr: xmlNodePtr) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !exactTextOverrides.isEmpty else { return false }
+        return containsExactTextOverride(in: ptr, overrides: exactTextOverrides)
+    }
+
+    func snapshotExactTextOverrides(inSubtreeRootedAt ptr: xmlNodePtr) -> [UnsafeMutableRawPointer: String] {
+        var snapshot: [UnsafeMutableRawPointer: String] = [:]
+        lock.lock()
+        defer { lock.unlock() }
+        guard !exactTextOverrides.isEmpty else { return snapshot }
+        collectExactTextOverrides(in: ptr, from: exactTextOverrides, into: &snapshot)
+        return snapshot
+    }
+
+    func removeCachedSubtree(rootedAt ptr: xmlNodePtr) -> ([XMLTreeNode], [UnsafeMutableRawPointer: String]) {
+        var collected: [XMLTreeNode] = []
+        var overrides: [UnsafeMutableRawPointer: String] = [:]
+        lock.lock()
+        defer { lock.unlock() }
+        collectAndRemoveSubtree(ptr, into: &collected, overrides: &overrides)
+        return (collected, overrides)
+    }
+
+    private func collectAndRemoveSubtree(
+        _ ptr: xmlNodePtr,
+        into collected: inout [XMLTreeNode],
+        overrides: inout [UnsafeMutableRawPointer: String]
+    ) {
         let key = UnsafeMutableRawPointer(ptr)
         if let existing = weakCache.removeValue(forKey: key)?.value {
             collected.append(existing)
         }
+        if let exact = exactTextOverrides.removeValue(forKey: key) {
+            overrides[key] = exact
+        }
         pinPool?.nodes.removeValue(forKey: key)
         var child = ptr.pointee.children
         while let current = child {
-            collectAndRemoveSubtree(current, into: &collected)
+            collectAndRemoveSubtree(current, into: &collected, overrides: &overrides)
             child = current.pointee.next
         }
     }
@@ -156,7 +262,7 @@ private final class XMLDocStorage: XMLTreeStorage {
 
     private func containsLiveWrapper(in ptr: xmlNodePtr) -> Bool {
         let key = UnsafeMutableRawPointer(ptr)
-        if weakCache[key]?.value != nil {
+        if weakCache[key]?.value != nil || exactTextOverrides[key] != nil {
             return true
         }
         var child = ptr.pointee.children
@@ -170,7 +276,7 @@ private final class XMLDocStorage: XMLTreeStorage {
     }
 
     func detachSubtree(rootedAt ptr: xmlNodePtr) -> XMLDetachedStorage {
-        let migrated = removeCachedSubtree(rootedAt: ptr)
+        let (migrated, overrides) = removeCachedSubtree(rootedAt: ptr)
         xmlUnlinkNode(ptr)
         let detached = XMLDetachedStorage(rootNodePtr: ptr, backingDoc: self)
         for wrapper in migrated {
@@ -178,11 +284,14 @@ private final class XMLDocStorage: XMLTreeStorage {
                 detached.registerMigrated(wrapper, for: nodePtr)
             }
         }
+        for (rawPtr, text) in overrides {
+            detached.setExactText(text, for: rawPtr.assumingMemoryBound(to: xmlNode.self))
+        }
         return detached
     }
 
     func adoptDetached(_ detached: XMLDetachedStorage, rootPtr: xmlNodePtr) -> xmlNodePtr {
-        let migrated = detached.takeAllCachedWrappers()
+        let (migrated, overrides) = detached.takeAllState()
         // If the subtree still references strings interned in a DIFFERENT document's dictionary,
         // clone it into this document so `xmlFreeDoc` never frees another document's interned string.
         if let sourceDoc = detached.backingDoc, sourceDoc !== self {
@@ -195,6 +304,14 @@ private final class XMLDocStorage: XMLTreeStorage {
                 if let oldPtr = wrapper.rawNodePtr, let newPtr = mapping[UnsafeMutableRawPointer(oldPtr)] {
                     wrapper.rawNodePtr = newPtr
                     registerMigrated(wrapper, for: newPtr)
+                } else {
+                    wrapper.rawNodePtr = nil
+                    wrapper.storage = nil
+                }
+            }
+            for (oldKey, text) in overrides {
+                if let newPtr = mapping[oldKey] {
+                    setExactText(text, for: newPtr)
                 }
             }
             return cloned
@@ -208,6 +325,9 @@ private final class XMLDocStorage: XMLTreeStorage {
                 registerMigrated(wrapper, for: nodePtr)
             }
         }
+        for (rawPtr, text) in overrides {
+            setExactText(text, for: rawPtr.assumingMemoryBound(to: xmlNode.self))
+        }
         return rootPtr
     }
 }
@@ -219,6 +339,7 @@ private final class XMLDetachedStorage: XMLTreeStorage {
     let backingDoc: XMLDocStorage?
     private let lock = NSLock()
     private var weakCache: [UnsafeMutableRawPointer: WeakNodeBox] = [:]
+    private var exactTextOverrides: [UnsafeMutableRawPointer: String] = [:]
 
     init(rootNodePtr: xmlNodePtr, backingDoc: XMLDocStorage?) {
         self.rootNodePtr = rootNodePtr
@@ -268,22 +389,71 @@ private final class XMLDetachedStorage: XMLTreeStorage {
         weakCache[UnsafeMutableRawPointer(ptr)] = WeakNodeBox(wrapper)
     }
 
-    func removeCachedSubtree(rootedAt ptr: xmlNodePtr) -> [XMLTreeNode] {
-        var collected: [XMLTreeNode] = []
+    func evictCachedNode(for ptr: xmlNodePtr) {
         lock.lock()
         defer { lock.unlock() }
-        collectAndRemoveSubtree(ptr, into: &collected)
-        return collected
+        let key = UnsafeMutableRawPointer(ptr)
+        weakCache.removeValue(forKey: key)
+        exactTextOverrides.removeValue(forKey: key)
     }
 
-    private func collectAndRemoveSubtree(_ ptr: xmlNodePtr, into collected: inout [XMLTreeNode]) {
+    func exactText(for ptr: xmlNodePtr) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return exactTextOverrides[UnsafeMutableRawPointer(ptr)]
+    }
+
+    func setExactText(_ text: String?, for ptr: xmlNodePtr) {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = UnsafeMutableRawPointer(ptr)
+        if let text {
+            exactTextOverrides[key] = text
+        } else {
+            exactTextOverrides.removeValue(forKey: key)
+        }
+    }
+
+    func hasExactTextOverrides(inSubtreeRootedAt ptr: xmlNodePtr) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !exactTextOverrides.isEmpty else { return false }
+        return containsExactTextOverride(in: ptr, overrides: exactTextOverrides)
+    }
+
+    func snapshotExactTextOverrides(inSubtreeRootedAt ptr: xmlNodePtr) -> [UnsafeMutableRawPointer: String] {
+        var snapshot: [UnsafeMutableRawPointer: String] = [:]
+        lock.lock()
+        defer { lock.unlock() }
+        guard !exactTextOverrides.isEmpty else { return snapshot }
+        collectExactTextOverrides(in: ptr, from: exactTextOverrides, into: &snapshot)
+        return snapshot
+    }
+
+    func removeCachedSubtree(rootedAt ptr: xmlNodePtr) -> ([XMLTreeNode], [UnsafeMutableRawPointer: String]) {
+        var collected: [XMLTreeNode] = []
+        var overrides: [UnsafeMutableRawPointer: String] = [:]
+        lock.lock()
+        defer { lock.unlock() }
+        collectAndRemoveSubtree(ptr, into: &collected, overrides: &overrides)
+        return (collected, overrides)
+    }
+
+    private func collectAndRemoveSubtree(
+        _ ptr: xmlNodePtr,
+        into collected: inout [XMLTreeNode],
+        overrides: inout [UnsafeMutableRawPointer: String]
+    ) {
         let key = UnsafeMutableRawPointer(ptr)
         if let existing = weakCache.removeValue(forKey: key)?.value {
             collected.append(existing)
         }
+        if let exact = exactTextOverrides.removeValue(forKey: key) {
+            overrides[key] = exact
+        }
         var child = ptr.pointee.children
         while let current = child {
-            collectAndRemoveSubtree(current, into: &collected)
+            collectAndRemoveSubtree(current, into: &collected, overrides: &overrides)
             child = current.pointee.next
         }
     }
@@ -295,7 +465,8 @@ private final class XMLDetachedStorage: XMLTreeStorage {
     }
 
     private func containsLiveWrapper(in ptr: xmlNodePtr) -> Bool {
-        if weakCache[UnsafeMutableRawPointer(ptr)]?.value != nil {
+        let key = UnsafeMutableRawPointer(ptr)
+        if weakCache[key]?.value != nil || exactTextOverrides[key] != nil {
             return true
         }
         var child = ptr.pointee.children
@@ -308,12 +479,14 @@ private final class XMLDetachedStorage: XMLTreeStorage {
         return false
     }
 
-    func takeAllCachedWrappers() -> [XMLTreeNode] {
+    func takeAllState() -> ([XMLTreeNode], [UnsafeMutableRawPointer: String]) {
         lock.lock()
         defer { lock.unlock() }
         let wrappers = weakCache.values.compactMap(\.value)
+        let overrides = exactTextOverrides
         weakCache.removeAll()
-        return wrappers
+        exactTextOverrides.removeAll()
+        return (wrappers, overrides)
     }
 
     func relinquishRootWithoutFreeing() {
@@ -331,7 +504,7 @@ private final class XMLDetachedStorage: XMLTreeStorage {
         if ptr == rootNodePtr {
             return self
         }
-        let migrated = removeCachedSubtree(rootedAt: ptr)
+        let (migrated, overrides) = removeCachedSubtree(rootedAt: ptr)
         xmlUnlinkNode(ptr)
         let detached = XMLDetachedStorage(rootNodePtr: ptr, backingDoc: backingDoc)
         for wrapper in migrated {
@@ -339,11 +512,15 @@ private final class XMLDetachedStorage: XMLTreeStorage {
                 detached.registerMigrated(wrapper, for: nodePtr)
             }
         }
+        for (rawPtr, text) in overrides {
+            detached.setExactText(text, for: rawPtr.assumingMemoryBound(to: xmlNode.self))
+        }
         return detached
     }
 
     func adoptDetached(_ detached: XMLDetachedStorage, rootPtr: xmlNodePtr) -> xmlNodePtr {
-        let migrated = detached.takeAllCachedWrappers()
+        guard detached !== self else { return rootPtr }
+        let (migrated, overrides) = detached.takeAllState()
         if let sourceDoc = detached.backingDoc, sourceDoc !== backingDoc {
             guard let cloned = xmlDocCopyNode(rootPtr, docPtr, 1) else {
                 fatalError("libxml2 failed to copy detached node across detached subtrees")
@@ -354,6 +531,14 @@ private final class XMLDetachedStorage: XMLTreeStorage {
                 if let oldPtr = wrapper.rawNodePtr, let newPtr = mapping[UnsafeMutableRawPointer(oldPtr)] {
                     wrapper.rawNodePtr = newPtr
                     registerMigrated(wrapper, for: newPtr)
+                } else {
+                    wrapper.rawNodePtr = nil
+                    wrapper.storage = nil
+                }
+            }
+            for (oldKey, text) in overrides {
+                if let newPtr = mapping[oldKey] {
+                    setExactText(text, for: newPtr)
                 }
             }
             return cloned
@@ -367,8 +552,77 @@ private final class XMLDetachedStorage: XMLTreeStorage {
                 registerMigrated(wrapper, for: nodePtr)
             }
         }
+        for (rawPtr, text) in overrides {
+            setExactText(text, for: rawPtr.assumingMemoryBound(to: xmlNode.self))
+        }
         return rootPtr
     }
+}
+
+private func containsExactTextOverride(in ptr: xmlNodePtr, overrides: [UnsafeMutableRawPointer: String]) -> Bool {
+    if overrides[UnsafeMutableRawPointer(ptr)] != nil {
+        return true
+    }
+    var child = ptr.pointee.children
+    while let current = child {
+        if containsExactTextOverride(in: current, overrides: overrides) {
+            return true
+        }
+        child = current.pointee.next
+    }
+    return false
+}
+
+private func collectExactTextOverrides(
+    in ptr: xmlNodePtr,
+    from source: [UnsafeMutableRawPointer: String],
+    into destination: inout [UnsafeMutableRawPointer: String]
+) {
+    let key = UnsafeMutableRawPointer(ptr)
+    if let exact = source[key] {
+        destination[key] = exact
+    }
+    var child = ptr.pointee.children
+    while let current = child {
+        collectExactTextOverrides(in: current, from: source, into: &destination)
+        child = current.pointee.next
+    }
+}
+
+private func isAncestorOrSelf(_ candidate: xmlNodePtr, of node: xmlNodePtr) -> Bool {
+    var current: xmlNodePtr? = node
+    while let ptr = current {
+        if ptr == candidate {
+            return true
+        }
+        guard let parent = ptr.pointee.parent, parent.pointee.type != XML_DOCUMENT_NODE else {
+            break
+        }
+        current = parent
+    }
+    return false
+}
+
+private func buildDocumentPointerMap(from oldDoc: xmlDocPtr, to newDoc: xmlDocPtr) -> [UnsafeMutableRawPointer: xmlNodePtr] {
+    var map: [UnsafeMutableRawPointer: xmlNodePtr] = [:]
+    func walk(_ old: xmlNodePtr, _ new: xmlNodePtr) {
+        map[UnsafeMutableRawPointer(old)] = new
+        var oldChild = old.pointee.children
+        var newChild = new.pointee.children
+        while let o = oldChild, let n = newChild {
+            walk(o, n)
+            oldChild = o.pointee.next
+            newChild = n.pointee.next
+        }
+    }
+    var oldChild = oldDoc.pointee.children
+    var newChild = newDoc.pointee.children
+    while let o = oldChild, let n = newChild {
+        walk(o, n)
+        oldChild = o.pointee.next
+        newChild = n.pointee.next
+    }
+    return map
 }
 
 private func buildPointerMap(from oldRoot: xmlNodePtr, to newRoot: xmlNodePtr) -> [UnsafeMutableRawPointer: xmlNodePtr] {
@@ -393,8 +647,9 @@ private func buildPointerMap(from oldRoot: xmlNodePtr, to newRoot: xmlNodePtr) -
 ///
 /// Security invariants:
 /// - Parses strictly with `XML_PARSE_NONET` only (never `NOENT`, `DTDLOAD`, `DTDATTR`, or `HUGE`).
-/// - Disables external entity loading via a one-time `xmlSetExternalEntityLoader` returning `NULL`.
-/// - Rejects any document containing a `<!DOCTYPE>` (`xmlGetIntSubset(doc) != nil`).
+/// - Installs per-context `ctxt->sax` callbacks disabling external entities, parameter entities, and DTD subsets
+///   without mutating the host process's global external entity loader.
+/// - Rejects any document containing a `<!DOCTYPE>` (both in `internalSubset`/`externalSubset` and `xmlGetIntSubset(doc) != nil`).
 final class XMLTreeDocument: @unchecked Sendable {
     fileprivate let storage: XMLDocStorage
     private let pinPool: XMLWrapperPinPool
@@ -416,21 +671,40 @@ final class XMLTreeDocument: @unchecked Sendable {
         let previousContext = __xmlStructuredErrorContext().pointee
         let collector = XMLParseErrorCollector()
         let collectorPtr = Unmanaged.passUnretained(collector).toOpaque()
+        ctxt.pointee._private = collectorPtr
+        defer { ctxt.pointee._private = nil }
+        if let sax = ctxt.pointee.sax {
+            sax.pointee.internalSubset = xmlTreeRejectDoctypeCallback
+            sax.pointee.externalSubset = xmlTreeRejectDoctypeCallback
+            sax.pointee.resolveEntity = xmlTreeNullEntityLoaderCallback
+            sax.pointee.getParameterEntity = xmlTreeNullParameterEntityCallback
+            sax.pointee.entityDecl = xmlTreeIgnoreEntityDeclCallback
+            sax.pointee.unparsedEntityDecl = xmlTreeIgnoreUnparsedEntityDeclCallback
+        }
         xmlSetStructuredErrorFunc(collectorPtr, xmlTreeStructuredErrorCallback)
         defer { xmlSetStructuredErrorFunc(previousContext, previousHandler) }
 
         // Strictly XML_PARSE_NONET ONLY: never NOENT, DTDLOAD, DTDATTR, or HUGE.
         let parseOptions = Int32(XML_PARSE_NONET.rawValue)
-        let parsedDoc: xmlDocPtr? = data.withUnsafeBytes { rawBuffer in
-            guard let base = rawBuffer.baseAddress else { return nil }
-            return xmlCtxtReadMemory(
-                ctxt,
-                base.assumingMemoryBound(to: CChar.self),
-                Int32(rawBuffer.count),
-                nil,
-                nil,
-                parseOptions
-            )
+        let parsedDoc: xmlDocPtr? = withExtendedLifetime(collector) {
+            data.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return nil }
+                return xmlCtxtReadMemory(
+                    ctxt,
+                    base.assumingMemoryBound(to: CChar.self),
+                    Int32(rawBuffer.count),
+                    nil,
+                    nil,
+                    parseOptions
+                )
+            }
+        }
+
+        if collector.sawDoctype {
+            if let doc = parsedDoc {
+                xmlFreeDoc(doc)
+            }
+            throw XMLTreeError.doctypeNotAllowed
         }
 
         guard let doc = parsedDoc, ctxt.pointee.wellFormed != 0 else {
@@ -449,7 +723,7 @@ final class XMLTreeDocument: @unchecked Sendable {
             throw XMLTreeError.parseFailed("The XML document could not be parsed.")
         }
 
-        // Reject any DOCTYPE declaration outright (blocks XXE & Billion Laughs DTD payloads).
+        // Defense-in-depth: reject any DOCTYPE declaration outright (blocks XXE & Billion Laughs DTD payloads).
         if xmlGetIntSubset(doc) != nil {
             xmlFreeDoc(doc)
             throw XMLTreeError.doctypeNotAllowed
@@ -483,18 +757,43 @@ final class XMLTreeDocument: @unchecked Sendable {
         guard let docPtr = storage.docPtr, let copied = xmlCopyDoc(docPtr, 1) else {
             throw XMLTreeError.copyFailed
         }
-        return XMLTreeDocument(docPtr: copied)
+        let copyDoc = XMLTreeDocument(docPtr: copied)
+        if let root = xmlDocGetRootElement(docPtr) {
+            let overrides = storage.snapshotExactTextOverrides(inSubtreeRootedAt: root)
+            if !overrides.isEmpty {
+                let mapping = buildDocumentPointerMap(from: docPtr, to: copied)
+                for (oldKey, text) in overrides {
+                    if let newPtr = mapping[oldKey] {
+                        copyDoc.storage.setExactText(text, for: newPtr)
+                    }
+                }
+            }
+        }
+        return copyDoc
+    }
+
+    func xmlDataChecked() throws -> Data {
+        guard let docPtr = storage.docPtr, let buffer = xmlBufferCreate() else {
+            throw XMLTreeError.saveFailed
+        }
+        defer { xmlBufferFree(buffer) }
+        guard let saveCtxt = xmlSaveToBuffer(buffer, "UTF-8", 0) else {
+            throw XMLTreeError.saveFailed
+        }
+        let saved = xmlSaveDoc(saveCtxt, docPtr)
+        let closed = xmlSaveClose(saveCtxt)
+        guard saved >= 0, closed >= 0 else {
+            throw XMLTreeError.saveFailed
+        }
+        let length = Int(xmlBufferLength(buffer))
+        guard length > 0, let content = xmlBufferContent(buffer) else {
+            throw XMLTreeError.saveFailed
+        }
+        return Data(bytes: content, count: length)
     }
 
     func xmlData() -> Data {
-        guard let docPtr = storage.docPtr, let buffer = xmlBufferCreate() else { return Data() }
-        defer { xmlBufferFree(buffer) }
-        guard let saveCtxt = xmlSaveToBuffer(buffer, "UTF-8", 0) else { return Data() }
-        _ = xmlSaveDoc(saveCtxt, docPtr)
-        _ = xmlSaveClose(saveCtxt)
-        let length = Int(xmlBufferLength(buffer))
-        guard length > 0, let content = xmlBufferContent(buffer) else { return Data() }
-        return Data(bytes: content, count: length)
+        (try? xmlDataChecked()) ?? Data()
     }
 
     var xmlString: String {
@@ -502,16 +801,27 @@ final class XMLTreeDocument: @unchecked Sendable {
     }
 
     func nodes(forXPath expression: String) throws -> [XMLTreeNode] {
+        guard !expression.utf8.contains(0) else {
+            throw XMLTreeError.invalidXPath(expression)
+        }
         guard let docPtr = storage.docPtr, let xpathCtx = xmlXPathNewContext(docPtr) else {
             throw XMLTreeError.invalidXPath(expression)
         }
         defer { xmlXPathFreeContext(xpathCtx) }
 
+        if let root = xmlDocGetRootElement(docPtr) {
+            var ns = root.pointee.nsDef
+            while let current = ns {
+                if let prefix = current.pointee.prefix, let href = current.pointee.href {
+                    _ = xmlXPathRegisterNs(xpathCtx, prefix, href)
+                }
+                ns = current.pointee.next
+            }
+        }
+
         let previousHandler = __xmlStructuredError().pointee
         let previousContext = __xmlStructuredErrorContext().pointee
-        let collector = XMLParseErrorCollector()
-        let collectorPtr = Unmanaged.passUnretained(collector).toOpaque()
-        xmlSetStructuredErrorFunc(collectorPtr, xmlTreeStructuredErrorCallback)
+        xmlSetStructuredErrorFunc(nil, xmlTreeIgnoreStructuredErrorCallback)
         defer { xmlSetStructuredErrorFunc(previousContext, previousHandler) }
 
         guard let result = xmlXPathEvalExpression(expression, xpathCtx) else {
@@ -526,14 +836,18 @@ final class XMLTreeDocument: @unchecked Sendable {
         found.reserveCapacity(Int(nodeSet.pointee.nodeNr))
         for i in 0..<Int(nodeSet.pointee.nodeNr) {
             guard let ptr = table[i] else { continue }
-            if ptr.pointee.type == XML_ATTRIBUTE_NODE {
+            switch ptr.pointee.type {
+            case XML_ATTRIBUTE_NODE:
                 let attrPtr = UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: xmlAttr.self)
-                if let parentPtr = attrPtr.pointee.parent, let rawName = attrPtr.pointee.name {
+                if let parentPtr = attrPtr.pointee.parent, let name = attributeQualifiedName(attrPtr) {
                     let parentElement = storage.wrapElement(parentPtr)
-                    found.append(XMLTreeNode(attachedAttributeName: String(cString: rawName), element: parentElement))
+                    found.append(XMLTreeNode(attachedAttributeName: name, element: parentElement))
                 }
-            } else {
+            case XML_ELEMENT_NODE, XML_TEXT_NODE, XML_CDATA_SECTION_NODE, XML_COMMENT_NODE, XML_PI_NODE:
                 found.append(storage.wrapNode(ptr))
+            default:
+                // Skip unsupported XPath node kinds such as XML_NAMESPACE_DECL (xmlNs) and XML_DOCUMENT_NODE (xmlDoc).
+                continue
             }
         }
         return found
@@ -560,7 +874,9 @@ class XMLTreeNode: Equatable, @unchecked Sendable {
 
     // Attribute-only storage (attached to an element, or detached before `addAttribute`).
     fileprivate var isAttributeNode: Bool = false
-    fileprivate weak var attributeOwnerElement: XMLTreeElement?
+    // Strong while attached so attributes vended from temporary wrappers of copied/detached trees keep their value.
+    // Elements do not cache attribute wrappers, so this creates no retain cycle.
+    fileprivate var attributeOwnerElement: XMLTreeElement?
     fileprivate var attributeNameStorage: String?
     fileprivate var detachedAttributeValue: String?
 
@@ -609,7 +925,9 @@ class XMLTreeNode: Equatable, @unchecked Sendable {
         if isAttributeNode { return attributeNameStorage }
         guard let ptr = rawNodePtr else { return nil }
         switch ptr.pointee.type {
-        case XML_ELEMENT_NODE, XML_PI_NODE, XML_ATTRIBUTE_NODE:
+        case XML_ELEMENT_NODE, XML_ATTRIBUTE_NODE:
+            return nodeQualifiedName(ptr)
+        case XML_PI_NODE:
             guard let cName = ptr.pointee.name else { return nil }
             return String(cString: cName)
         default:
@@ -629,6 +947,14 @@ class XMLTreeNode: Equatable, @unchecked Sendable {
                 return detachedAttributeValue ?? ""
             }
             guard let ptr = rawNodePtr else { return nil }
+            if let currentStorage = storage {
+                if ptr.pointee.type == XML_TEXT_NODE, let exact = currentStorage.exactText(for: ptr) {
+                    return exact
+                }
+                if ptr.pointee.type == XML_ELEMENT_NODE, currentStorage.hasExactTextOverrides(inSubtreeRootedAt: ptr) {
+                    return exactElementStringValue(ptr, in: currentStorage)
+                }
+            }
             guard let content = xmlNodeGetContent(ptr) else { return "" }
             defer { xmlFree(content) }
             return String(cString: content)
@@ -650,10 +976,19 @@ class XMLTreeNode: Equatable, @unchecked Sendable {
             guard let ptr = rawNodePtr, let currentStorage = storage else { return }
             if ptr.pointee.type == XML_ELEMENT_NODE {
                 removeAllChildren(of: ptr, in: currentStorage)
-                if !text.isEmpty, let textNode = xmlNewDocText(ptr.pointee.doc, text) {
-                    _ = xmlAddChild(ptr, textNode)
+                if !text.isEmpty {
+                    if text.utf8.contains(0), let textNode = xmlNewDocText(ptr.pointee.doc, "") {
+                        _ = xmlAddChild(ptr, textNode)
+                        currentStorage.setExactText(text, for: textNode)
+                    } else if let textNode = xmlNewDocText(ptr.pointee.doc, text) {
+                        _ = xmlAddChild(ptr, textNode)
+                    }
                 }
+            } else if ptr.pointee.type == XML_TEXT_NODE, text.utf8.contains(0) {
+                xmlNodeSetContent(ptr, "")
+                currentStorage.setExactText(text, for: ptr)
             } else {
+                currentStorage.setExactText(nil, for: ptr)
                 // On text/comment/CDATA nodes, xmlNodeSetContent sets literal UTF-8 content without entity parsing.
                 xmlNodeSetContent(ptr, text)
             }
@@ -706,7 +1041,7 @@ class XMLTreeNode: Equatable, @unchecked Sendable {
         if isAttributeNode {
             if let owner = attributeOwnerElement, let attrName = attributeNameStorage, let elemPtr = owner.rawNodePtr {
                 detachedAttributeValue = stringValue
-                _ = xmlUnsetProp(elemPtr, attrName)
+                unsetAttribute(named: attrName, from: elemPtr)
                 attributeOwnerElement = nil
             }
             return
@@ -719,21 +1054,30 @@ class XMLTreeNode: Equatable, @unchecked Sendable {
         guard let ptr = rawNodePtr, let buffer = xmlBufferCreate() else { return "" }
         defer { xmlBufferFree(buffer) }
         guard let saveCtxt = xmlSaveToBuffer(buffer, "UTF-8", 0) else { return "" }
-        _ = xmlSaveTree(saveCtxt, ptr)
-        _ = xmlSaveClose(saveCtxt)
+        let saved = xmlSaveTree(saveCtxt, ptr)
+        let closed = xmlSaveClose(saveCtxt)
+        guard saved >= 0, closed >= 0 else { return "" }
         let length = Int(xmlBufferLength(buffer))
         guard length > 0, let content = xmlBufferContent(buffer) else { return "" }
         return String(decoding: UnsafeBufferPointer(start: content, count: length), as: UTF8.self)
     }
 }
 
-private func attributeQualifiedName(_ prop: xmlAttrPtr) -> String? {
-    guard let rawName = prop.pointee.name else { return nil }
-    let localName = String(cString: rawName)
-    if let ns = prop.pointee.ns, let rawPrefix = ns.pointee.prefix {
-        return "\(String(cString: rawPrefix)):\(localName)"
+private func qualifiedName(localName: UnsafePointer<xmlChar>?, ns: UnsafePointer<xmlNs>?) -> String? {
+    guard let localName else { return nil }
+    let local = String(cString: localName)
+    if let ns, let rawPrefix = ns.pointee.prefix {
+        return "\(String(cString: rawPrefix)):\(local)"
     }
-    return localName
+    return local
+}
+
+private func nodeQualifiedName(_ ptr: xmlNodePtr) -> String? {
+    qualifiedName(localName: ptr.pointee.name, ns: ptr.pointee.ns)
+}
+
+private func attributeQualifiedName(_ prop: xmlAttrPtr) -> String? {
+    qualifiedName(localName: prop.pointee.name, ns: prop.pointee.ns)
 }
 
 private func findAttribute(named name: String, on elementPtr: xmlNodePtr) -> xmlAttrPtr? {
@@ -745,6 +1089,40 @@ private func findAttribute(named name: String, on elementPtr: xmlNodePtr) -> xml
         prop = current.pointee.next
     }
     return nil
+}
+
+private func unsetAttribute(named name: String, from elementPtr: xmlNodePtr) {
+    guard let prop = findAttribute(named: name, on: elementPtr) else { return }
+    if let ns = prop.pointee.ns, let localName = prop.pointee.name {
+        _ = xmlUnsetNsProp(elementPtr, ns, localName)
+    } else {
+        _ = xmlUnsetProp(elementPtr, name)
+    }
+}
+
+private func rawNodeContent(_ ptr: xmlNodePtr) -> String {
+    guard let content = xmlNodeGetContent(ptr) else { return "" }
+    defer { xmlFree(content) }
+    return String(cString: content)
+}
+
+private func exactElementStringValue(_ elementPtr: xmlNodePtr, in storage: any XMLTreeStorage) -> String {
+    var result = ""
+    var child = elementPtr.pointee.children
+    while let current = child {
+        switch current.pointee.type {
+        case XML_TEXT_NODE:
+            result += storage.exactText(for: current) ?? rawNodeContent(current)
+        case XML_CDATA_SECTION_NODE:
+            result += rawNodeContent(current)
+        case XML_ELEMENT_NODE:
+            result += exactElementStringValue(current, in: storage)
+        default:
+            break
+        }
+        child = current.pointee.next
+    }
+    return result
 }
 
 private func removeAllChildren(of elementPtr: xmlNodePtr, in storage: any XMLTreeStorage) {
@@ -789,6 +1167,17 @@ final class XMLTreeElement: XMLTreeNode, @unchecked Sendable {
     func copy() -> XMLTreeElement? {
         guard let ptr = rawNodePtr, let copied = xmlCopyNode(ptr, 1) else { return nil }
         let detached = XMLDetachedStorage(rootNodePtr: copied, backingDoc: nil)
+        if let sourceStorage = storage {
+            let overrides = sourceStorage.snapshotExactTextOverrides(inSubtreeRootedAt: ptr)
+            if !overrides.isEmpty {
+                let mapping = buildPointerMap(from: ptr, to: copied)
+                for (oldKey, text) in overrides {
+                    if let newPtr = mapping[oldKey] {
+                        detached.setExactText(text, for: newPtr)
+                    }
+                }
+            }
+        }
         return detached.wrapElement(copied)
     }
 
@@ -812,15 +1201,22 @@ final class XMLTreeElement: XMLTreeNode, @unchecked Sendable {
 
     func addAttribute(_ attribute: XMLTreeNode) {
         guard let ptr = rawNodePtr, attribute.isAttributeNode, let attrName = attribute.attributeNameStorage else { return }
+        if let previousOwner = attribute.attributeOwnerElement, previousOwner !== self {
+            attribute.detach()
+        }
         let value = attribute.stringValue ?? ""
-        _ = xmlSetProp(ptr, attrName, value)
+        if let prop = findAttribute(named: attrName, on: ptr), let ns = prop.pointee.ns, let localName = prop.pointee.name {
+            _ = xmlSetNsProp(ptr, ns, localName, value)
+        } else {
+            _ = xmlSetProp(ptr, attrName, value)
+        }
         attribute.attributeOwnerElement = self
         attribute.detachedAttributeValue = nil
     }
 
     func removeAttribute(forName name: String) {
         guard let ptr = rawNodePtr else { return }
-        _ = xmlUnsetProp(ptr, name)
+        unsetAttribute(named: name, from: ptr)
     }
 
     func elements(forName name: String) -> [XMLTreeElement] {
@@ -829,8 +1225,7 @@ final class XMLTreeElement: XMLTreeNode, @unchecked Sendable {
         var child = ptr.pointee.children
         while let current = child {
             if current.pointee.type == XML_ELEMENT_NODE,
-               let rawName = current.pointee.name,
-               String(cString: rawName) == name {
+               nodeQualifiedName(current) == name {
                 result.append(currentStorage.wrapElement(current))
             }
             child = current.pointee.next
@@ -839,30 +1234,119 @@ final class XMLTreeElement: XMLTreeNode, @unchecked Sendable {
     }
 
     func addChild(_ child: XMLTreeNode) {
-        guard let parentPtr = rawNodePtr, let childPtr = prepareForInsertion(child) else { return }
-        _ = xmlAddChild(parentPtr, childPtr)
+        guard let parentPtr = rawNodePtr, let targetStorage = storage,
+              let childPtr = prepareForInsertion(child, into: parentPtr, targetStorage: targetStorage) else { return }
+        let isText = childPtr.pointee.type == XML_TEXT_NODE
+        let childExact = isText ? targetStorage.exactText(for: childPtr) : nil
+        let childText = isText ? (childExact ?? rawNodeContent(childPtr)) : nil
+        let lastPtr = parentPtr.pointee.last
+        let lastExact = (isText && lastPtr?.pointee.type == XML_TEXT_NODE) ? lastPtr.flatMap { targetStorage.exactText(for: $0) } : nil
+        let lastText = (isText && lastPtr?.pointee.type == XML_TEXT_NODE) ? lastPtr.map { lastExact ?? rawNodeContent($0) } : nil
+        let added = xmlAddChild(parentPtr, childPtr)
+        finalizeInsertedChild(
+            child,
+            childPtr: childPtr,
+            returned: added,
+            targetStorage: targetStorage,
+            mergedOverride: { surviving in
+                guard isText, childExact != nil || lastExact != nil,
+                      let lastPtr, surviving == lastPtr,
+                      let prefix = lastText, let suffix = childText else { return nil }
+                return prefix + suffix
+            }
+        )
     }
 
     func insertChild(_ child: XMLTreeNode, at index: Int) {
-        guard let parentPtr = rawNodePtr, let childPtr = prepareForInsertion(child) else { return }
+        guard let parentPtr = rawNodePtr, let targetStorage = storage,
+              let childPtr = prepareForInsertion(child, into: parentPtr, targetStorage: targetStorage) else { return }
+        let target: xmlNodePtr?
         if index <= 0 {
-            if let first = parentPtr.pointee.children {
-                _ = xmlAddPrevSibling(first, childPtr)
-            } else {
-                _ = xmlAddChild(parentPtr, childPtr)
+            target = parentPtr.pointee.children
+        } else {
+            var current = parentPtr.pointee.children
+            var i = 0
+            while let node = current, i < index {
+                current = node.pointee.next
+                i += 1
             }
+            target = current
+        }
+
+        let isText = childPtr.pointee.type == XML_TEXT_NODE
+        let childExact = isText ? targetStorage.exactText(for: childPtr) : nil
+        let childText = isText ? (childExact ?? rawNodeContent(childPtr)) : nil
+
+        if let target {
+            let prevPtr = target.pointee.prev
+            let prevExact = (isText && prevPtr?.pointee.type == XML_TEXT_NODE) ? prevPtr.flatMap { targetStorage.exactText(for: $0) } : nil
+            let prevText = (isText && prevPtr?.pointee.type == XML_TEXT_NODE) ? prevPtr.map { prevExact ?? rawNodeContent($0) } : nil
+            let targetExact = (isText && target.pointee.type == XML_TEXT_NODE) ? targetStorage.exactText(for: target) : nil
+            let targetText = (isText && target.pointee.type == XML_TEXT_NODE) ? (targetExact ?? rawNodeContent(target)) : nil
+            let added = xmlAddPrevSibling(target, childPtr)
+            finalizeInsertedChild(
+                child,
+                childPtr: childPtr,
+                returned: added,
+                targetStorage: targetStorage,
+                mergedOverride: { surviving in
+                    guard isText, let suffix = childText else { return nil }
+                    if let prevPtr, surviving == prevPtr, childExact != nil || prevExact != nil, let prefix = prevText {
+                        return prefix + suffix
+                    }
+                    if surviving == target, childExact != nil || targetExact != nil, let right = targetText {
+                        return suffix + right
+                    }
+                    return nil
+                }
+            )
+        } else {
+            let lastPtr = parentPtr.pointee.last
+            let lastExact = (isText && lastPtr?.pointee.type == XML_TEXT_NODE) ? lastPtr.flatMap { targetStorage.exactText(for: $0) } : nil
+            let lastText = (isText && lastPtr?.pointee.type == XML_TEXT_NODE) ? lastPtr.map { lastExact ?? rawNodeContent($0) } : nil
+            let added = xmlAddChild(parentPtr, childPtr)
+            finalizeInsertedChild(
+                child,
+                childPtr: childPtr,
+                returned: added,
+                targetStorage: targetStorage,
+                mergedOverride: { surviving in
+                    guard isText, childExact != nil || lastExact != nil,
+                          let lastPtr, surviving == lastPtr,
+                          let prefix = lastText, let suffix = childText else { return nil }
+                    return prefix + suffix
+                }
+            )
+        }
+    }
+
+    private func finalizeInsertedChild(
+        _ child: XMLTreeNode,
+        childPtr: xmlNodePtr,
+        returned: xmlNodePtr?,
+        targetStorage: any XMLTreeStorage,
+        mergedOverride: (xmlNodePtr) -> String?
+    ) {
+        guard let returned else {
+            let (migrated, _) = targetStorage.removeCachedSubtree(rootedAt: childPtr)
+            if childPtr.pointee.parent == nil {
+                xmlFreeNode(childPtr)
+            }
+            for wrapper in migrated {
+                wrapper.rawNodePtr = nil
+                wrapper.storage = nil
+            }
+            child.rawNodePtr = nil
+            child.storage = nil
             return
         }
-        var current = parentPtr.pointee.children
-        var i = 0
-        while let node = current, i < index {
-            current = node.pointee.next
-            i += 1
-        }
-        if let target = current {
-            _ = xmlAddPrevSibling(target, childPtr)
-        } else {
-            _ = xmlAddChild(parentPtr, childPtr)
+        if returned != childPtr {
+            if let merged = mergedOverride(returned) {
+                targetStorage.setExactText(merged, for: returned)
+            }
+            targetStorage.evictCachedNode(for: childPtr)
+            child.rawNodePtr = nil
+            child.storage = nil
         }
     }
 
@@ -891,10 +1375,13 @@ final class XMLTreeElement: XMLTreeNode, @unchecked Sendable {
             current = candidate.pointee.next
             i += 1
         }
-        guard let oldPtr = current, let newPtr = prepareForInsertion(node) else { return }
+        guard let oldPtr = current, let nodePtr = node.rawNodePtr else { return }
+        if oldPtr == nodePtr { return }
+        if isAncestorOrSelf(nodePtr, of: parentPtr) { return }
+        guard let newPtr = prepareForInsertion(node, into: parentPtr, targetStorage: currentStorage) else { return }
         if currentStorage.hasCachedWrappers(inSubtreeRootedAt: oldPtr) {
-            // Migrate cached wrappers of `oldPtr` to a detached owner before unlinking via `xmlReplaceNode`.
-            let migrated = currentStorage.removeCachedSubtree(rootedAt: oldPtr)
+            // Migrate cached wrappers and exact-text overrides of `oldPtr` to a detached owner before unlinking.
+            let (migrated, overrides) = currentStorage.removeCachedSubtree(rootedAt: oldPtr)
             _ = xmlReplaceNode(oldPtr, newPtr)
             let detached = XMLDetachedStorage(rootNodePtr: oldPtr, backingDoc: currentStorage.docStorage)
             for wrapper in migrated {
@@ -902,20 +1389,33 @@ final class XMLTreeElement: XMLTreeNode, @unchecked Sendable {
                     detached.registerMigrated(wrapper, for: ptr)
                 }
             }
+            for (rawPtr, text) in overrides {
+                detached.setExactText(text, for: rawPtr.assumingMemoryBound(to: xmlNode.self))
+            }
         } else {
             _ = xmlReplaceNode(oldPtr, newPtr)
             xmlFreeNode(oldPtr)
         }
     }
 
-    /// Ensures `child` is unlinked from any previous parent and adopts its ownership into `self.storage`.
-    private func prepareForInsertion(_ child: XMLTreeNode) -> xmlNodePtr? {
-        guard let targetStorage = storage, let childPtr = child.rawNodePtr else { return nil }
+    /// Ensures `child` is not `self`/an ancestor, unlinks it from any previous parent, and adopts ownership into `targetStorage`.
+    private func prepareForInsertion(
+        _ child: XMLTreeNode,
+        into parentPtr: xmlNodePtr,
+        targetStorage: any XMLTreeStorage
+    ) -> xmlNodePtr? {
+        guard let childPtr = child.rawNodePtr else { return nil }
+        if isAncestorOrSelf(childPtr, of: parentPtr) {
+            return nil
+        }
         if childPtr.pointee.parent != nil {
             child.detach()
         }
         guard let updatedPtr = child.rawNodePtr else { return nil }
         if let detached = child.storage as? XMLDetachedStorage {
+            if let targetDetached = targetStorage as? XMLDetachedStorage, detached === targetDetached {
+                return nil
+            }
             return targetStorage.adoptDetached(detached, rootPtr: updatedPtr)
         }
         return updatedPtr

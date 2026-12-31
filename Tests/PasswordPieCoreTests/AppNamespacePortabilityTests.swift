@@ -61,6 +61,15 @@ final class AppNamespacePortabilityTests: XCTestCase {
         XCTAssertEqual(hex(idThreaded), "a3161de99d0e7c0762364b2c4b3ea2b950005973f8879d54287fd8bd56921f36")
     }
 
+    func testTouchIDEnrollmentOfferInteractionNotAllowedMatchesPlatform() {
+        let offer = TouchIDEnrollment.offer(hardware: true, probe: errSecInteractionNotAllowed)
+        #if os(iOS)
+        XCTAssertEqual(offer, .available)
+        #else
+        XCTAssertEqual(offer, .unreadable)
+        #endif
+    }
+
     private func hex(_ data: Data) -> String {
         data.map { String(format: "%02x", $0) }.joined()
     }

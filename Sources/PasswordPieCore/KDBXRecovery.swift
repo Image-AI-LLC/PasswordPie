@@ -251,6 +251,8 @@ enum KDBXXMLRepair {
               let close = find(Array("</V>".utf8), in: written, from: open) else { return false }
         return Array(written[(open + 3)..<close]) == expected
         #else
+        // Non-macOS builds lack Foundation.XMLDocument to replay legacy damage, so VaultFile.openRecovering
+        // keeps repaired vaults in memory rather than automatically overwriting the file on disk.
         return false
         #endif
     }

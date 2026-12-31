@@ -1,4 +1,5 @@
 import CryptoKit
+import libxml2
 import XCTest
 @testable import PasswordPieCore
 
@@ -245,5 +246,267 @@ final class XMLSecurityTests: XCTestCase {
         }()
         XCTAssertEqual(direct(detachedSurvivor, "DatabaseName").first?.stringValue, "Original")
         XCTAssertEqual(direct(copiedSurvivor, "DatabaseName").first?.stringValue, "Original")
+    }
+
+    // MARK: - Round 1 Review Regressions
+
+    func testEmbeddedNulInProtectedValueRoundTripsThroughKDBXAndCopies() throws {
+        let secret = "p\u{0}w"
+        var vault = Vault(name: "NulTest")
+        vault.entries = [
+            VaultEntry(
+                fields: [
+                    VaultField(key: "Title", value: "EmbeddedNul", protected: false),
+                    VaultField(key: "UserName", value: "ada", protected: false),
+                    VaultField(key: "Password", value: secret, protected: true),
+                    VaultField(key: "URL", value: "https://example.com", protected: false),
+                    VaultField(key: "Notes", value: "", protected: false)
+                ]
+            )
+        ]
+        let saved = try KDBX.save(vault: &vault, password: "master-password")
+        let loaded = try KDBX.load(data: saved, password: "master-password")
+        XCTAssertEqual(loaded.entries.first?.password, secret)
+
+        // Isolated copy and element copy (used by save and history) must retain embedded NULs.
+        let preserve = try XCTUnwrap(loaded.preserve)
+        let copiedPreserve = try preserve.isolatedCopy()
+        let copiedEntry = try XCTUnwrap(
+            copiedPreserve.document.rootElement()
+                .flatMap { direct($0, "Root").first }
+                .flatMap { direct($0, "Group").first }
+                .flatMap { direct($0, "Entry").first }
+                .flatMap { $0.copy() }
+        )
+        let copiedPassword = direct(copiedEntry, "String")
+            .first { direct($0, "Key").first?.stringValue == "Password" }
+            .flatMap { direct($0, "Value").first }
+        XCTAssertEqual(copiedPassword?.stringValue, secret)
+
+        var reloaded = loaded
+        let resaved = try KDBX.save(vault: &reloaded, password: "master-password")
+        let final = try KDBX.load(data: resaved, password: "master-password")
+        XCTAssertEqual(final.entries.first?.password, secret)
+    }
+
+    func testInvalidXPathAndEmbeddedNulXPathThrowWithoutCrash() throws {
+        let doc = try XMLTreeDocument(xmlString: "<Root><Entry/></Root>")
+        XCTAssertThrowsError(try doc.nodes(forXPath: "///invalid[[[")) { error in
+            XCTAssertEqual(error as? XMLTreeError, .invalidXPath("///invalid[[["))
+        }
+        XCTAssertThrowsError(try doc.nodes(forXPath: "//Entry\0ignored")) { error in
+            XCTAssertEqual(error as? XMLTreeError, .invalidXPath("//Entry\0ignored"))
+        }
+        XCTAssertTrue(try doc.nodes(forXPath: "//namespace::*").isEmpty)
+        XCTAssertTrue(try doc.nodes(forXPath: "/").isEmpty)
+    }
+
+    func testTextNodeCoalescingInvalidatesMergedWrapperSafely() throws {
+        let appendTargetDoc = try XMLTreeDocument(xmlString: "<Root>a</Root>")
+        let appendTarget = try XCTUnwrap(appendTargetDoc.rootElement())
+        let donorDoc1 = try XMLTreeDocument(xmlString: "<Donor>b</Donor>")
+        let donorText1 = try XCTUnwrap(donorDoc1.rootElement()?.children?.first)
+        donorText1.detach()
+        appendTarget.addChild(donorText1)
+        XCTAssertEqual(appendTarget.stringValue, "ab")
+        XCTAssertNil(donorText1.stringValue)
+
+        let insertTargetDoc = try XMLTreeDocument(xmlString: "<Root>z</Root>")
+        let insertTarget = try XCTUnwrap(insertTargetDoc.rootElement())
+        let donorDoc2 = try XMLTreeDocument(xmlString: "<Donor>x</Donor>")
+        let donorText2 = try XCTUnwrap(donorDoc2.rootElement()?.children?.first)
+        donorText2.detach()
+        insertTarget.insertChild(donorText2, at: 0)
+        XCTAssertEqual(insertTarget.stringValue, "xz")
+        XCTAssertNil(donorText2.stringValue)
+
+        // Coalescing when an exact-text override (embedded NUL) is involved preserves every byte.
+        let nulTarget = XMLTreeElement(name: "Root")
+        nulTarget.stringValue = "a\u{0}b"
+        let nulDonor = XMLTreeElement(name: "Donor")
+        nulDonor.stringValue = "c\u{0}d"
+        let nulText = try XCTUnwrap(nulDonor.children?.first)
+        nulText.detach()
+        nulTarget.addChild(nulText)
+        XCTAssertEqual(nulTarget.stringValue, "a\u{0}bc\u{0}d")
+        XCTAssertNil(nulText.stringValue)
+    }
+
+    func testCyclePreventionAndSelfReplaceAreNoOps() throws {
+        let root = XMLTreeElement(name: "Root")
+        let child = XMLTreeElement(name: "Child")
+        let grandchild = XMLTreeElement(name: "Grandchild")
+        child.addChild(grandchild)
+        root.addChild(child)
+
+        root.addChild(root)
+        grandchild.addChild(root)
+        child.insertChild(root, at: 0)
+        root.replaceChild(at: 0, with: child)
+        root.replaceChild(at: 0, with: root)
+
+        XCTAssertEqual(root.children?.count, 1)
+        XCTAssertTrue(root.children?.first === child)
+        XCTAssertEqual(child.children?.count, 1)
+        XCTAssertTrue(child.children?.first === grandchild)
+
+        let doc = try XMLTreeDocument(xmlString: "<Root><Child><Leaf/></Child></Root>")
+        let docRoot = try XCTUnwrap(doc.rootElement())
+        let docChild = try XCTUnwrap(direct(docRoot, "Child").first)
+        let docLeaf = try XCTUnwrap(direct(docChild, "Leaf").first)
+        docRoot.addChild(docRoot)
+        docLeaf.addChild(docRoot)
+        docRoot.replaceChild(at: 0, with: docChild)
+        docRoot.replaceChild(at: 0, with: docRoot)
+        XCTAssertEqual(direct(docRoot, "Child").count, 1)
+        XCTAssertEqual(direct(docChild, "Leaf").count, 1)
+    }
+
+    func testQualifiedElementNamesRemainDistinctAndOpaque() throws {
+        let groupID = base64UUID(UUID())
+        let entryID = base64UUID(UUID())
+        let streamKey = Data(repeating: 0x33, count: 64)
+        let parts = sha512SplitKey(protectedStreamKey: streamKey)
+        var encryptStream = ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0)
+        let realPasswordCipher = encryptStream.xor(Data("real-pass".utf8)).base64EncodedString()
+
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <KeePassFile xmlns:ext="urn:addon">
+          <Meta><DatabaseName>NS</DatabaseName></Meta>
+          <Root>
+            <Group>
+              <UUID>\(groupID)</UUID>
+              <Name>Root</Name>
+              <ext:Entry>
+                <UUID>\(base64UUID(UUID()))</UUID>
+                <String><Key>Title</Key><Value>Fake</Value></String>
+              </ext:Entry>
+              <Entry>
+                <UUID>\(entryID)</UUID>
+                <ext:Value Protected="True">not-base64-must-stay-opaque</ext:Value>
+                <String><Key>Title</Key><Value>Real</Value></String>
+                <String><Key>Password</Key><Value Protected="True">\(realPasswordCipher)</Value></String>
+              </Entry>
+            </Group>
+          </Root>
+        </KeePassFile>
+        """
+        let kdbx = try KDBX.testingDatabase(rawXML: Data(xml.utf8), streamKey: streamKey, password: "pw")
+        let loaded = try KDBX.load(data: kdbx, password: "pw")
+        XCTAssertEqual(loaded.entries.map(\.title), ["Real"])
+        XCTAssertEqual(loaded.entries.first?.password, "real-pass")
+
+        let doc = try XMLTreeDocument(xmlString: xml)
+        let group = try XCTUnwrap(doc.rootElement().flatMap { direct($0, "Root").first }.flatMap { direct($0, "Group").first })
+        XCTAssertEqual(group.elements(forName: "Entry").count, 1)
+        XCTAssertEqual(group.elements(forName: "ext:Entry").count, 1)
+        XCTAssertEqual(group.elements(forName: "ext:Entry").first?.name, "ext:Entry")
+    }
+
+    func testGlobalExternalEntityLoaderRemainsUntouchedForHostLibxml2() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("pp-xml-host-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("sample.xml")
+        try Data("<Sample><Ok>1</Ok></Sample>".utf8).write(to: fileURL)
+
+        let before = xmlReadFile(fileURL.path, nil, 0)
+        XCTAssertNotNil(before)
+        if let before { xmlFreeDoc(before) }
+
+        let parameterEntity = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE KeePassFile [
+          <!ENTITY % pe SYSTEM "file:///etc/passwd">
+          %pe;
+        ]>
+        <KeePassFile><Meta/><Root/></KeePassFile>
+        """
+        XCTAssertThrowsError(try XMLTreeDocument(xmlString: parameterEntity)) { error in
+            XCTAssertEqual(error as? XMLTreeError, .doctypeNotAllowed)
+        }
+        let xxe = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE KeePassFile [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+        <KeePassFile><Meta><DatabaseName>&xxe;</DatabaseName></Meta><Root/></KeePassFile>
+        """
+        XCTAssertThrowsError(try XMLTreeDocument(xmlString: xxe)) { error in
+            XCTAssertEqual(error as? XMLTreeError, .doctypeNotAllowed)
+        }
+        let valid = try XMLTreeDocument(xmlString: "<KeePassFile><Meta/></KeePassFile>")
+        XCTAssertEqual(try valid.xmlDataChecked(), valid.xmlData())
+
+        let after = xmlReadFile(fileURL.path, nil, 0)
+        XCTAssertNotNil(after, "XMLTreeDocument must not disable libxml2's global entity loader for host callers")
+        if let after { xmlFreeDoc(after) }
+    }
+
+    func testUnchangedWhitespaceOnlyFieldsAndTagsDoNotCreateHistory() throws {
+        let groupID = base64UUID(UUID())
+        let entryID = base64UUID(UUID())
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <KeePassFile>
+          <Meta><DatabaseName>WS</DatabaseName></Meta>
+          <Root>
+            <Group>
+              <UUID>\(groupID)</UUID>
+              <Name>Root</Name>
+              <Entry>
+                <UUID>\(entryID)</UUID>
+                <Tags>   </Tags>
+                <String><Key>Title</Key><Value>Spaces</Value></String>
+                <String><Key>Notes</Key><Value>   </Value></String>
+              </Entry>
+            </Group>
+          </Root>
+        </KeePassFile>
+        """
+        let kdbx = try KDBX.testingDatabase(rawXML: Data(xml.utf8), streamKey: Data(repeating: 0x55, count: 64), password: "pw")
+        var loaded = try KDBX.load(data: kdbx, password: "pw")
+        XCTAssertEqual(loaded.entries.first?.notes, "")
+        XCTAssertEqual(loaded.entries.first?.tags, "")
+
+        let resaved = try KDBX.save(vault: &loaded, password: "pw")
+        let reopened = try KDBX.load(data: resaved, password: "pw")
+        let entry = try XCTUnwrap(reopened.entries.first)
+        XCTAssertEqual(reopened.preserve?.versions(of: entry.id).count, 0)
+        XCTAssertEqual(entry.notes, "")
+        XCTAssertEqual(entry.tags, "")
+    }
+
+    func testNamespacedAttributesAndReparenting() throws {
+        let doc = try XMLTreeDocument(xmlString: "<Root xmlns:ext=\"urn:ext\" ext:foo=\"bar\" plain=\"1\"/>")
+        let root = try XCTUnwrap(doc.rootElement())
+        let xpathAttr = try XCTUnwrap(doc.nodes(forXPath: "//@ext:foo").first)
+        XCTAssertEqual(xpathAttr.name, "ext:foo")
+        XCTAssertEqual(xpathAttr.stringValue, "bar")
+
+        let other = XMLTreeElement(name: "Other")
+        other.addAttribute(xpathAttr)
+        XCTAssertNil(root.attribute(forName: "ext:foo"))
+        XCTAssertEqual(other.attribute(forName: "ext:foo")?.stringValue, "bar")
+
+        let doc2 = try XMLTreeDocument(xmlString: "<Root xmlns:ext=\"urn:ext\"><Item ext:k=\"v\" ext:m=\"w\"/></Root>")
+        let item = try XCTUnwrap(doc2.rootElement().flatMap { direct($0, "Item").first })
+        item.removeAttribute(forName: "ext:k")
+        XCTAssertNil(item.attribute(forName: "ext:k"))
+        let mAttr = try XCTUnwrap(item.attribute(forName: "ext:m"))
+        mAttr.detach()
+        XCTAssertNil(item.attribute(forName: "ext:m"))
+        XCTAssertEqual(mAttr.stringValue, "w")
+        XCTAssertFalse(doc2.xmlString.contains("ext:k="))
+        XCTAssertFalse(doc2.xmlString.contains("ext:m="))
+    }
+
+    func testAttachedAttributeRetainsOwnerWrapperOnDetachedCopy() throws {
+        let doc = try XMLTreeDocument(xmlString: "<Root><Value Protected=\"True\">secret</Value></Root>")
+        let copied = try XCTUnwrap(doc.rootElement()?.copy())
+        let detachedAttr: XMLTreeNode = try {
+            let value = try XCTUnwrap(direct(copied, "Value").first)
+            return try XCTUnwrap(value.attribute(forName: "Protected"))
+        }()
+        XCTAssertEqual(detachedAttr.stringValue, "True")
     }
 }

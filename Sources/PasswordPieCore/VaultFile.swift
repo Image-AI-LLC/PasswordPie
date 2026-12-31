@@ -129,6 +129,11 @@ public enum VaultFile {
             vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file was not changed.\n\n\(recovery.summary)"
             return vault
         }
+        #if !os(macOS)
+        // Legacy Foundation.XMLDocument replay is macOS-only; keep unverified repairs in memory on iOS.
+        vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file was not changed.\n\n\(recovery.summary)"
+        return vault
+        #else
         do {
             let backup = try keepDamagedCopy(decoded, of: url)
             var healed = vault
@@ -143,6 +148,7 @@ public enum VaultFile {
             vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file was not changed: \(reason)\n\n\(recovery.summary)"
         }
         return vault
+        #endif
     }
 
     static func replace(

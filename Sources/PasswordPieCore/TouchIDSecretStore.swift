@@ -92,6 +92,9 @@ public enum TouchIDEnrollment: Sendable {
     public static func offer(hardware: Bool, probe: OSStatus) -> Offer {
         if !hardware { return .noHardware }
         if probe == errSecSuccess { return .available }
+        #if os(iOS)
+        if probe == errSecInteractionNotAllowed { return .available }
+        #endif
         if probe == errSecItemNotFound { return .missingSecret }
         return .unreadable
     }
@@ -264,17 +267,19 @@ public struct TouchIDSecretStore: Sendable {
 
     public func save(secret: Data, account: String) -> OSStatus {
         guard !secret.isEmpty else { return errSecParam }
-        var query = lookup(account)
+        let scope = lookup(account)
+        guard scope.status == errSecSuccess, var query = scope.query else {
+            return scope.status
+        }
         query[kSecAttrLabel as String] = "PasswordPie"
         query[kSecValueData as String] = secret
 
         if let flags = accessPolicy.flags {
-            var error: Unmanaged<CFError>?
             guard let accessControl = SecAccessControlCreateWithFlags(
                 nil,
                 kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
                 flags,
-                &error
+                nil
             ) else {
                 return errSecParam
             }
@@ -286,13 +291,35 @@ public struct TouchIDSecretStore: Sendable {
         let added = SecItemAdd(query as CFDictionary, nil)
         if added == errSecSuccess { return added }
         guard added == errSecDuplicateItem else { return added }
-        let attrs = [kSecValueData as String: secret]
-        return SecItemUpdate(lookup(account) as CFDictionary, attrs as CFDictionary)
+
+        // Never update a biometric/ACL-protected item or downgrade an existing policy silently.
+        guard accessPolicy == .none else { return errSecDuplicateItem }
+        guard let existingQuery = scope.query else { return errSecParam }
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        var attrQuery = existingQuery
+        attrQuery[kSecReturnAttributes as String] = true
+        attrQuery[kSecReturnData as String] = true
+        attrQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+        attrQuery[kSecUseAuthenticationContext as String] = context
+        var item: CFTypeRef?
+        let attrStatus = SecItemCopyMatching(attrQuery as CFDictionary, &item)
+        guard attrStatus == errSecSuccess,
+              let attrs = item as? [String: Any],
+              (attrs[kSecAttrAccessible as String] as? String) == (kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String) else {
+            return errSecDuplicateItem
+        }
+        let updateAttrs = [kSecValueData as String: secret]
+        return SecItemUpdate(existingQuery as CFDictionary, updateAttrs as CFDictionary)
     }
 
     /// `errSecSuccess` when the secret is gone, including when it was already absent.
     public func delete(account: String) -> OSStatus {
-        let deleted = SecItemDelete(lookup(account) as CFDictionary)
+        let scope = lookup(account)
+        guard scope.status == errSecSuccess, let query = scope.query else {
+            return scope.status
+        }
+        let deleted = SecItemDelete(query as CFDictionary)
         return (deleted == errSecSuccess || deleted == errSecItemNotFound) ? errSecSuccess : deleted
     }
 
@@ -310,7 +337,10 @@ public struct TouchIDSecretStore: Sendable {
     }
 
     public func load(account: String, context: LAContext?) -> (status: OSStatus, secret: Data?) {
-        var query = lookup(account)
+        let scope = lookup(account)
+        guard scope.status == errSecSuccess, var query = scope.query else {
+            return (scope.status, nil)
+        }
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         if let context {
@@ -343,16 +373,65 @@ public struct TouchIDSecretStore: Sendable {
         return (errSecSuccess, keyFile)
     }
 
-    private func lookup(_ account: String) -> [String: Any] {
-        var query: [String: Any] = [
+    private func lookup(_ account: String) -> (status: OSStatus, query: [String: Any]?) {
+        let resolvedGroup = resolveAccessGroup()
+        guard resolvedGroup.status == errSecSuccess, let group = resolvedGroup.group, !group.isEmpty else {
+            return (resolvedGroup.status == errSecSuccess ? errSecParam : resolvedGroup.status, nil)
+        }
+        return (errSecSuccess, [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
-        if let accessGroup, !accessGroup.isEmpty {
-            query[kSecAttrAccessGroup as String] = accessGroup
+            kSecAttrAccount as String: account,
+            kSecAttrAccessGroup as String: group
+        ])
+    }
+
+    private func resolveAccessGroup() -> (status: OSStatus, group: String?) {
+        if let accessGroup {
+            // An explicit empty string must fail closed rather than omitting kSecAttrAccessGroup.
+            return accessGroup.isEmpty ? (errSecParam, nil) : (errSecSuccess, accessGroup)
         }
-        return query
+        return Self.resolveDefaultAccessGroup()
+    }
+
+    private static let defaultAccessGroupLock = NSLock()
+    private static var cachedDefaultAccessGroup: String?
+
+    /// Resolves the app's default Data Protection Keychain access group so `SecItemCopyMatching`, `SecItemUpdate`,
+    /// and `SecItemDelete` never widen across unrelated entitled groups when `accessGroup` is nil.
+    private static func resolveDefaultAccessGroup() -> (status: OSStatus, group: String?) {
+        defaultAccessGroupLock.lock()
+        defer { defaultAccessGroupLock.unlock() }
+        if let cachedDefaultAccessGroup {
+            return (errSecSuccess, cachedDefaultAccessGroup)
+        }
+        let probeService = "\(AppNamespace.id).access-group-probe"
+        let probeAccount = UUID().uuidString
+        let baseQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: probeService,
+            kSecAttrAccount as String: probeAccount
+        ]
+        var addQuery = baseQuery
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        addQuery[kSecValueData as String] = Data([0])
+        addQuery[kSecReturnAttributes as String] = true
+
+        var result: CFTypeRef?
+        let status = SecItemAdd(addQuery as CFDictionary, &result)
+        let group = (result as? [String: Any])?[kSecAttrAccessGroup as String] as? String
+        if status == errSecSuccess {
+            var deleteQuery = baseQuery
+            if let group, !group.isEmpty {
+                deleteQuery[kSecAttrAccessGroup as String] = group
+            }
+            _ = SecItemDelete(deleteQuery as CFDictionary)
+        }
+        guard status == errSecSuccess, let group, !group.isEmpty else {
+            return (status == errSecSuccess ? errSecParam : status, nil)
+        }
+        cachedDefaultAccessGroup = group
+        return (errSecSuccess, group)
     }
 }
 #endif
