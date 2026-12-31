@@ -490,7 +490,7 @@ final class KDBXPreserve: @unchecked Sendable {
 
     private func fields(of element: XMLTreeElement) -> [VaultField] {
         direct(element, "String").map { stringElement in
-            let key = direct(stringElement, "Key").first?.stringValue ?? ""
+            let key = storedXMLText(direct(stringElement, "Key").first?.stringValue ?? "")
             let valueElement = direct(stringElement, "Value").first
             let protected = isInnerProtected(valueElement)
             let rawValue = valueElement?.stringValue ?? ""
@@ -588,7 +588,7 @@ final class KDBXPreserve: @unchecked Sendable {
         for field in fields where !field.key.isEmpty {
             let match = strings.first { element in
                 guard !used.contains(ObjectIdentifier(element)) else { return false }
-                return direct(element, "Key").first?.stringValue == field.key
+                return storedXMLText(direct(element, "Key").first?.stringValue ?? "") == field.key
             }
             let stringElement: XMLTreeElement
             if let match {
@@ -609,7 +609,7 @@ final class KDBXPreserve: @unchecked Sendable {
         for field in fields where field.key.isEmpty {
             guard let match = strings.first(where: { element in
                 guard !used.contains(ObjectIdentifier(element)) else { return false }
-                return (direct(element, "Key").first?.stringValue ?? "").isEmpty
+                return storedXMLText(direct(element, "Key").first?.stringValue ?? "").isEmpty
             }) else { continue }
             used.insert(ObjectIdentifier(match))
             let value = valueNode(in: match)
@@ -1060,7 +1060,10 @@ func cryptProtectedValues(in document: XMLTreeDocument, streamKey: Data, encrypt
             return
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else {
+            if !text.isEmpty { element.stringValue = "" }
+            return
+        }
         guard let decoded = Data(base64Encoded: trimmed, options: .ignoreUnknownCharacters) else {
             failure = KDBXError.xml("A protected value is not valid base64.")
             return

@@ -231,8 +231,9 @@ public struct TouchIDSecretStore: Sendable {
 ///
 /// Uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` and optional shared `accessGroup` so the main app and AutoFill
 /// extension can share secrets safely. Biometric items use either `.biometryCurrentSet` (no passcode fallback) or
-/// `.userPresence` (biometry or device passcode fallback). Changing `accessPolicy` for an existing account requires
-/// deleting the item before saving again.
+/// `.userPresence` (biometry or device passcode fallback). Each `accessPolicy` occupies its own Keychain `kSecAttrService`
+/// scope so a weaker item is never returned by a stricter store; callers switching policies must delete from the old
+/// policy's store if they want the previous copy removed.
 public struct TouchIDSecretStore: Sendable {
     public enum BiometricAccessPolicy: Equatable, Sendable {
         /// No `SecAccessControl` flag on the item itself; caller gates access or stores non-biometric shared items.
@@ -373,6 +374,17 @@ public struct TouchIDSecretStore: Sendable {
         return (errSecSuccess, keyFile)
     }
 
+    private var keychainService: String {
+        switch accessPolicy {
+        case .none:
+            return service
+        case .biometryCurrentSet:
+            return "\(service).biometry-current-set"
+        case .userPresence:
+            return "\(service).user-presence"
+        }
+    }
+
     private func lookup(_ account: String) -> (status: OSStatus, query: [String: Any]?) {
         let resolvedGroup = resolveAccessGroup()
         guard resolvedGroup.status == errSecSuccess, let group = resolvedGroup.group, !group.isEmpty else {
@@ -380,7 +392,7 @@ public struct TouchIDSecretStore: Sendable {
         }
         return (errSecSuccess, [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: keychainService,
             kSecAttrAccount as String: account,
             kSecAttrAccessGroup as String: group
         ])

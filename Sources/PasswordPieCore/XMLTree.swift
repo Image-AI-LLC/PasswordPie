@@ -278,6 +278,7 @@ private final class XMLDocStorage: XMLTreeStorage {
     func detachSubtree(rootedAt ptr: xmlNodePtr) -> XMLDetachedStorage {
         let (migrated, overrides) = removeCachedSubtree(rootedAt: ptr)
         xmlUnlinkNode(ptr)
+        rebindExternalNamespaces(in: ptr)
         let detached = XMLDetachedStorage(rootNodePtr: ptr, backingDoc: self)
         for wrapper in migrated {
             if let nodePtr = wrapper.rawNodePtr {
@@ -506,6 +507,7 @@ private final class XMLDetachedStorage: XMLTreeStorage {
         }
         let (migrated, overrides) = removeCachedSubtree(rootedAt: ptr)
         xmlUnlinkNode(ptr)
+        rebindExternalNamespaces(in: ptr)
         let detached = XMLDetachedStorage(rootNodePtr: ptr, backingDoc: backingDoc)
         for wrapper in migrated {
             if let nodePtr = wrapper.rawNodePtr {
@@ -586,6 +588,163 @@ private func collectExactTextOverrides(
     while let current = child {
         collectExactTextOverrides(in: current, from: source, into: &destination)
         child = current.pointee.next
+    }
+}
+
+private func rebindExternalNamespaces(in root: xmlNodePtr) {
+    guard root.pointee.type == XML_ELEMENT_NODE else { return }
+    var localDefs = Set<UnsafeMutableRawPointer>()
+    var usedPrefixes = Set<String>()
+    var nextSyntheticIndex = 1
+
+    func collectDefs(_ node: xmlNodePtr) {
+        guard node.pointee.type == XML_ELEMENT_NODE else { return }
+        var nsDef = node.pointee.nsDef
+        while let current = nsDef {
+            localDefs.insert(UnsafeMutableRawPointer(current))
+            if let rawPrefix = current.pointee.prefix {
+                usedPrefixes.insert(String(cString: rawPrefix))
+            }
+            nsDef = current.pointee.next
+        }
+        var child = node.pointee.children
+        while let current = child {
+            collectDefs(current)
+            child = current.pointee.next
+        }
+    }
+    collectDefs(root)
+
+    var rebound: [UnsafeMutableRawPointer: UnsafeMutablePointer<xmlNs>] = [:]
+    var rootHasDefault = false
+    var rootDef = root.pointee.nsDef
+    while let current = rootDef {
+        if current.pointee.prefix == nil {
+            rootHasDefault = true
+            break
+        }
+        rootDef = current.pointee.next
+    }
+
+    func resolve(_ externalNs: UnsafeMutablePointer<xmlNs>?) -> UnsafeMutablePointer<xmlNs>? {
+        guard let externalNs else { return nil }
+        let key = UnsafeMutableRawPointer(externalNs)
+        if localDefs.contains(key) {
+            return externalNs
+        }
+        let prefix = externalNs.pointee.prefix.map { String(cString: $0) }
+        if prefix == "xml" {
+            return externalNs
+        }
+        if let existing = rebound[key] {
+            return existing
+        }
+        guard let href = externalNs.pointee.href else { return externalNs }
+        let hrefString = String(cString: href)
+
+        // Reuse an identical declaration already present on root.
+        var candidate = root.pointee.nsDef
+        while let current = candidate {
+            let currentPrefix = current.pointee.prefix.map { String(cString: $0) }
+            let currentHref = current.pointee.href.map { String(cString: $0) }
+            if currentPrefix == prefix && currentHref == hrefString {
+                rebound[key] = current
+                return current
+            }
+            candidate = current.pointee.next
+        }
+
+        let chosenPrefix: String?
+        if let prefix {
+            if !usedPrefixes.contains(prefix) {
+                chosenPrefix = prefix
+                usedPrefixes.insert(prefix)
+            } else {
+                var fresh = "ns\(nextSyntheticIndex)"
+                nextSyntheticIndex += 1
+                while usedPrefixes.contains(fresh) {
+                    fresh = "ns\(nextSyntheticIndex)"
+                    nextSyntheticIndex += 1
+                }
+                usedPrefixes.insert(fresh)
+                chosenPrefix = fresh
+            }
+        } else if !rootHasDefault {
+            chosenPrefix = nil
+            rootHasDefault = true
+        } else {
+            var fresh = "ns\(nextSyntheticIndex)"
+            nextSyntheticIndex += 1
+            while usedPrefixes.contains(fresh) {
+                fresh = "ns\(nextSyntheticIndex)"
+                nextSyntheticIndex += 1
+            }
+            usedPrefixes.insert(fresh)
+            chosenPrefix = fresh
+        }
+
+        let created: UnsafeMutablePointer<xmlNs>?
+        if let chosenPrefix {
+            created = xmlNewNs(root, href, chosenPrefix)
+        } else {
+            created = xmlNewNs(root, href, nil)
+        }
+        if let created {
+            localDefs.insert(UnsafeMutableRawPointer(created))
+            rebound[key] = created
+            return created
+        }
+        return externalNs
+    }
+
+    func rewrite(_ node: xmlNodePtr) {
+        guard node.pointee.type == XML_ELEMENT_NODE else { return }
+        if let ns = node.pointee.ns, let replacement = resolve(ns) {
+            node.pointee.ns = replacement
+        }
+        var prop = node.pointee.properties
+        while let current = prop {
+            if let ns = current.pointee.ns, let replacement = resolve(ns) {
+                current.pointee.ns = replacement
+            }
+            prop = current.pointee.next
+        }
+        var child = node.pointee.children
+        while let current = child {
+            rewrite(current)
+            child = current.pointee.next
+        }
+    }
+    rewrite(root)
+}
+
+private func containsIllegalNulCodeUnit(in rawBuffer: UnsafeRawBufferPointer) -> Bool {
+    guard let base = rawBuffer.baseAddress, rawBuffer.count > 0 else { return false }
+    let bytes = base.assumingMemoryBound(to: UInt8.self)
+    let detected: xmlCharEncoding = rawBuffer.count >= 4
+        ? xmlDetectCharEncoding(bytes, Int32(min(rawBuffer.count, 4)))
+        : XML_CHAR_ENCODING_UTF8
+    switch detected {
+    case XML_CHAR_ENCODING_ERROR:
+        return false
+    case XML_CHAR_ENCODING_UTF16LE, XML_CHAR_ENCODING_UTF16BE, XML_CHAR_ENCODING_UCS2:
+        if rawBuffer.count % 2 != 0 { return true }
+        var i = 0
+        while i < rawBuffer.count {
+            if bytes[i] == 0 && bytes[i + 1] == 0 { return true }
+            i += 2
+        }
+        return false
+    case XML_CHAR_ENCODING_UCS4LE, XML_CHAR_ENCODING_UCS4BE, XML_CHAR_ENCODING_UCS4_2143, XML_CHAR_ENCODING_UCS4_3412:
+        if rawBuffer.count % 4 != 0 { return true }
+        var i = 0
+        while i < rawBuffer.count {
+            if bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 0 { return true }
+            i += 4
+        }
+        return false
+    default:
+        return rawBuffer.contains(0)
     }
 }
 
@@ -686,8 +845,14 @@ final class XMLTreeDocument: @unchecked Sendable {
 
         // Strictly XML_PARSE_NONET ONLY: never NOENT, DTDLOAD, DTDATTR, or HUGE.
         let parseOptions = Int32(XML_PARSE_NONET.rawValue)
+        var hasIllegalNul = false
         let parsedDoc: xmlDocPtr? = withExtendedLifetime(collector) {
             data.withUnsafeBytes { rawBuffer in
+                guard rawBuffer.baseAddress != nil else { return nil }
+                if containsIllegalNulCodeUnit(in: rawBuffer) {
+                    hasIllegalNul = true
+                    return nil
+                }
                 guard let base = rawBuffer.baseAddress else { return nil }
                 return xmlCtxtReadMemory(
                     ctxt,
@@ -700,6 +865,10 @@ final class XMLTreeDocument: @unchecked Sendable {
             }
         }
 
+        if hasIllegalNul {
+            throw XMLTreeError.parseFailed("Char 0x0 out of allowed range")
+        }
+
         if collector.sawDoctype {
             if let doc = parsedDoc {
                 xmlFreeDoc(doc)
@@ -707,7 +876,7 @@ final class XMLTreeDocument: @unchecked Sendable {
             throw XMLTreeError.doctypeNotAllowed
         }
 
-        guard let doc = parsedDoc, ctxt.pointee.wellFormed != 0 else {
+        guard let doc = parsedDoc, ctxt.pointee.wellFormed != 0, ctxt.pointee.nsWellFormed != 0 else {
             if let doc = parsedDoc {
                 xmlFreeDoc(doc)
             }
@@ -978,10 +1147,15 @@ class XMLTreeNode: Equatable, @unchecked Sendable {
                 removeAllChildren(of: ptr, in: currentStorage)
                 if !text.isEmpty {
                     if text.utf8.contains(0), let textNode = xmlNewDocText(ptr.pointee.doc, "") {
-                        _ = xmlAddChild(ptr, textNode)
-                        currentStorage.setExactText(text, for: textNode)
+                        if let added = xmlAddChild(ptr, textNode) {
+                            currentStorage.setExactText(text, for: added)
+                        } else {
+                            xmlFreeNode(textNode)
+                        }
                     } else if let textNode = xmlNewDocText(ptr.pointee.doc, text) {
-                        _ = xmlAddChild(ptr, textNode)
+                        if xmlAddChild(ptr, textNode) == nil {
+                            xmlFreeNode(textNode)
+                        }
                     }
                 }
             } else if ptr.pointee.type == XML_TEXT_NODE, text.utf8.contains(0) {
@@ -1166,6 +1340,7 @@ final class XMLTreeElement: XMLTreeNode, @unchecked Sendable {
 
     func copy() -> XMLTreeElement? {
         guard let ptr = rawNodePtr, let copied = xmlCopyNode(ptr, 1) else { return nil }
+        rebindExternalNamespaces(in: copied)
         let detached = XMLDetachedStorage(rootNodePtr: copied, backingDoc: nil)
         if let sourceStorage = storage {
             let overrides = sourceStorage.snapshotExactTextOverrides(inSubtreeRootedAt: ptr)
@@ -1383,6 +1558,7 @@ final class XMLTreeElement: XMLTreeNode, @unchecked Sendable {
             // Migrate cached wrappers and exact-text overrides of `oldPtr` to a detached owner before unlinking.
             let (migrated, overrides) = currentStorage.removeCachedSubtree(rootedAt: oldPtr)
             _ = xmlReplaceNode(oldPtr, newPtr)
+            rebindExternalNamespaces(in: oldPtr)
             let detached = XMLDetachedStorage(rootNodePtr: oldPtr, backingDoc: currentStorage.docStorage)
             for wrapper in migrated {
                 if let ptr = wrapper.rawNodePtr {

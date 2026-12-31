@@ -509,4 +509,266 @@ final class XMLSecurityTests: XCTestCase {
         }()
         XCTAssertEqual(detachedAttr.stringValue, "True")
     }
+
+    // MARK: - Round 2 Review Regressions
+
+    func testVaultFileReplaceAfterRemovingLastCustomDataAndHistoryInIndentedXML() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("pp-xml-r2-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let groupID = base64UUID(UUID())
+        let entryID = base64UUID(UUID())
+        let customXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <KeePassFile>
+          <Meta>
+            <DatabaseName>Custom</DatabaseName>
+            <CustomData>
+              <Item>
+                <Key>k</Key>
+                <Value>v</Value>
+              </Item>
+            </CustomData>
+          </Meta>
+          <Root>
+            <Group>
+              <UUID>\(groupID)</UUID>
+              <Name>Root</Name>
+            </Group>
+          </Root>
+        </KeePassFile>
+        """
+        let customURL = tempDir.appendingPathComponent("custom.kdbx")
+        let customRaw = try KDBX.testingDatabase(rawXML: Data(customXML.utf8), streamKey: Data(repeating: 0x11, count: 64), password: "pw")
+        try customRaw.write(to: customURL)
+        var customVault = try KDBX.load(data: customRaw, password: "pw")
+        customVault.customData = [:]
+        let customSaved = try KDBX.save(vault: &customVault, password: "pw")
+        try VaultFile.replace(customURL, with: customSaved, password: "pw", expecting: customVault, beforeReplace: {})
+
+        let historyXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <KeePassFile>
+          <Meta>
+            <DatabaseName>Hist</DatabaseName>
+            <HistoryMaxItems>0</HistoryMaxItems>
+          </Meta>
+          <Root>
+            <Group>
+              <UUID>\(groupID)</UUID>
+              <Name>Root</Name>
+              <Entry>
+                <UUID>\(entryID)</UUID>
+                <String><Key>Title</Key><Value>Old</Value></String>
+                <History>
+                  <Entry>
+                    <UUID>\(entryID)</UUID>
+                    <String><Key>Title</Key><Value>Older</Value></String>
+                  </Entry>
+                </History>
+              </Entry>
+            </Group>
+          </Root>
+        </KeePassFile>
+        """
+        let historyURL = tempDir.appendingPathComponent("history.kdbx")
+        let historyRaw = try KDBX.testingDatabase(rawXML: Data(historyXML.utf8), streamKey: Data(repeating: 0x12, count: 64), password: "pw")
+        try historyRaw.write(to: historyURL)
+        var historyVault = try KDBX.load(data: historyRaw, password: "pw")
+        historyVault.entries[0].fields = [VaultField(key: "Title", value: "New", protected: false)]
+        let historySaved = try KDBX.save(vault: &historyVault, password: "pw")
+        try VaultFile.replace(historyURL, with: historySaved, password: "pw", expecting: historyVault, beforeReplace: {})
+    }
+
+    func testDetachMoveAndCopyPreserveInheritedAndShadowedNamespaces() throws {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <KeePassFile xmlns="urn:default" xmlns:ext="urn:ext">
+          <Root>
+            <Group>
+              <Name>Source</Name>
+              <Entry>
+                <ext:Custom ext:flag="1">val</ext:Custom>
+              </Entry>
+            </Group>
+            <Group xmlns:ext="urn:other">
+              <Name>Target</Name>
+            </Group>
+          </Root>
+        </KeePassFile>
+        """
+        let doc = try XMLTreeDocument(xmlString: xml)
+        let root = try XCTUnwrap(doc.rootElement())
+        let groups = direct(try XCTUnwrap(direct(root, "Root").first), "Group")
+        let entry = try XCTUnwrap(direct(groups[0], "Entry").first)
+
+        // Detach and serialize standalone.
+        entry.detach()
+        let standalone = try XMLTreeDocument(xmlString: entry.xmlString)
+        XCTAssertTrue(standalone.xmlString.contains("xmlns:ext=\"urn:ext\""))
+        XCTAssertTrue(standalone.xmlString.contains("xmlns=\"urn:default\""))
+
+        // Move under a group binding the same prefix to a different URI and remove the old group.
+        groups[1].addChild(entry)
+        groups[0].detach()
+        let reparsed = try XMLTreeDocument(data: try doc.xmlDataChecked())
+        XCTAssertTrue(reparsed.xmlString.contains("xmlns:ext=\"urn:ext\""))
+        XCTAssertTrue(reparsed.xmlString.contains("ext:flag=\"1\""))
+
+        // Detached child from XMLTreeElement.parse (docPtr == nil).
+        let parsedEl = try XMLTreeElement.parse(xmlString: "<Outer xmlns:p=\"urn:p\"><p:Child p:k=\"v\"/></Outer>")
+        let child = try XCTUnwrap(parsedEl.elements(forName: "p:Child").first)
+        child.detach()
+        let reparsedChild = try XMLTreeDocument(xmlString: child.xmlString)
+        XCTAssertTrue(reparsedChild.xmlString.contains("xmlns:p=\"urn:p\""))
+
+        // Shadowed prefix where a descendant uses the outer binding.
+        let shadowDoc = try XMLTreeDocument(xmlString: "<Outer xmlns:x=\"urn:outer\"><x:Inner xmlns:x=\"urn:inner\" x:a=\"1\"><Child x:b=\"2\"><x:Leaf/></Child></x:Inner></Outer>")
+        let inner = try XCTUnwrap(shadowDoc.rootElement()?.elements(forName: "x:Inner").first)
+        inner.detach()
+        let reparsedInner = try XMLTreeDocument(xmlString: inner.xmlString)
+        XCTAssertTrue(reparsedInner.xmlString.contains("urn:inner"))
+
+        // copy() with xml:space="preserve" remains valid after source document is released.
+        let xmlSpaceCopy: XMLTreeElement = try {
+            let ephemeral = try XMLTreeDocument(xmlString: "<Root><Value xml:space=\"preserve\">  hi  </Value></Root>")
+            let val = try XCTUnwrap(ephemeral.rootElement().flatMap { direct($0, "Value").first })
+            return try XCTUnwrap(val.copy())
+        }()
+        XCTAssertEqual(xmlSpaceCopy.attribute(forName: "xml:space")?.stringValue, "preserve")
+        XCTAssertEqual(xmlSpaceCopy.stringValue, "  hi  ")
+    }
+
+    func testWhitespaceOnlyProtectedCiphertextClearsWithoutAdvancingStream() throws {
+        let groupID = base64UUID(UUID())
+        let entryID = base64UUID(UUID())
+        let streamKey = Data(repeating: 0x77, count: 64)
+        let parts = sha512SplitKey(protectedStreamKey: streamKey)
+        var encryptStream = ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0)
+        let secondCipher = encryptStream.xor(Data("second-pw".utf8)).base64EncodedString()
+        let realSpacesCipher = encryptStream.xor(Data("   ".utf8)).base64EncodedString()
+
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <KeePassFile>
+          <Meta><DatabaseName>ProtWS</DatabaseName></Meta>
+          <Root>
+            <Group>
+              <UUID>\(groupID)</UUID>
+              <Name>Root</Name>
+              <Entry>
+                <UUID>\(entryID)</UUID>
+                <String><Key>Title</Key><Value>T</Value></String>
+                <String><Key>EmptyProt</Key><Value Protected="True">\n    </Value></String>
+                <String><Key>Password</Key><Value Protected="True">\(secondCipher)</Value></String>
+                <String><Key>RealSpaces</Key><Value Protected="True">\(realSpacesCipher)</Value></String>
+              </Entry>
+            </Group>
+          </Root>
+        </KeePassFile>
+        """
+        let kdbx = try KDBX.testingDatabase(rawXML: Data(xml.utf8), streamKey: streamKey, password: "pw")
+        var loaded = try KDBX.load(data: kdbx, password: "pw")
+        let entry = try XCTUnwrap(loaded.entries.first)
+        XCTAssertEqual(entry.fields.first { $0.key == "EmptyProt" }?.value, "")
+        XCTAssertEqual(entry.fields.first { $0.key == "Password" }?.value, "second-pw")
+        XCTAssertEqual(entry.fields.first { $0.key == "RealSpaces" }?.value, "   ")
+
+        let resaved = try KDBX.save(vault: &loaded, password: "pw")
+        let reopened = try KDBX.load(data: resaved, password: "pw")
+        let reopenedEntry = try XCTUnwrap(reopened.entries.first)
+        XCTAssertEqual(reopenedEntry.fields.first { $0.key == "EmptyProt" }?.value, "")
+        XCTAssertEqual(reopenedEntry.fields.first { $0.key == "Password" }?.value, "second-pw")
+        XCTAssertEqual(reopenedEntry.fields.first { $0.key == "RealSpaces" }?.value, "   ")
+    }
+
+    func testNamespaceInvalidXMLIsRejectedByStrictParser() throws {
+        XCTAssertThrowsError(try XMLTreeDocument(xmlString: "<x:Root/>"))
+        XCTAssertThrowsError(try parseKDBXDocument(Data("<x:Root/>".utf8)))
+        XCTAssertThrowsError(try XMLTreeDocument(xmlString: "<Root xmlns:x=\"urn:a\" xmlns:y=\"urn:a\" x:a=\"1\" y:a=\"2\"/>"))
+
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <KeePassFile>
+          <Meta><DatabaseName>BadNS</DatabaseName></Meta>
+          <Root>
+            <Group>
+              <UUID>\(base64UUID(UUID()))</UUID>
+              <Name>Root</Name>
+              <Entry><UUID>\(base64UUID(UUID()))</UUID><bad:data/></Entry>
+            </Group>
+          </Root>
+        </KeePassFile>
+        """
+        let kdbx = try KDBX.testingDatabase(rawXML: Data(xml.utf8), streamKey: Data(repeating: 0x22, count: 64), password: "pw")
+        XCTAssertThrowsError(try KDBX.load(data: kdbx, password: "pw")) { error in
+            guard case KDBXError.xml = error else {
+                return XCTFail("Expected KDBXError.xml, got \(error)")
+            }
+        }
+
+        let valid = try XMLTreeDocument(xmlString: "<Root xmlns:ext=\"urn:ext\" ext:foo=\"bar\" xml:space=\"preserve\"> ok </Root>")
+        XCTAssertEqual(valid.rootElement()?.attribute(forName: "ext:foo")?.stringValue, "bar")
+        XCTAssertEqual(valid.rootElement()?.attribute(forName: "xml:space")?.stringValue, "preserve")
+    }
+
+    func testIllegalNulBytesRejectedWhileValidUTF16Parses() throws {
+        XCTAssertThrowsError(try XMLTreeDocument(data: Data("<Root/>\0aa".utf8)))
+        XCTAssertThrowsError(try XMLTreeDocument(data: Data("<Root/>\0".utf8)))
+        let trailingKDBX = Data("<KeePassFile><Meta/><Root/></KeePassFile>\0<Other/>".utf8)
+        XCTAssertThrowsError(try XMLTreeDocument(data: trailingKDBX))
+        let kdbx = try KDBX.testingDatabase(rawXML: trailingKDBX, streamKey: Data(repeating: 0x44, count: 64), password: "pw")
+        XCTAssertThrowsError(try KDBX.load(data: kdbx, password: "pw"))
+
+        // Valid UTF-16LE and UTF-16BE (with BOM, U+0100 containing a 0x00 byte, and supplementary-plane emoji).
+        let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><Root a=\"\u{0100}\">\u{1F600}</Root>"
+        let utf16LE = Data([0xFF, 0xFE]) + Data(text.utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] })
+        let utf16BE = Data([0xFE, 0xFF]) + Data(text.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] })
+        XCTAssertEqual(try XMLTreeDocument(data: utf16LE).rootElement()?.stringValue, "\u{1F600}")
+        XCTAssertEqual(try XMLTreeDocument(data: utf16BE).rootElement()?.attribute(forName: "a")?.stringValue, "\u{0100}")
+
+        // UTF-16LE with U+0000 terminator or odd trailing byte must be rejected.
+        let utf16TrailingNul = utf16LE + Data([0x00, 0x00]) + Data("<Other/>".utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] })
+        XCTAssertThrowsError(try XMLTreeDocument(data: utf16TrailingNul))
+        XCTAssertThrowsError(try XMLTreeDocument(data: utf16LE + Data([0x00])))
+    }
+
+    func testWhitespaceOnlyFieldKeyDoesNotCreateHistoryOrDisappearOnEdit() throws {
+        let groupID = base64UUID(UUID())
+        let entryID = base64UUID(UUID())
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <KeePassFile>
+          <Meta><DatabaseName>WSKey</DatabaseName></Meta>
+          <Root>
+            <Group>
+              <UUID>\(groupID)</UUID>
+              <Name>Root</Name>
+              <Entry>
+                <UUID>\(entryID)</UUID>
+                <String><Key>Title</Key><Value>Before</Value></String>
+                <String><Key>   </Key><Value>secret</Value></String>
+              </Entry>
+            </Group>
+          </Root>
+        </KeePassFile>
+        """
+        let kdbx = try KDBX.testingDatabase(rawXML: Data(xml.utf8), streamKey: Data(repeating: 0x66, count: 64), password: "pw")
+        var loaded = try KDBX.load(data: kdbx, password: "pw")
+        XCTAssertEqual(loaded.entries.first?.fields.first { $0.value == "secret" }?.key, "")
+
+        let unchanged = try KDBX.save(vault: &loaded, password: "pw")
+        let reopened = try KDBX.load(data: unchanged, password: "pw")
+        let entry = try XCTUnwrap(reopened.entries.first)
+        XCTAssertEqual(reopened.preserve?.versions(of: entry.id).count, 0)
+
+        var edited = reopened
+        if let idx = edited.entries[0].fields.firstIndex(where: { $0.key == "Title" }) {
+            edited.entries[0].fields[idx].value = "After"
+        }
+        let savedEdited = try KDBX.save(vault: &edited, password: "pw")
+        let afterEdit = try KDBX.load(data: savedEdited, password: "pw")
+        XCTAssertEqual(afterEdit.entries.first?.fields.first { $0.value == "secret" }?.key, "")
+    }
 }

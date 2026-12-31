@@ -274,19 +274,27 @@ public enum VaultFile {
         var lines = ["<\(element.name ?? "") \(attributes.joined(separator: " "))"]
         let children = element.children ?? []
         let hasElements = children.contains { $0.kind == .element }
+        var pendingText = ""
+        func flushText() {
+            guard !pendingText.isEmpty else { return }
+            if !hasElements || !pendingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                lines.append("=\(pendingText)")
+            }
+            pendingText = ""
+        }
         for child in children {
+            if child.kind == .text {
+                pendingText += child.stringValue ?? ""
+                continue
+            }
+            flushText()
             if let nested = child as? XMLTreeElement {
                 lines += canonicalTree(nested)
             } else if child.kind == .comment {
                 lines.append("!\(child.stringValue ?? "")")
-            } else if child.kind == .text {
-                let text = child.stringValue ?? ""
-                if !hasElements || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    lines.append("=\(text)")
-                }
             }
         }
-        lines.removeAll { $0 == "=" }
+        flushText()
         lines.append(">")
         return lines
     }
