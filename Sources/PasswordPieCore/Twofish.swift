@@ -1,8 +1,28 @@
 import Foundation
 
-/// Twofish-256 CBC decrypt. The block cipher follows the AES-submission reference:
+/// Twofish-256 CBC encrypt and decrypt. The block cipher follows the AES-submission reference:
 /// external words are little-endian, and the round function uses the published q-boxes.
 enum Twofish {
+    static func cbcEncrypt(_ data: Data, key: Data, iv: Data) throws -> Data {
+        guard key.count == 32, iv.count == 16 else {
+            throw VaultOpenError.crypto("Twofish needs a 32-byte key and a 16-byte IV.")
+        }
+        let schedule = keySchedule(words(key))
+        let padded = pkcs7Pad(data)
+        var previous = iv
+        var cipher = Data()
+        cipher.reserveCapacity(padded.count)
+        var offset = 0
+        while offset < padded.count {
+            let block = padded.subdata(in: offset..<(offset + 16))
+            let encrypted = bytes(encryptBlock(words(xor(block, previous)), schedule))
+            cipher.append(encrypted)
+            previous = encrypted
+            offset += 16
+        }
+        return cipher
+    }
+
     static func cbcDecrypt(_ data: Data, key: Data, iv: Data) throws -> Data {
         guard key.count == 32, iv.count == 16, data.count % 16 == 0, !data.isEmpty else {
             throw VaultOpenError.crypto("Twofish needs a 32-byte key and whole 16-byte blocks.")
@@ -201,6 +221,13 @@ enum Twofish {
 
     private static func xor(_ left: Data, _ right: Data) -> Data {
         Data(zip(left, right).map { $0 ^ $1 })
+    }
+
+    private static func pkcs7Pad(_ data: Data) -> Data {
+        let pad = 16 - (data.count % 16)
+        var padded = data
+        padded.append(Data(repeating: UInt8(pad), count: pad))
+        return padded
     }
 
     private static func pkcs7Unpad(_ data: Data) throws -> Data {

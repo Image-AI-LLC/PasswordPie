@@ -52,9 +52,21 @@ extension VaultFile {
         password: String,
         keyFile: Data?,
         merging other: Vault? = nil,
-        onlyIfNeeded: Bool = false
+        onlyIfNeeded: Bool = false,
+        backupDirectory: URL? = nil
     ) throws -> VaultFileSave {
-        try save(vault, to: url, password: password, keyFile: keyFile, merging: other, onlyIfNeeded: onlyIfNeeded, now: Date(), afterRead: {}, beforeReplace: {})
+        try save(
+            vault,
+            to: url,
+            password: password,
+            keyFile: keyFile,
+            merging: other,
+            onlyIfNeeded: onlyIfNeeded,
+            backupDirectory: backupDirectory,
+            now: Date(),
+            afterRead: {},
+            beforeReplace: {}
+        )
     }
 
     static func save(
@@ -64,6 +76,7 @@ extension VaultFile {
         keyFile: Data?,
         merging other: Vault? = nil,
         onlyIfNeeded: Bool = false,
+        backupDirectory: URL? = nil,
         now: Date,
         afterRead: () throws -> Void = {},
         beforeReplace: () throws -> Void
@@ -72,7 +85,18 @@ extension VaultFile {
         while true {
             attempt += 1
             do {
-                return try saveOnce(vault, to: url, password: password, keyFile: keyFile, merging: other, onlyIfNeeded: onlyIfNeeded, now: now, afterRead: afterRead, beforeReplace: beforeReplace)
+                return try saveOnce(
+                    vault,
+                    to: url,
+                    password: password,
+                    keyFile: keyFile,
+                    merging: other,
+                    onlyIfNeeded: onlyIfNeeded,
+                    backupDirectory: backupDirectory,
+                    now: now,
+                    afterRead: afterRead,
+                    beforeReplace: beforeReplace
+                )
             } catch let error as VaultWriteError where error == changedOnDisk && attempt < 3 {
                 // Replaced again between reading it and writing: read it again.
                 continue
@@ -87,11 +111,17 @@ extension VaultFile {
         keyFile: Data?,
         merging other: Vault?,
         onlyIfNeeded: Bool,
+        backupDirectory: URL?,
         now: Date,
         afterRead: () throws -> Void,
         beforeReplace: () throws -> Void
     ) throws -> VaultFileSave {
-        let onDisk = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+        let onDisk: Data?
+        if FileManager.default.fileExists(atPath: url.path) {
+            onDisk = try readVaultBytes(at: url, coordinated: backupDirectory != nil)
+        } else {
+            onDisk = nil
+        }
         try afterRead()
         var current = vault
         var report: VaultMergeReport?
@@ -162,7 +192,7 @@ extension VaultFile {
         var backup: URL?
         if merged, let known = vault.fileBaseline {
             do {
-                backup = try keepMergeBackup(known, of: url, now: now)
+                backup = try keepMergeBackup(known, of: url, now: now, backupDirectory: backupDirectory)
             } catch {
                 let reason = (error as? VaultWriteError)?.description ?? error.localizedDescription
                 throw VaultWriteError("A copy of the database from before the merge could not be kept, so nothing was changed. \(reason)")
@@ -171,12 +201,31 @@ extension VaultFile {
         var written = current
         let data = try KDBX.save(vault: &written, password: password, keyFile: keyFile)
         if let onDisk {
-            try replace(url, with: data, password: password, keyFile: keyFile, expecting: written, baseline: onDisk,
-                        keepingSnapshot: true, beforeReplace: beforeReplace)
+            try replace(
+                url,
+                with: data,
+                password: password,
+                keyFile: keyFile,
+                expecting: written,
+                baseline: onDisk,
+                keepingSnapshot: true,
+                backupDirectory: backupDirectory,
+                forMerging: merged,
+                beforeReplace: beforeReplace
+            )
         } else {
             // A file that arrived since it was read is not written over: the next round reads it.
             guard !FileManager.default.fileExists(atPath: url.path) else { throw changedOnDisk }
-            try replace(url, with: data, password: password, keyFile: keyFile, expecting: written, beforeReplace: beforeReplace)
+            try replace(
+                url,
+                with: data,
+                password: password,
+                keyFile: keyFile,
+                expecting: written,
+                backupDirectory: backupDirectory,
+                forMerging: merged,
+                beforeReplace: beforeReplace
+            )
         }
         written.noteFileContents(data)
         return VaultFileSave(vault: written, merge: report, wrote: true, backup: backup)
@@ -197,10 +246,13 @@ extension VaultFile {
     /// Removes the copies kept from before a merge, after a key change: each holds the database under the old keys.
     /// Returns the names of those that could not be removed. A folder that cannot be listed returns `"<prefix>*"`, so
     /// the copies that may be left are reported too.
-    static func removeMergeBackups(of url: URL) -> [String] {
+    static func removeMergeBackups(of url: URL, backupDirectory: URL? = nil) -> [String] {
         let manager = FileManager.default
-        let folder = url.deletingLastPathComponent()
+        let folder = backupFolder(for: url, in: backupDirectory)
         let prefix = mergeBackupPrefix(for: url)
+        if backupDirectory != nil, !manager.fileExists(atPath: folder.path) {
+            return []
+        }
         guard let listed = try? manager.contentsOfDirectory(atPath: folder.path) else { return ["\(prefix)*"] }
         let names = listed.filter { $0.hasPrefix(prefix) }.sorted()
         return names.filter { name in
@@ -215,9 +267,12 @@ extension VaultFile {
 
     /// This Mac's file as it was before a merge, written from the bytes that were read, 0600. A copy that already holds
     /// the same bytes is reused. Only the newest `mergeBackupsKept` stay, and always the one just made.
-    static func keepMergeBackup(_ bytes: Data, of url: URL, now: Date) throws -> URL {
+    static func keepMergeBackup(_ bytes: Data, of url: URL, now: Date, backupDirectory: URL? = nil) throws -> URL {
         let manager = FileManager.default
-        let folder = url.deletingLastPathComponent()
+        let folder = backupFolder(for: url, in: backupDirectory)
+        if backupDirectory != nil {
+            try ensureBackupFolder(folder)
+        }
         let prefix = mergeBackupPrefix(for: url)
         let existing = try manager.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix(prefix) }.sorted()
         for name in existing {
