@@ -79,7 +79,8 @@ extension VaultFile {
         backupDirectory: URL? = nil,
         now: Date,
         afterRead: () throws -> Void = {},
-        beforeReplace: () throws -> Void
+        beforeReplace: () throws -> Void,
+        coordinatedWriter: (Int32, Data) throws -> Void = { try writeAll(fd: $0, bytes: $1) }
     ) throws -> VaultFileSave {
         var attempt = 0
         while true {
@@ -95,7 +96,8 @@ extension VaultFile {
                     backupDirectory: backupDirectory,
                     now: now,
                     afterRead: afterRead,
-                    beforeReplace: beforeReplace
+                    beforeReplace: beforeReplace,
+                    coordinatedWriter: coordinatedWriter
                 )
             } catch let error as VaultWriteError where error == changedOnDisk && attempt < 3 {
                 // Replaced again between reading it and writing: read it again.
@@ -114,7 +116,8 @@ extension VaultFile {
         backupDirectory: URL?,
         now: Date,
         afterRead: () throws -> Void,
-        beforeReplace: () throws -> Void
+        beforeReplace: () throws -> Void,
+        coordinatedWriter: (Int32, Data) throws -> Void
     ) throws -> VaultFileSave {
         if vault.isLegacyKDBX3 {
             throw KDBXError.unsupported("KDBX 3.1 databases are read-only. Create a KDBX 4 copy to save changes.")
@@ -217,7 +220,8 @@ extension VaultFile {
                 keepingSnapshot: true,
                 backupDirectory: backupDirectory,
                 forMerging: merged,
-                beforeReplace: beforeReplace
+                beforeReplace: beforeReplace,
+                coordinatedWriter: coordinatedWriter
             )
         } else {
             // A file that arrived since it was read is not written over: the next round reads it.
@@ -231,7 +235,8 @@ extension VaultFile {
                 backupDirectory: backupDirectory,
                 createOnly: true,
                 forMerging: merged,
-                beforeReplace: beforeReplace
+                beforeReplace: beforeReplace,
+                coordinatedWriter: coordinatedWriter
             )
         }
         written.noteFileContents(data)

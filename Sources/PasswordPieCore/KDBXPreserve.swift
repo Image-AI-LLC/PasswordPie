@@ -13,11 +13,17 @@ struct HeaderField: Equatable, Sendable {
     var payload: Data
 }
 
-/// Decodes base64 after removing ASCII whitespace bytes (handling CRLF reliably rather than Swift grapheme clusters).
+/// Decodes canonical RFC 4648 base64 after removing ASCII whitespace bytes (handling CRLF reliably and rejecting
+/// lenient Foundation padding such as "====" or "QUJD====").
 func strictBase64Decode(_ text: String) -> Data? {
     let cleaned = Data(text.utf8.filter { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D && $0 != 0x0A })
     if cleaned.isEmpty { return Data() }
-    return Data(base64Encoded: cleaned, options: [])
+    guard cleaned.count % 4 == 0,
+          let decoded = Data(base64Encoded: cleaned, options: []),
+          decoded.base64EncodedData() == cleaned else {
+        return nil
+    }
+    return decoded
 }
 
 /// Plaintext KeePass XML plus the header and binary pool needed to write the same file back.
@@ -304,8 +310,16 @@ final class KDBXPreserve: @unchecked Sendable {
                 if let onlyIDs, !onlyIDs.contains(id) { continue }
                 guard let raw = strictBase64Decode(binary.stringValue ?? "") else { continue }
                 let compressed = binary.attribute(forName: "Compressed")?.stringValue?.lowercased() == "true"
-                guard let bytes = compressed ? try? gzipDecompress(raw, limit: remaining) : raw,
-                      bytes.count <= remaining else { continue }
+                let bytes: Data
+                if raw.isEmpty {
+                    bytes = Data()
+                } else if compressed {
+                    guard let decompressed = try? gzipDecompress(raw, limit: remaining) else { continue }
+                    bytes = decompressed
+                } else {
+                    bytes = raw
+                }
+                guard bytes.count <= remaining else { continue }
                 remaining -= bytes.count
                 found[id] = bytes
             }
@@ -369,7 +383,7 @@ final class KDBXPreserve: @unchecked Sendable {
                         throw KDBXError.crypto("An attachment in Meta/Binaries is not valid base64.")
                     }
                     let isCompressed = binary.attribute(forName: "Compressed")?.stringValue?.lowercased() == "true"
-                    let payload = isCompressed ? try gzipDecompress(raw, limit: remaining) : raw
+                    let payload = (raw.isEmpty || !isCompressed) ? raw : try gzipDecompress(raw, limit: remaining)
                     guard payload.count <= remaining else {
                         throw VaultOpenError.unsupported("This file is too large to read.")
                     }
@@ -1018,7 +1032,6 @@ final class KDBXPreserve: @unchecked Sendable {
             }
         }
         let payloads = binaryPayloads
-        var inlineMeta: [String: Data]?
         for binary in direct(entry, "Binary") {
             let key = direct(binary, "Key").first?.stringValue ?? ""
             size += key.utf8.count
@@ -1026,15 +1039,6 @@ final class KDBXPreserve: @unchecked Sendable {
             if let ref = value.attribute(forName: "Ref")?.stringValue {
                 if let index = Int(ref), payloads.indices.contains(index) {
                     size += payloads[index].count
-                } else {
-                    let resolved = inlineMeta ?? {
-                        let loaded = metaBinaries()
-                        inlineMeta = loaded
-                        return loaded
-                    }()
-                    if let data = resolved[ref] {
-                        size += data.count
-                    }
                 }
             } else if !isInnerProtected(value) {
                 guard let data = strictBase64Decode(value.stringValue ?? "") else { continue }

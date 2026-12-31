@@ -360,7 +360,7 @@ public enum VaultFile {
             vault.recoveryNotice = "Repaired \(name). The damaged file was kept as \(backup.lastPathComponent).\n\n\(recovery.summary)"
         } catch {
             let reason = (error as? VaultWriteError)?.description ?? error.localizedDescription
-            if reason.hasPrefix(rollbackFailedPrefix) {
+            if reason.hasPrefix(rollbackFailedPrefix) || reason.hasPrefix(concurrentInPlaceWritePrefix) {
                 vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file may have been partially overwritten: \(reason)\n\n\(recovery.summary)"
             } else {
                 vault.recoveryNotice = "\(name) has damaged XML and was opened from a repaired copy in memory. The file was not changed: \(reason)\n\n\(recovery.summary)"
@@ -559,6 +559,14 @@ public enum VaultFile {
     }
 
     static let rollbackFailedPrefix = "The database write failed and restoring the previous bytes failed."
+    static let concurrentInPlaceWritePrefix = "Another process modified the database in place during the save."
+
+    private static func concurrentInPlaceWriteError(recoveryPath: String?) -> VaultWriteError {
+        if let recoveryPath {
+            return VaultWriteError("\(concurrentInPlaceWritePrefix) The previous copy is kept at \(recoveryPath).")
+        }
+        return VaultWriteError(concurrentInPlaceWritePrefix)
+    }
 
     private static func pathMatches(_ path: String, descriptor info: stat) -> Bool {
         var pathInfo = stat()
@@ -617,14 +625,14 @@ public enum VaultFile {
                     guard fsync(fd) == 0 else {
                         throw VaultWriteError("The database could not be flushed to disk (\(errno)).")
                     }
+                    let committed = try reader(fd)
                     guard pathMatches(coordinatedURL.path, descriptor: info) else {
                         stillOwnsPath = false
                         throw changedOnDisk
                     }
-                    let committed = try reader(fd)
                     guard committed == bytes else {
                         stillOwnsPath = false
-                        throw changedOnDisk
+                        throw concurrentInPlaceWriteError(recoveryPath: nil)
                     }
                     succeeded = true
                 } else {
@@ -657,10 +665,10 @@ public enum VaultFile {
                     }
                     do {
                         try writer(fd, bytes)
+                        let writtenNow = try reader(fd)
                         guard pathMatches(coordinatedURL.path, descriptor: info) else {
                             throw changedOnDisk
                         }
-                        let writtenNow = try reader(fd)
                         let expectedNow: Bool
                         if bytes.count >= original.count {
                             expectedNow = writtenNow == bytes
@@ -670,7 +678,7 @@ public enum VaultFile {
                                 && writtenNow.suffix(original.count - bytes.count) == original.suffix(original.count - bytes.count)
                         }
                         guard expectedNow else {
-                            throw changedOnDisk
+                            throw concurrentInPlaceWriteError(recoveryPath: recoveryPath)
                         }
                         guard ftruncate(fd, Int64(bytes.count)) == 0 else {
                             throw VaultWriteError("The database could not be truncated to its new size (\(errno)).")
@@ -678,8 +686,16 @@ public enum VaultFile {
                         guard fsync(fd) == 0 else {
                             throw VaultWriteError("The database could not be flushed to disk (\(errno)).")
                         }
+                        let committed = try reader(fd)
+                        guard pathMatches(coordinatedURL.path, descriptor: info) else {
+                            throw changedOnDisk
+                        }
+                        guard committed == bytes else {
+                            throw concurrentInPlaceWriteError(recoveryPath: recoveryPath)
+                        }
                     } catch {
-                        if let writeErr = error as? VaultWriteError, writeErr == changedOnDisk {
+                        if let writeErr = error as? VaultWriteError,
+                           writeErr == changedOnDisk || writeErr.description.hasPrefix(concurrentInPlaceWritePrefix) {
                             throw writeErr
                         }
                         guard pathMatches(coordinatedURL.path, descriptor: info) else {
@@ -704,13 +720,6 @@ public enum VaultFile {
                             throw VaultWriteError(rollbackFailedPrefix)
                         }
                         throw error
-                    }
-                    guard pathMatches(coordinatedURL.path, descriptor: info) else {
-                        throw changedOnDisk
-                    }
-                    let committed = try reader(fd)
-                    guard committed == bytes else {
-                        throw changedOnDisk
                     }
                 }
             } catch {

@@ -419,7 +419,10 @@ final class VaultFileBackupDirectoryTests: XCTestCase {
                 writerRan = true
             }
         )) { error in
-            XCTAssertEqual(error as? VaultWriteError, VaultFile.changedOnDisk)
+            let writeErr = error as? VaultWriteError
+            XCTAssertNotEqual(writeErr, VaultFile.changedOnDisk)
+            XCTAssertTrue(writeErr?.description.hasPrefix(VaultFile.concurrentInPlaceWritePrefix) == true, "Got: \(String(describing: error))")
+            XCTAssertTrue(writeErr?.description.contains(".snapshot") == true, "Got: \(String(describing: error))")
         }
         XCTAssertTrue(writerRan)
         XCTAssertEqual(try Data(contentsOf: url), rival)
@@ -760,11 +763,179 @@ final class VaultFileBackupDirectoryTests: XCTestCase {
                 XCTAssertEqual(Darwin.write(otherFD, &flipped, 1), 1)
             }
         )) { error in
-            XCTAssertEqual(error as? VaultWriteError, VaultFile.changedOnDisk)
+            let writeErr = error as? VaultWriteError
+            XCTAssertNotEqual(writeErr, VaultFile.changedOnDisk)
+            XCTAssertTrue(writeErr?.description.hasPrefix(VaultFile.concurrentInPlaceWritePrefix) == true, "Got: \(String(describing: error))")
+            XCTAssertTrue(writeErr?.description.contains(".snapshot") == true, "Got: \(String(describing: error))")
         }
         let afterTailRace = try Data(contentsOf: url)
         XCTAssertEqual(afterTailRace.count, bytes1.count)
         XCTAssertEqual(afterTailRace[bytes1.count - 1], bytes1[bytes1.count - 1] ^ 0xFF)
+    }
+
+    func testCoordinatedPostFsyncFailureRollsBackAndPostReadRenameAndNoRetry() throws {
+        func readFD(_ fd: Int32) -> Data {
+            var out = Data()
+            var buf = [UInt8](repeating: 0, count: 4096)
+            var offset: off_t = 0
+            while true {
+                let n = buf.withUnsafeMutableBytes { raw -> Int in
+                    Darwin.pread(fd, raw.baseAddress, raw.count, offset)
+                }
+                if n <= 0 { break }
+                out.append(buf, count: n)
+                offset += off_t(n)
+            }
+            return out
+        }
+
+        let dir = rootDirectory.appendingPathComponent("post-fsync-and-toctou", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("Passwords.kdbx")
+        var v1 = makeVault(name: "V1", title: "Alpha", password: "pw1")
+        let bytes1 = try KDBX.save(vault: &v1, password: "secret")
+        v1.noteFileContents(bytes1)
+        var v2 = v1
+        v2.entries[0].password = "pw2"
+        let bytes2 = try KDBX.save(vault: &v2, password: "secret")
+
+        // 1. Post-fsync reader failure (3rd read) rolls back disk bytes cleanly to original.
+        try bytes1.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        var readCall = 0
+        XCTAssertThrowsError(try VaultFile.replace(
+            url,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: true,
+            backupDirectory: backupDirectory,
+            beforeReplace: {},
+            coordinatedReader: { fd in
+                readCall += 1
+                if readCall == 3 {
+                    throw VaultWriteError("post-fsync EIO")
+                }
+                return readFD(fd)
+            }
+        )) { error in
+            XCTAssertEqual(error as? VaultWriteError, VaultWriteError("post-fsync EIO"))
+        }
+        XCTAssertEqual(readCall, 3)
+        XCTAssertEqual(try Data(contentsOf: url), bytes1)
+
+        // 1b. Post-fsync reader failure when rollback itself fails reports rollbackFailedPrefix + recoveryPath.
+        var closedReadCall = 0
+        XCTAssertThrowsError(try VaultFile.replace(
+            url,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: true,
+            backupDirectory: backupDirectory,
+            recoveryCopyPath: "/tmp/post-fsync-recovery",
+            beforeReplace: {},
+            coordinatedReader: { fd in
+                closedReadCall += 1
+                if closedReadCall == 3 {
+                    _ = close(fd)
+                    throw VaultWriteError("post-fsync EIO")
+                }
+                return readFD(fd)
+            }
+        )) { error in
+            let message = (error as? VaultWriteError)?.description ?? ""
+            XCTAssertTrue(message.hasPrefix(VaultFile.rollbackFailedPrefix), "Got: \(message)")
+            XCTAssertTrue(message.contains("/tmp/post-fsync-recovery"), "Got: \(message)")
+        }
+
+        // 2a. Update branch: atomic rename landing during the final reader(fd) returns changedOnDisk (no false success).
+        try bytes1.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        let atomicWinner = Data("atomic-winner-update".utf8)
+        let stagingUpdate = dir.appendingPathComponent("winner-update.tmp")
+        var updateReadCall = 0
+        XCTAssertThrowsError(try VaultFile.replace(
+            url,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            baseline: bytes1,
+            keepingSnapshot: true,
+            backupDirectory: backupDirectory,
+            beforeReplace: {},
+            coordinatedReader: { fd in
+                updateReadCall += 1
+                let snap = readFD(fd)
+                if updateReadCall == 3 {
+                    try atomicWinner.write(to: stagingUpdate)
+                    XCTAssertEqual(rename(stagingUpdate.path, url.path), 0)
+                }
+                return snap
+            }
+        )) { error in
+            XCTAssertEqual(error as? VaultWriteError, VaultFile.changedOnDisk)
+        }
+        XCTAssertEqual(try Data(contentsOf: url), atomicWinner)
+
+        // 2b. Create-only branch: atomic rename landing during final reader(fd) returns changedOnDisk and leaves winner intact.
+        let createURL = dir.appendingPathComponent("NewVault.kdbx")
+        let createWinner = Data("atomic-winner-create".utf8)
+        let stagingCreate = dir.appendingPathComponent("winner-create.tmp")
+        XCTAssertThrowsError(try VaultFile.replace(
+            createURL,
+            with: bytes2,
+            password: "secret",
+            keyFile: nil,
+            expecting: v2,
+            backupDirectory: backupDirectory,
+            createOnly: true,
+            beforeReplace: {},
+            coordinatedReader: { fd in
+                let snap = readFD(fd)
+                try createWinner.write(to: stagingCreate)
+                XCTAssertEqual(rename(stagingCreate.path, createURL.path), 0)
+                return snap
+            }
+        )) { error in
+            XCTAssertEqual(error as? VaultWriteError, VaultFile.changedOnDisk)
+        }
+        XCTAssertEqual(try Data(contentsOf: createURL), createWinner)
+
+        // 3. VaultFile.save does NOT retry concurrentInPlaceWriteError on same-inode conflict.
+        try bytes1.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        var afterReadCount = 0
+        let rival = Data("save-no-retry-rival".utf8)
+        XCTAssertThrowsError(try VaultFile.save(
+            v2,
+            to: url,
+            password: "secret",
+            keyFile: nil,
+            backupDirectory: backupDirectory,
+            now: Date(),
+            afterRead: { afterReadCount += 1 },
+            beforeReplace: {},
+            coordinatedWriter: { fd, data in
+                try VaultFile.writeAll(fd: fd, bytes: data)
+                let otherFD = open(url.path, O_RDWR)
+                XCTAssertGreaterThanOrEqual(otherFD, 0)
+                defer { _ = close(otherFD) }
+                try VaultFile.writeAll(fd: otherFD, bytes: rival)
+                XCTAssertEqual(ftruncate(otherFD, Int64(rival.count)), 0)
+            }
+        )) { error in
+            let message = (error as? VaultWriteError)?.description ?? ""
+            XCTAssertNotEqual(error as? VaultWriteError, VaultFile.changedOnDisk)
+            XCTAssertTrue(message.hasPrefix(VaultFile.concurrentInPlaceWritePrefix), "Got: \(message)")
+        }
+        XCTAssertEqual(afterReadCount, 1)
+        XCTAssertEqual(try Data(contentsOf: url), rival)
     }
 
     // MARK: - Helpers

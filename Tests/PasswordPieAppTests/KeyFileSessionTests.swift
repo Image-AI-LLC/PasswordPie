@@ -468,6 +468,38 @@ final class KeyFileSessionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: keyURL.path))
     }
 
+    func testKDBX31ConflictCopyIsOfferedInsteadOfAutoMergedOrDropped() async throws {
+        let rootUUID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let rootB64 = base64UUID(rootUUID)
+        let entryB64 = base64UUID(UUID(uuidString: "22222222-2222-2222-2222-222222222222")!)
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>MainV4</DatabaseName></Meta>
+        <Root><Group><UUID>\(rootB64)</UUID><Name>Root</Name>
+        <Entry><UUID>\(entryB64)</UUID>
+        <String><Key>Title</Key><Value>Shared</Value></String>
+        <String><Key>Password</Key><Value Protected="True">pw</Value></String>
+        </Entry></Group></Root></KeePassFile>
+        """
+        let v4Bytes = try KDBX.testingDatabase(xml: xml, password: "pw", kdf: KDFParameters(kind: .aes(rounds: 100)))
+        try v4Bytes.write(to: database)
+
+        let conflictURL = directory.appendingPathComponent("test.sync-conflict-20261120-031800-ABCDEFG.kdbx")
+        let legacyCopyBytes = try KDBX.testingKDBX3Database(xml: xml, password: "pw", rounds: 100)
+        try legacyCopyBytes.write(to: conflictURL)
+
+        let session = makeSession()
+        try await unlock(session, password: "pw")
+        XCTAssertFalse(session.locked, session.message)
+
+        session.lookForCopies()
+        guard case .copyOffered(let offered)? = session.mergeNotice else {
+            return XCTFail("Expected legacy conflict copy to be offered, got \(String(describing: session.mergeNotice))")
+        }
+        XCTAssertEqual(offered.url.standardizedFileURL, conflictURL.standardizedFileURL)
+        XCTAssertEqual(try Data(contentsOf: database), v4Bytes)
+    }
+
     // MARK: Helpers
 
     private func makeSession() -> VaultSession {

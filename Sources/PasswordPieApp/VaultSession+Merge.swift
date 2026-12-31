@@ -469,7 +469,7 @@ extension VaultSession {
                     try? KDBX.load(data: $0, password: password, keyFile: keyFile)
                 }
                 // The other Mac's version of this database opens with its keys and has its root group.
-                return (copy, vault.flatMap { $0.rootGroupID != nil && $0.rootGroupID == ours ? $0 : nil }, signature)
+                return (copy, vault.flatMap { !$0.isLegacyKDBX3 && $0.rootGroupID != nil && $0.rootGroupID == ours ? $0 : nil }, signature)
             }
         }
         let finish: @MainActor ([(ConflictCopy, Vault?, String)]) -> Void = { [weak self] opened in

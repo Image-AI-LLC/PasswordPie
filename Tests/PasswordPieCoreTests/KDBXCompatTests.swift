@@ -396,10 +396,13 @@ final class KDBXCompatTests: XCTestCase {
         let attSource = dir.appendingPathComponent("sample.txt")
         let attBytes = Data("Real KeePassXC 3.1 attachment payload\n".utf8)
         try attBytes.write(to: attSource)
+        let emptySource = dir.appendingPathComponent("empty.txt")
+        try Data().write(to: emptySource)
 
         _ = try runCLI(["db-create", "-q", "-p", "-t", "100", legacyURL.path], stdin: ["secret", "secret"])
         _ = try runCLI(["add", "-q", "-u", "alice", "-p", legacyURL.path, "MyLogin"], stdin: ["secret", "first-pw"])
         _ = try runCLI(["attachment-import", "-q", legacyURL.path, "MyLogin", "sample.txt", attSource.path], stdin: ["secret"])
+        _ = try runCLI(["attachment-import", "-q", legacyURL.path, "MyLogin", "empty.txt", emptySource.path], stdin: ["secret"])
         _ = try runCLI(["edit", "-q", "-p", legacyURL.path, "MyLogin"], stdin: ["secret", "second-pw"])
 
         let rawXC = try Data(contentsOf: legacyURL)
@@ -409,6 +412,7 @@ final class KDBXCompatTests: XCTestCase {
         XCTAssertEqual(login.username, "alice")
         XCTAssertEqual(login.password, "second-pw")
         XCTAssertEqual(loadedXC.attachment(named: "sample.txt", of: login.id), attBytes)
+        XCTAssertEqual(loadedXC.attachment(named: "empty.txt", of: login.id), Data())
         XCTAssertEqual(loadedXC.versions(of: login.id).first?.fields.first(where: { $0.key == "Password" })?.value, "first-pw")
 
         let upgradedURL = VaultFile.upgradedKDBX4URL(beside: legacyURL)
@@ -427,6 +431,9 @@ final class KDBXCompatTests: XCTestCase {
         let exportedAtt = dir.appendingPathComponent("exported-sample.txt")
         _ = try runCLI(["attachment-export", "-q", upgradedURL.path, "MyLogin", "sample.txt", exportedAtt.path], stdin: ["secret"])
         XCTAssertEqual(try Data(contentsOf: exportedAtt), attBytes)
+        let exportedEmpty = dir.appendingPathComponent("exported-empty.txt")
+        _ = try runCLI(["attachment-export", "-q", upgradedURL.path, "MyLogin", "empty.txt", exportedEmpty.path], stdin: ["secret"])
+        XCTAssertEqual(try Data(contentsOf: exportedEmpty), Data())
     }
 
     // MARK: - Helpers
@@ -1088,7 +1095,27 @@ final class KDBXCompatTests: XCTestCase {
             }
         }
         XCTAssertNil(strictBase64Decode("!AAAA"))
+        XCTAssertNil(strictBase64Decode("===="))
+        XCTAssertNil(strictBase64Decode("QUJD===="))
+        XCTAssertNil(strictBase64Decode("YR=="))
+        XCTAssertEqual(strictBase64Decode("YQ=="), Data("a".utf8))
         XCTAssertNotNil(strictBase64Decode("AA\r\nAA"))
+
+        // Synthetic empty compressed <Binary ID="0" Compressed="True"/> attachment preserves empty Data() and upgrades cleanly.
+        let emptyBinXML = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <KeePassFile><Meta><DatabaseName>EmptyCompressed</DatabaseName>
+        <Binaries><Binary ID="0" Compressed="True"/></Binaries></Meta>
+        <Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>Root</Name>
+        <Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Title</Key><Value>EmptyAtt</Value></String>
+        <Binary><Key>empty.txt</Key><Value Ref="0"/></Binary></Entry>
+        </Group></Root></KeePassFile>
+        """
+        let emptyLegacy = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: emptyBinXML, password: "secret"), password: "secret")
+        XCTAssertEqual(emptyLegacy.attachmentNames(of: emptyLegacy.entries[0].id), ["empty.txt"])
+        XCTAssertEqual(emptyLegacy.attachment(named: "empty.txt", of: emptyLegacy.entries[0].id), Data())
+        let emptyUpgraded = try KDBX.load(data: try KDBX.upgradeToKDBX4(vault: emptyLegacy, password: "secret", keyFile: nil, kdf: .fastTest), password: "secret")
+        XCTAssertEqual(emptyUpgraded.attachment(named: "empty.txt", of: emptyUpgraded.entries[0].id), Data())
 
         // 3. Multi-member gzip concatenation, cumulative limit, trailing junk, truncated member, and empty input.
         let member1 = try gzipCompress(Data("Hello".utf8))
