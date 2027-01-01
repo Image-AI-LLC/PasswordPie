@@ -223,7 +223,7 @@ public enum KDBX {
                 throw KDBXError.unsupported("Stream-protected inline attachments in KDBX 3.1 are not supported.")
             }
         }
-        try decryptProtectedValues(in: document, streamKey: parsed.protectedStreamKey, algorithm: parsed.innerStreamAlgorithm)
+        try decryptProtectedValues(in: document, streamKey: parsed.protectedStreamKey, algorithm: parsed.innerStreamAlgorithm, strict: true)
         let preserve = KDBXPreserve(
             document: document,
             pieces: [],

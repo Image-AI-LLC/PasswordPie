@@ -153,6 +153,14 @@ final class VaultFileBackupDirectoryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), external)
         XCTAssertEqual(try Data(contentsOf: VaultFile.snapshotURL(for: url, backupDirectory: backupDirectory)), bytes1)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: readOnlyDirectory.path), ["Passwords.kdbx"])
+        // F2: baseline-less replace pins snapshot bytes captured before beforeReplace, ignoring later snapshot refreshes.
+        try bytes1.write(to: url, options: [])
+        let snap = VaultFile.snapshotURL(for: url, backupDirectory: backupDirectory)
+        XCTAssertThrowsError(try VaultFile.replace(url, with: bytes2, password: "secret", keyFile: nil, expecting: v2, backupDirectory: backupDirectory, beforeReplace: {
+            try external.write(to: url, options: [])
+            try external.write(to: snap, options: [])
+        })) { XCTAssertEqual($0 as? VaultWriteError, VaultFile.changedOnDisk) }
+        XCTAssertEqual(try Data(contentsOf: url), external)
     }
 
     func testRekeyWithBackupDirectoryRefreshesSnapshotAndRemovesMergeBackupsInBackupDirectory() throws {

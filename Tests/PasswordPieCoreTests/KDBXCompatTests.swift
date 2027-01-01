@@ -1162,6 +1162,11 @@ final class KDBXCompatTests: XCTestCase {
         """
         let junkLegacy = try KDBX.load(data: try KDBX.testingKDBX3Database(xml: junkXML, password: "secret"), password: "secret")
         XCTAssertThrowsError(try KDBX.upgradeToKDBX4(vault: junkLegacy, password: "secret", keyFile: nil, kdf: .fastTest))
+        // F3: KDBX 3.1 rejects malformed protected base64 ("!!!!") and invalid decrypted UTF-8.
+        for bad in ["!!!!", Data(repeating: 0xFF, count: 64).base64EncodedString()] {
+            let xml = "<KeePassFile><Meta/><Root><Group><UUID>\(id("11111111-1111-1111-1111-111111111111"))</UUID><Name>R</Name><Entry><UUID>\(id("22222222-2222-2222-2222-222222222222"))</UUID><String><Key>Password</Key><Value Protected=\"True\">\(bad)</Value></String></Entry></Group></Root></KeePassFile>"
+            XCTAssertThrowsError(try KDBX.load(data: try KDBX.testingKDBX3Database(rawXML: Data(xml.utf8), password: "secret", innerAlgorithm: .salsa20, compressed: false), password: "secret"))
+        }
     }
 
     func testKDBX4IgnoresLegacyMetaBinariesAndPreventsHijack() throws {

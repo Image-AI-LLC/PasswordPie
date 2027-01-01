@@ -438,8 +438,9 @@ public enum VaultFile {
             try ensureBackupFolder(storageFolder)
         }
         let wroteSnapshot = exists && (baseline == nil || keepingSnapshot)
+        var snapshotBytes: Data?
         if wroteSnapshot {
-            try copySnapshot(of: url, backupDirectory: backupDirectory, beforeCommit: beforeSnapshotCommit)
+            snapshotBytes = try copySnapshot(of: url, backupDirectory: backupDirectory, beforeCommit: beforeSnapshotCommit)
             if backupDirectory == nil {
                 try restrict(url)
             }
@@ -477,12 +478,7 @@ public enum VaultFile {
         }
         try beforeReplace()
         if backupDirectory != nil {
-            let reference: Data?
-            if exists {
-                reference = try baseline ?? Data(contentsOf: snapshotURL(for: url, backupDirectory: backupDirectory))
-            } else {
-                reference = nil
-            }
+            let reference: Data? = exists ? (baseline ?? snapshotBytes) : nil
             let recoveryPath = recoveryCopyPath ?? (wroteSnapshot ? snapshotURL(for: url, backupDirectory: backupDirectory).path : nil)
             try commitCoordinatedInPlace(
                 bytes: stagedBytes,
@@ -908,7 +904,8 @@ public enum VaultFile {
         return backup
     }
 
-    private static func copySnapshot(of url: URL, backupDirectory: URL? = nil, beforeCommit: () throws -> Void) throws {
+    @discardableResult
+    private static func copySnapshot(of url: URL, backupDirectory: URL? = nil, beforeCommit: () throws -> Void) throws -> Data? {
         let manager = FileManager.default
         if let backupDirectory {
             try ensureBackupFolder(backupFolder(for: url, in: backupDirectory))
@@ -922,11 +919,14 @@ public enum VaultFile {
         defer {
             if !consumed, manager.fileExists(atPath: staging.path) { try? manager.removeItem(at: staging) }
         }
+        let capturedBytes: Data?
         if backupDirectory != nil {
             let bytes = try readVaultBytes(at: url, coordinated: true, noFollow: true)
             try bytes.write(to: staging, options: .atomic)
+            capturedBytes = bytes
         } else {
             try manager.copyItem(at: url, to: staging)
+            capturedBytes = nil
         }
         try restrict(staging)
         try beforeCommit()
@@ -937,6 +937,7 @@ public enum VaultFile {
         }
         consumed = true
         try restrict(snapshot)
+        return capturedBytes
     }
 
     static func restrict(_ url: URL) throws {

@@ -1288,16 +1288,18 @@ final class KDBXPreserve: @unchecked Sendable {
 func decryptProtectedValues(
     in document: XMLTreeDocument,
     streamKey: Data,
-    algorithm: KDBXInnerStreamAlgorithm = .chacha20
+    algorithm: KDBXInnerStreamAlgorithm = .chacha20,
+    strict: Bool = false
 ) throws {
-    try cryptProtectedValues(in: document, streamKey: streamKey, algorithm: algorithm, encrypting: false)
+    try cryptProtectedValues(in: document, streamKey: streamKey, algorithm: algorithm, encrypting: false, strict: strict)
 }
 
 func cryptProtectedValues(
     in document: XMLTreeDocument,
     streamKey: Data,
     algorithm: KDBXInnerStreamAlgorithm = .chacha20,
-    encrypting: Bool
+    encrypting: Bool,
+    strict: Bool = false
 ) throws {
     enum InnerStream {
         case salsa20(Salsa20)
@@ -1340,11 +1342,13 @@ func cryptProtectedValues(
             if !text.isEmpty { element.stringValue = "" }
             return
         }
-        guard let decoded = Data(base64Encoded: trimmed, options: .ignoreUnknownCharacters) else {
+        guard let decoded = strict ? strictBase64Decode(text) : Data(base64Encoded: trimmed, options: .ignoreUnknownCharacters) else {
             failure = KDBXError.xml("A protected value is not valid base64.")
             return
         }
-        element.stringValue = String(decoding: xorStream(decoded), as: UTF8.self)
+        let plain = xorStream(decoded)
+        guard !strict || String(data: plain, encoding: .utf8) != nil else { failure = KDBXError.xml("A protected value is not valid UTF-8."); return }
+        element.stringValue = String(decoding: plain, as: UTF8.self)
     }
     if let failure { throw failure }
 }
