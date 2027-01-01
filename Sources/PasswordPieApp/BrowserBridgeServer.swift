@@ -120,17 +120,27 @@ final class BrowserBridgeServer: @unchecked Sendable {
     }
 
     /// The browser that started the host process `host`: its parent, by the full check or by a recorded hash
-    /// (`VerifiedBrowsers.ruleConnection`). Nil refuses the connection. `check` and `kernel` are the full check and the
-    /// kernel's view, replaced in tests.
+    /// (`VerifiedBrowsers.ruleConnection`), with `host`'s stdin/stdout pipe peer ends verified to belong exclusively to
+    /// that parent (`BrowserPipeCheck.verify`). Nil refuses the connection. `check`, `kernel`, and `pipes` are replaced
+    /// in tests.
     static func browser(
         ofHost host: pid_t,
         browsers: VerifiedBrowsers,
         check: (pid_t) -> BrowserProcessCheck = { ChromiumBrowserCheck.check(ofProcess: $0) },
-        kernel: (_ parent: pid_t, _ host: pid_t) -> KernelCodeStatus? = { kernelStatus(ofParent: $0, ofHost: $1) }
+        kernel: (_ parent: pid_t, _ host: pid_t) -> KernelCodeStatus? = { kernelStatus(ofParent: $0, ofHost: $1) },
+        pipes: (_ host: pid_t, _ parent: pid_t) -> Bool = { BrowserPipeCheck.verify(host: $0, parent: $1) },
+        parentPID: (pid_t) -> pid_t? = { ChromiumBrowserCheck.parentPID(of: $0) },
+        processStart: (pid_t) -> ProcessStart? = { ProcessStart.of($0) }
     ) -> ChromiumBrowserIdentity? {
-        guard let parent = ChromiumBrowserCheck.parentPID(of: host) else { return nil }
+        guard let parent = parentPID(host),
+              let parentStart = processStart(parent) else { return nil }
         let ruling = browsers.ruleConnection(from: parent, check(parent)) { kernel(parent, host) }
-        guard case .browser(let identity) = ruling else { return nil }
+        guard case .browser(let identity) = ruling,
+              parentPID(host) == parent,
+              processStart(parent) == parentStart,
+              pipes(host, parent),
+              parentPID(host) == parent,
+              processStart(parent) == parentStart else { return nil }
         return identity
     }
 

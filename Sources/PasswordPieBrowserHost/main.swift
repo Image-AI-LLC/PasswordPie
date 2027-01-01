@@ -17,6 +17,9 @@ signal(SIGPIPE, SIG_IGN)
 // was. The host keeps nothing to know it by, so it then asks the kernel only whether its parent still runs team-signed
 // code intact, and leaves the decision to the app, which has the hashes of the browsers it verified
 // (`ChromiumBrowserCheck.hostMayConnect`; docs/BROWSER_EXTENSION.md, "A browser updated on disk").
+// The host also verifies that its stdin and stdout are distinct pipes whose peer ends are held exclusively by that
+// validated parent process (`BrowserPipeCheck.verify`), and keeps the parent's pid and start time anchored across both
+// checks.
 let caller = CommandLine.arguments.dropFirst().first ?? ""
 let parent = getppid()
 #if PP_DIRECT
@@ -24,8 +27,15 @@ let kernelStatus: () -> KernelCodeStatus? = { KernelCode.status(ofProcess: paren
 #else
 let kernelStatus: () -> KernelCodeStatus? = { nil }
 #endif
-guard BridgeConstants.chromeExtensionIDs.contains(where: { caller == "chrome-extension://\($0)/" }),
-      ChromiumBrowserCheck.hostMayConnect(ChromiumBrowserCheck.check(ofProcess: parent), kernel: kernelStatus) else {
+guard parent > 1,
+      BridgeConstants.chromeExtensionIDs.contains(where: { caller == "chrome-extension://\($0)/" }),
+      let parentStart = ProcessStart.of(parent),
+      ChromiumBrowserCheck.hostMayConnect(ChromiumBrowserCheck.check(ofProcess: parent), kernel: kernelStatus),
+      getppid() == parent,
+      ProcessStart.of(parent) == parentStart,
+      BrowserPipeCheck.verify(host: getpid(), parent: parent),
+      getppid() == parent,
+      ProcessStart.of(parent) == parentStart else {
     FileHandle.standardError.write(Data("PasswordPie: refused a caller that is not the PasswordPie extension in a signed Chromium browser\n".utf8))
     exit(1)
 }

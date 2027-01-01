@@ -243,7 +243,7 @@ final class StaleBrowserHostParentTests: XCTestCase {
         }, kernel: { _, _ in
             XCTFail("the full check passed")
             return nil
-        })
+        }, pipes: { _, _ in true })
         XCTAssertEqual(identity, chrome)
         XCTAssertEqual(checked, [getpid()], "the process that started the host")
         XCTAssertEqual(browsers.identity(forCDHash: chromeHash), chrome)
@@ -253,7 +253,7 @@ final class StaleBrowserHostParentTests: XCTestCase {
         let stale = BrowserBridgeServer.browser(ofHost: host, browsers: browsers, check: { _ in .unverified }, kernel: { parent, child in
             asked.append([parent, child])
             return kernel(chromeHash)
-        })
+        }, pipes: { _, _ in true })
         XCTAssertEqual(stale, chrome)
         XCTAssertEqual(asked, [[getpid(), host]])
     }
@@ -263,11 +263,209 @@ final class StaleBrowserHostParentTests: XCTestCase {
         let host = try child()
         let identity = BrowserBridgeServer.browser(ofHost: host, browsers: browsers, check: { _ in .unverified }, kernel: { _, _ in
             KernelCodeStatus(flags: KernelCodeStatus.valid, cdhash: chromeHash, teamID: chrome.teamID, start: ProcessStart.of(getpid())!)
-        })
+        }, pipes: { _, _ in true })
         XCTAssertNil(identity, "turned away, as before")
         XCTAssertTrue(browsers.mustRestart(getpid()), "the browser process that tried")
         XCTAssertFalse(browsers.mustRestart(host))
     }
+
+    func testAHostWhosePipePeerCheckFailsIsRefused() throws {
+        let browsers = VerifiedBrowsers()
+        let host = try child()
+        let identity = BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in false }
+        )
+        XCTAssertNil(identity)
+    }
+
+    func testParentIsValidatedBeforePipePeerCheckRuns() throws {
+        let browsers = VerifiedBrowsers()
+        let host = try child()
+        var order: [String] = []
+        let accepted = BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in
+                order.append("check")
+                return passed(chrome, chromeHash)
+            },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in
+                order.append("pipes")
+                return true
+            }
+        )
+        XCTAssertEqual(accepted, chrome)
+        XCTAssertEqual(order, ["check", "pipes"])
+
+        var pipesCalled = false
+        let refused = BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in .notBrowser },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in
+                pipesCalled = true
+                return true
+            }
+        )
+        XCTAssertNil(refused)
+        XCTAssertFalse(pipesCalled)
+    }
+
+    func testBrowserOfHostRefusesWhenParentIdentityChangesAroundPipeCheck() throws {
+        let browsers = VerifiedBrowsers()
+        let host = try child()
+        let initialParent: pid_t = 500
+        let initialStart = ProcessStart(seconds: 10, microseconds: 1)
+        let changedStart = ProcessStart(seconds: 11, microseconds: 2)
+
+        // Missing initial start time fails closed before calling check or pipes.
+        XCTAssertNil(BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in XCTFail("check must not run"); return passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in XCTFail("pipes must not run"); return true },
+            parentPID: { _ in initialParent },
+            processStart: { _ in nil }
+        ))
+
+        // Parent pid changes between check and pipes.
+        var pidCalls = 0
+        XCTAssertNil(BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in XCTFail("pipes must not run"); return true },
+            parentPID: { _ in
+                pidCalls += 1
+                return pidCalls == 1 ? initialParent : 501
+            },
+            processStart: { _ in initialStart }
+        ))
+
+        // Parent start time changes between check and pipes.
+        var startCalls = 0
+        XCTAssertNil(BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in XCTFail("pipes must not run"); return true },
+            parentPID: { _ in initialParent },
+            processStart: { _ in
+                startCalls += 1
+                return startCalls == 1 ? initialStart : changedStart
+            }
+        ))
+
+        // Parent pid changes after pipes.
+        var afterPipesPIDCalls = 0
+        XCTAssertNil(BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in true },
+            parentPID: { _ in
+                afterPipesPIDCalls += 1
+                return afterPipesPIDCalls <= 2 ? initialParent : 501
+            },
+            processStart: { _ in initialStart }
+        ))
+
+        // Parent start time changes after pipes.
+        var afterPipesStartCalls = 0
+        XCTAssertNil(BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in true },
+            parentPID: { _ in initialParent },
+            processStart: { _ in
+                afterPipesStartCalls += 1
+                return afterPipesStartCalls <= 2 ? initialStart : changedStart
+            }
+        ))
+    }
+
+    #if PP_DIRECT
+    func testBrowserOfHostVerifiesRealChildPipeOwnership() throws {
+        let browsers = VerifiedBrowsers()
+        var fdsToClose: [Int32] = []
+        var extraPIDs: [pid_t] = []
+        defer {
+            for pid in extraPIDs {
+                kill(pid, SIGKILL)
+                var status: Int32 = 0
+                waitpid(pid, &status, 0)
+            }
+            for fd in fdsToClose where fd >= 0 { close(fd) }
+        }
+
+        func spawn(stdinFD: Int32, stdoutFD: Int32, inheritFD: Int32? = nil) throws -> pid_t {
+            var actions: posix_spawn_file_actions_t?
+            posix_spawn_file_actions_init(&actions)
+            defer { posix_spawn_file_actions_destroy(&actions) }
+            posix_spawn_file_actions_adddup2(&actions, stdinFD, STDIN_FILENO)
+            posix_spawn_file_actions_adddup2(&actions, stdoutFD, STDOUT_FILENO)
+            if let inheritFD { posix_spawn_file_actions_addinherit_np(&actions, inheritFD) }
+            var attrs: posix_spawnattr_t?
+            posix_spawnattr_init(&attrs)
+            defer { posix_spawnattr_destroy(&attrs) }
+            posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
+            let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("60"), nil]
+            defer { argv.forEach { free($0) } }
+            var pid: pid_t = 0
+            guard posix_spawn(&pid, "/bin/sleep", &actions, &attrs, argv, environ) == 0 else {
+                throw POSIXError(.EIO)
+            }
+            extraPIDs.append(pid)
+            return pid
+        }
+
+        var toExclusive: [Int32] = [-1, -1]
+        var fromExclusive: [Int32] = [-1, -1]
+        XCTAssertEqual(pipe(&toExclusive), 0)
+        XCTAssertEqual(pipe(&fromExclusive), 0)
+        fdsToClose += toExclusive + fromExclusive
+        let exclusive = try spawn(stdinFD: toExclusive[0], stdoutFD: fromExclusive[1])
+        close(toExclusive[0]); close(fromExclusive[1])
+        fdsToClose.removeAll { $0 == toExclusive[0] || $0 == fromExclusive[1] }
+        XCTAssertEqual(
+            BrowserBridgeServer.browser(ofHost: exclusive, browsers: browsers, check: { _ in passed(chrome, chromeHash) }, kernel: { _, _ in nil }),
+            chrome
+        )
+
+        let devNull = open("/dev/null", O_RDWR)
+        XCTAssertGreaterThanOrEqual(devNull, 0)
+        fdsToClose.append(devNull)
+        let nonPipe = try spawn(stdinFD: devNull, stdoutFD: devNull)
+        XCTAssertNil(
+            BrowserBridgeServer.browser(ofHost: nonPipe, browsers: browsers, check: { _ in passed(chrome, chromeHash) }, kernel: { _, _ in nil })
+        )
+
+        var toShared: [Int32] = [-1, -1]
+        var fromShared: [Int32] = [-1, -1]
+        XCTAssertEqual(pipe(&toShared), 0)
+        XCTAssertEqual(pipe(&fromShared), 0)
+        fdsToClose += toShared + fromShared
+        let sharedHost = try spawn(stdinFD: toShared[0], stdoutFD: fromShared[1])
+        _ = try spawn(stdinFD: devNull, stdoutFD: devNull, inheritFD: toShared[1])
+        close(toShared[0]); close(fromShared[1])
+        fdsToClose.removeAll { $0 == toShared[0] || $0 == fromShared[1] }
+        XCTAssertNil(
+            BrowserBridgeServer.browser(ofHost: sharedHost, browsers: browsers, check: { _ in passed(chrome, chromeHash) }, kernel: { _, _ in nil })
+        )
+    }
+    #endif
 
     func testAHostWhoseParentIsGoneIsRefusedBeforeAnyCheck() throws {
         // A shell starts the "host" and ends: the host is left to launchd, as when a browser quits.
@@ -369,7 +567,7 @@ final class StaleBrowserConnectionTests: XCTestCase {
             browsers: browsers,
             identify: { _ in
                 let now = script.current
-                let identity = BrowserBridgeServer.browser(ofHost: now.host, browsers: browsers, check: { _ in now.check }, kernel: { _, _ in now.kernel })
+                let identity = BrowserBridgeServer.browser(ofHost: now.host, browsers: browsers, check: { _ in now.check }, kernel: { _, _ in now.kernel }, pipes: { _, _ in true })
                 return identity.map { (.chrome, $0) }
             }
         )
