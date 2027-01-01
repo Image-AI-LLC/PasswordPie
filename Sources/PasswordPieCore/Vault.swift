@@ -171,7 +171,7 @@ public struct Vault: Equatable, Sendable {
 
     /// The names of an entry's attachments, as the file holds them. Empty for a database not read from a KDBX file.
     public func attachmentNames(of id: UUID) -> [String] {
-        preserve?.attachments(of: id).map(\.name) ?? []
+        preserve?.attachmentNames(of: [id])[id] ?? []
     }
 
     /// The attachment names of the live entries in `ids` (every entry when nil), read in one pass without decoding.
@@ -186,7 +186,7 @@ public struct Vault: Equatable, Sendable {
 
     /// One attachment's bytes.
     public func attachment(named name: String, of id: UUID) -> Data? {
-        preserve?.attachments(of: id).first { $0.name == name }?.data
+        preserve?.attachment(named: name, of: id)
     }
 
     /// The earlier versions of an entry that the file keeps in its history, oldest first. Empty for a database not read
@@ -204,6 +204,23 @@ public struct Vault: Equatable, Sendable {
     /// is another database, not a copy of this one. Nil for a database not read from a KDBX file.
     public var rootGroupID: UUID? {
         preserve?.rootGroupID()
+    }
+
+    /// True when this database was opened from a legacy KDBX 3.1 file. Legacy KDBX 3.1 databases are read-only until
+    /// explicitly upgraded to a KDBX 4 copy via `KDBX.upgradeToKDBX4` or `VaultFile.createKDBX4Copy`.
+    public var isLegacyKDBX3: Bool {
+        preserve?.isLegacyKDBX3 ?? false
+    }
+
+    /// The KDBX format version read from or written to the file header (e.g. `0x00040000`, `0x00030001`), or nil for
+    /// a database not read from a KDBX file.
+    public var kdbxFormatVersion: UInt32? {
+        preserve?.version
+    }
+
+    /// The outer cipher read from or written to the KDBX header, or nil when not a KDBX database.
+    public var outerCipher: KDBXOuterCipher? {
+        preserve?.outerCipher
     }
 
     /// Records what the file holds after a read or a write.

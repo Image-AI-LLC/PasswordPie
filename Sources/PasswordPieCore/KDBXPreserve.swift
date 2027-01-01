@@ -13,6 +13,19 @@ struct HeaderField: Equatable, Sendable {
     var payload: Data
 }
 
+/// Decodes canonical RFC 4648 base64 after removing ASCII whitespace bytes (handling CRLF reliably and rejecting
+/// lenient Foundation padding such as "====" or "QUJD====").
+func strictBase64Decode(_ text: String) -> Data? {
+    let cleaned = Data(text.utf8.filter { $0 != 0x20 && $0 != 0x09 && $0 != 0x0D && $0 != 0x0A })
+    if cleaned.isEmpty { return Data() }
+    guard cleaned.count % 4 == 0,
+          let decoded = Data(base64Encoded: cleaned, options: []),
+          decoded.base64EncodedData() == cleaned else {
+        return nil
+    }
+    return decoded
+}
+
 /// Plaintext KeePass XML plus the header and binary pool needed to write the same file back.
 /// Protected values stay decrypted here. A save encrypts a copy so the next edit cannot encrypt twice.
 final class KDBXPreserve: @unchecked Sendable {
@@ -45,6 +58,15 @@ final class KDBXPreserve: @unchecked Sendable {
             if case .binary(_, let data) = piece { return data }
             return nil
         }
+    }
+
+    var isLegacyKDBX3: Bool {
+        (version & 0xFFFF0000) == 0x00030000
+    }
+
+    var outerCipher: KDBXOuterCipher? {
+        guard let uuid = headerFields.last(where: { $0.type == 2 })?.payload else { return nil }
+        return KDBXOuterCipher(uuid: uuid)
     }
 
     /// A document the caller can edit without changing this one. Header bytes are values, so they are copied too.
@@ -193,13 +215,15 @@ final class KDBXPreserve: @unchecked Sendable {
     /// attachments that point at bytes the file holds.
     func attachmentNames(of ids: Set<UUID>?) -> [UUID: [String]] {
         let count = binaryPayloads.count
+        let inlineMetaIDs = metaBinaryIDs()
         var names: [UUID: [String]] = [:]
         for live in walkDatabase().entries where !live.location.trashed && ids?.contains(live.id) != false {
             let keys = direct(live.element, "Binary").compactMap { binary -> String? in
                 guard let key = direct(binary, "Key").first?.stringValue, !key.isEmpty,
                       let value = direct(binary, "Value").first else { return nil }
                 if let ref = value.attribute(forName: "Ref")?.stringValue {
-                    return Int(ref).map { (0..<count).contains($0) } == true ? key : nil
+                    if Int(ref).map({ (0..<count).contains($0) }) == true { return key }
+                    return inlineMetaIDs.contains(ref) ? key : nil
                 }
                 let text = (value.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 return text.isEmpty || isInnerProtected(value) ? nil : key
@@ -209,42 +233,260 @@ final class KDBXPreserve: @unchecked Sendable {
         return names
     }
 
-    /// The attachments of the live entry `id`, by name, read from the file on demand: the model does not hold them.
-    func attachments(of id: UUID) -> [(name: String, data: Data)] {
-        guard let live = walkDatabase().entries.first(where: { $0.id == id && !$0.location.trashed }) else { return [] }
-        return readAttachments(live.element, payloads: binaryPayloads)
+    /// One attachment's bytes for live entry `id`, decoding only the referenced legacy `<Meta><Binaries>` entry.
+    func attachment(named name: String, of id: UUID) -> Data? {
+        guard !name.isEmpty,
+              let live = walkDatabase().entries.first(where: { $0.id == id && !$0.location.trashed }) else { return nil }
+        let matching = direct(live.element, "Binary").filter {
+            direct($0, "Key").first?.stringValue == name
+        }
+        guard !matching.isEmpty else { return nil }
+        let payloads = binaryPayloads
+        let needed = referencedMetaBinaryIDs(in: matching, innerBinaryCount: payloads.count)
+        let resolved = metaBinaries(onlyIDs: needed)
+        for binary in matching {
+            if let decoded = decodeBinaryElement(binary, payloads: payloads, metaBinaries: resolved) {
+                return decoded.data
+            }
+        }
+        return nil
     }
 
     /// The attachments of the live entries in `ids`, by entry, in one walk.
     func attachments(of ids: Set<UUID>) -> [UUID: [(name: String, data: Data)]] {
+        let payloads = binaryPayloads
+        let matches = walkDatabase().entries.filter { !$0.location.trashed && ids.contains($0.id) }
+        var needed = Set<String>()
+        for live in matches {
+            needed.formUnion(referencedMetaBinaryIDs(in: direct(live.element, "Binary"), innerBinaryCount: payloads.count))
+        }
+        let inlineMeta = metaBinaries(onlyIDs: needed)
         var found: [UUID: [(name: String, data: Data)]] = [:]
-        for live in walkDatabase().entries where !live.location.trashed && ids.contains(live.id) {
-            found[live.id] = readAttachments(live.element, payloads: binaryPayloads)
+        for live in matches {
+            found[live.id] = readAttachments(live.element, payloads: payloads, metaBinaries: inlineMeta)
         }
         return found
     }
 
-    /// An entry's `Binary` elements that resolve to bytes: a KDBX 4 reference into the inner header's binaries (stored
-    /// as they are; their flag only asks to protect them in memory), or a KDBX 3 inline value.
-    private func readAttachments(_ entry: XMLTreeElement, payloads: [Data]) -> [(name: String, data: Data)] {
-        var found: [(name: String, data: Data)] = []
-        for binary in direct(entry, "Binary") {
-            let key = direct(binary, "Key").first?.stringValue ?? ""
-            guard !key.isEmpty, let value = direct(binary, "Value").first else { continue }
-            if let ref = value.attribute(forName: "Ref")?.stringValue {
-                // A reference to a binary the file does not have is no attachment, not an empty one.
-                guard let index = Int(ref), payloads.indices.contains(index) else { continue }
-                found.append((key, payloads[index]))
-            } else if !isInnerProtected(value) {
-                let text = (value.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty, let data = Data(base64Encoded: text, options: .ignoreUnknownCharacters) else { continue }
-                let compressed = value.attribute(forName: "Compressed")?.stringValue?.lowercased() == "true"
-                // Compressed bytes that do not decompress are no attachment: never the encoded bytes in its place.
-                guard let bytes = compressed ? try? gzipDecompress(data) : data else { continue }
-                found.append((key, bytes))
+    private func referencedMetaBinaryIDs(in binaries: [XMLTreeElement], innerBinaryCount: Int) -> Set<String> {
+        var needed = Set<String>()
+        for binary in binaries {
+            guard let value = direct(binary, "Value").first,
+                  let ref = value.attribute(forName: "Ref")?.stringValue,
+                  !ref.isEmpty else { continue }
+            if let index = Int(ref), (0..<innerBinaryCount).contains(index) {
+                continue
+            }
+            needed.insert(ref)
+        }
+        return needed
+    }
+
+    /// IDs declared in KDBX 3.1 `<Meta><Binaries><Binary ID="...">`, without decoding attachment bytes.
+    private func metaBinaryIDs() -> Set<String> {
+        guard isLegacyKDBX3 else { return [] }
+        guard let file = document.rootElement(), let meta = direct(file, "Meta").first else { return [] }
+        var ids = Set<String>()
+        for binaries in direct(meta, "Binaries") {
+            for binary in direct(binaries, "Binary") {
+                if let id = binary.attribute(forName: "ID")?.stringValue, !id.isEmpty {
+                    ids.insert(id)
+                }
+            }
+        }
+        return ids
+    }
+
+    /// Decoded payloads of KDBX 3.1 `<Meta><Binaries><Binary ID="..." Compressed="...">` entries.
+    func metaBinaries(onlyIDs: Set<String>? = nil) -> [String: Data] {
+        guard isLegacyKDBX3 else { return [:] }
+        if onlyIDs?.isEmpty == true { return [:] }
+        guard let file = document.rootElement(), let meta = direct(file, "Meta").first else { return [:] }
+        var found: [String: Data] = [:]
+        var remaining = kdbxMaxInnerPayloadSize
+        for binaries in direct(meta, "Binaries") {
+            for binary in direct(binaries, "Binary") {
+                guard let id = binary.attribute(forName: "ID")?.stringValue, !id.isEmpty else { continue }
+                if let onlyIDs, !onlyIDs.contains(id) { continue }
+                guard let raw = strictBase64Decode(binary.stringValue ?? "") else { continue }
+                let compressed = binary.attribute(forName: "Compressed")?.stringValue?.lowercased() == "true"
+                let bytes: Data
+                if raw.isEmpty {
+                    bytes = Data()
+                } else if compressed {
+                    guard let decompressed = try? gzipDecompress(raw, limit: remaining) else { continue }
+                    bytes = decompressed
+                } else {
+                    bytes = raw
+                }
+                guard bytes.count <= remaining else { continue }
+                remaining -= bytes.count
+                found[id] = bytes
             }
         }
         return found
+    }
+
+    private func decodeBinaryElement(_ binary: XMLTreeElement, payloads: [Data], metaBinaries: [String: Data]) -> (name: String, data: Data)? {
+        let key = direct(binary, "Key").first?.stringValue ?? ""
+        guard !key.isEmpty, let value = direct(binary, "Value").first else { return nil }
+        if let ref = value.attribute(forName: "Ref")?.stringValue {
+            // A reference to a binary the file does not have is no attachment, not an empty one.
+            if let index = Int(ref), payloads.indices.contains(index) {
+                return (key, payloads[index])
+            } else if let data = metaBinaries[ref] {
+                return (key, data)
+            }
+            return nil
+        }
+        guard !isInnerProtected(value) else { return nil }
+        let text = value.stringValue ?? ""
+        guard let data = strictBase64Decode(text), !data.isEmpty else { return nil }
+        let compressed = value.attribute(forName: "Compressed")?.stringValue?.lowercased() == "true"
+        // Compressed bytes that do not decompress are no attachment: never the encoded bytes in its place.
+        guard let bytes = compressed ? try? gzipDecompress(data) : data else { return nil }
+        return (key, bytes)
+    }
+
+    /// An entry's `Binary` elements that resolve to bytes: a KDBX 4 reference into the inner header's binaries (stored
+    /// as they are; their flag only asks to protect them in memory), a KDBX 3.1 reference into `<Meta><Binaries>`,
+    /// or an inline `<Entry><Binary><Value>`.
+    private func readAttachments(_ entry: XMLTreeElement, payloads: [Data], metaBinaries: [String: Data] = [:]) -> [(name: String, data: Data)] {
+        direct(entry, "Binary").compactMap { decodeBinaryElement($0, payloads: payloads, metaBinaries: metaBinaries) }
+    }
+
+    /// Migrates a KDBX 3.1 document in place (on an isolated copy) to KDBX 4 XML/inner-header semantics:
+    /// moves `<Meta><Binaries>` into `pieces` (`InnerPiece.binary`), remaps every `<Binary><Value Ref="...">`
+    /// across live entries and history, removes `<Meta><Binaries>` and `<Meta><HeaderHash>`, and converts ISO 8601
+    /// KeePass timestamps into KDBX 4 base64 binary timestamps while preserving all unknown XML, history, and custom data.
+    func prepareForKDBX4Upgrade() throws {
+        guard isLegacyKDBX3 else {
+            throw KDBXError.unsupported("Only KDBX 3.1 databases can be upgraded to KDBX 4.")
+        }
+        guard let root = document.rootElement() else {
+            throw KDBXError.xml("The database XML has no root.")
+        }
+        var idMap: [String: Int] = [:]
+        if let meta = direct(root, "Meta").first {
+            var remaining = kdbxMaxInnerPayloadSize
+            var nextIndex = binaryPayloads.count
+            for binaries in direct(meta, "Binaries") {
+                guard binaryPayloads.isEmpty else {
+                    throw KDBXError.unsupported("Cannot upgrade a database that mixes KDBX 3.1 Meta/Binaries with KDBX 4 inner binaries.")
+                }
+                for binary in direct(binaries, "Binary") {
+                    let id = binary.attribute(forName: "ID")?.stringValue ?? ""
+                    if !id.isEmpty, idMap[id] != nil {
+                        throw KDBXError.crypto("Duplicate binary ID '\(id)' in Meta/Binaries.")
+                    }
+                    guard let raw = strictBase64Decode(binary.stringValue ?? "") else {
+                        throw KDBXError.crypto("An attachment in Meta/Binaries is not valid base64.")
+                    }
+                    let isCompressed = binary.attribute(forName: "Compressed")?.stringValue?.lowercased() == "true"
+                    let payload = (raw.isEmpty || !isCompressed) ? raw : try gzipDecompress(raw, limit: remaining)
+                    guard payload.count <= remaining else {
+                        throw VaultOpenError.unsupported("This file is too large to read.")
+                    }
+                    remaining -= payload.count
+                    pieces.append(.binary(flags: 0x01, data: payload))
+                    if !id.isEmpty {
+                        idMap[id] = nextIndex
+                    }
+                    nextIndex += 1
+                }
+                binaries.detach()
+            }
+            for headerHash in direct(meta, "HeaderHash") {
+                headerHash.detach()
+            }
+        }
+        var missingRef: String?
+        walkElements(root) { element in
+            guard missingRef == nil,
+                  element.name == "Value",
+                  let binary = element.parent, binary.name == "Binary",
+                  let entry = binary.parent, Self.isKeePassEntry(entry, in: root),
+                  let refAttr = element.attribute(forName: "Ref"),
+                  let oldRef = refAttr.stringValue else { return }
+            guard let newIndex = idMap[oldRef] else {
+                missingRef = oldRef
+                return
+            }
+            refAttr.stringValue = String(newIndex)
+        }
+        if let missingRef {
+            throw KDBXError.crypto("An entry references missing binary ID '\(missingRef)'.")
+        }
+        convertISO8601TimestampsToBinary(in: root)
+    }
+
+    static func isKeePassGroup(_ node: XMLTreeNode, in root: XMLTreeElement) -> Bool {
+        var cursor: XMLTreeNode? = node
+        while let current = cursor {
+            guard let name = current.name else { return false }
+            if name == "Root" {
+                return current.parent === root
+            }
+            guard name == "Group" else { return false }
+            cursor = current.parent
+        }
+        return false
+    }
+
+    static func isKeePassEntry(_ node: XMLTreeNode, in root: XMLTreeElement) -> Bool {
+        guard node.name == "Entry", var parent = node.parent else { return false }
+        if parent.name == "History" {
+            guard let owner = parent.parent, owner.name == "Entry", let ownerParent = owner.parent else { return false }
+            parent = ownerParent
+        }
+        return parent.name == "Group" && isKeePassGroup(parent, in: root)
+    }
+
+    private func convertISO8601TimestampsToBinary(in root: XMLTreeElement) {
+        let timesChildren: Set<String> = [
+            "CreationTime", "LastModificationTime", "LastAccessTime", "ExpiryTime", "LocationChanged"
+        ]
+        let metaTimeChildren: Set<String> = [
+            "DatabaseNameChanged", "DatabaseDescriptionChanged", "DefaultUserNameChanged",
+            "EntryTemplatesGroupChanged", "MasterKeyChanged", "RecycleBinChanged", "SettingsChanged"
+        ]
+        func isKeePassTimestamp(_ element: XMLTreeElement) -> Bool {
+            guard let name = element.name, let parent = element.parent, let parentName = parent.name else { return false }
+            let grand = parent.parent
+            let grandName = grand?.name
+            let greatGrand = grand?.parent
+            if parentName == "Meta", grand === root, metaTimeChildren.contains(name) {
+                return true
+            }
+            if name == "LastModificationTime", parentName == "Icon", grandName == "CustomIcons",
+               greatGrand?.name == "Meta", greatGrand?.parent === root {
+                return true
+            }
+            if name == "DeletionTime", parentName == "DeletedObject", grandName == "DeletedObjects",
+               greatGrand?.name == "Root", greatGrand?.parent === root {
+                return true
+            }
+            if parentName == "Times", timesChildren.contains(name),
+               let owner = grand, Self.isKeePassEntry(owner, in: root) || (owner.name == "Group" && Self.isKeePassGroup(owner, in: root)) {
+                return true
+            }
+            if name == "LastModificationTime", parentName == "Item", grandName == "CustomData",
+               let owner = greatGrand {
+                if owner.name == "Meta", owner.parent === root {
+                    return true
+                }
+                if Self.isKeePassEntry(owner, in: root) || (owner.name == "Group" && Self.isKeePassGroup(owner, in: root)) {
+                    return true
+                }
+            }
+            return false
+        }
+        walkElements(root) { element in
+            guard isKeePassTimestamp(element) else { return }
+            let text = (element.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.contains("-") || text.contains(":"), let date = parseTime(text) else { return }
+            element.stringValue = formatTime(date, like: nil)
+        }
     }
 
     // MARK: Writing attachments
@@ -330,14 +572,14 @@ final class KDBXPreserve: @unchecked Sendable {
         return result
     }
 
-    func encryptedXML(streamKey: Data) throws -> Data {
+    func encryptedXML(streamKey: Data, algorithm: KDBXInnerStreamAlgorithm = .chacha20) throws -> Data {
         let copy: XMLTreeDocument
         do {
             copy = try document.copyDocument()
         } catch {
             throw KDBXError.xml("Could not copy the database XML.")
         }
-        try cryptProtectedValues(in: copy, streamKey: streamKey, encrypting: true)
+        try cryptProtectedValues(in: copy, streamKey: streamKey, algorithm: algorithm, encrypting: true)
         return escapingCarriageReturns(try copy.xmlDataChecked())
     }
 
@@ -794,11 +1036,12 @@ final class KDBXPreserve: @unchecked Sendable {
             let key = direct(binary, "Key").first?.stringValue ?? ""
             size += key.utf8.count
             guard let value = direct(binary, "Value").first else { continue }
-            if let ref = value.attribute(forName: "Ref")?.stringValue, let index = Int(ref), payloads.indices.contains(index) {
-                size += payloads[index].count
+            if let ref = value.attribute(forName: "Ref")?.stringValue {
+                if let index = Int(ref), payloads.indices.contains(index) {
+                    size += payloads[index].count
+                }
             } else if !isInnerProtected(value) {
-                let text = (value.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let data = Data(base64Encoded: text, options: .ignoreUnknownCharacters) else { continue }
+                guard let data = strictBase64Decode(value.stringValue ?? "") else { continue }
                 let compressed = value.attribute(forName: "Compressed")?.stringValue?.lowercased() == "true"
                 if compressed, let raw = try? gzipDecompress(data) {
                     size += raw.count
@@ -1042,21 +1285,56 @@ final class KDBXPreserve: @unchecked Sendable {
 
 /// Decrypts every non-empty `Protected="True"` value in document order, including history.
 /// An empty protected value does not advance the stream, matching KeePassXC.
-func decryptProtectedValues(in document: XMLTreeDocument, streamKey: Data) throws {
-    try cryptProtectedValues(in: document, streamKey: streamKey, encrypting: false)
+func decryptProtectedValues(
+    in document: XMLTreeDocument,
+    streamKey: Data,
+    algorithm: KDBXInnerStreamAlgorithm = .chacha20,
+    strict: Bool = false
+) throws {
+    try cryptProtectedValues(in: document, streamKey: streamKey, algorithm: algorithm, encrypting: false, strict: strict)
 }
 
-func cryptProtectedValues(in document: XMLTreeDocument, streamKey: Data, encrypting: Bool) throws {
+func cryptProtectedValues(
+    in document: XMLTreeDocument,
+    streamKey: Data,
+    algorithm: KDBXInnerStreamAlgorithm = .chacha20,
+    encrypting: Bool,
+    strict: Bool = false
+) throws {
+    enum InnerStream {
+        case salsa20(Salsa20)
+        case chacha20(ChaCha20)
+    }
+    var stream: InnerStream
+    switch algorithm {
+    case .none:
+        return
+    case .salsa20:
+        stream = .salsa20(Salsa20(protectedStreamKey: streamKey))
+    case .chacha20:
+        let parts = sha512SplitKey(protectedStreamKey: streamKey)
+        stream = .chacha20(ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0))
+    }
     guard let root = document.rootElement() else { return }
-    let parts = sha512SplitKey(protectedStreamKey: streamKey)
-    var stream = ChaCha20(key: parts.key, nonce: parts.nonce, counter: 0)
+    func xorStream(_ input: Data) -> Data {
+        switch stream {
+        case .salsa20(var s):
+            let out = s.xor(input)
+            stream = .salsa20(s)
+            return out
+        case .chacha20(var c):
+            let out = c.xor(input)
+            stream = .chacha20(c)
+            return out
+        }
+    }
     var failure: Error?
     walkElements(root) { element in
         guard failure == nil, element.name == "Value", isInnerProtected(element) else { return }
         let text = element.stringValue ?? ""
         if encrypting {
             guard !text.isEmpty else { return }
-            element.stringValue = stream.xor(Data(text.utf8)).base64EncodedString()
+            element.stringValue = xorStream(Data(text.utf8)).base64EncodedString()
             return
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1064,11 +1342,13 @@ func cryptProtectedValues(in document: XMLTreeDocument, streamKey: Data, encrypt
             if !text.isEmpty { element.stringValue = "" }
             return
         }
-        guard let decoded = Data(base64Encoded: trimmed, options: .ignoreUnknownCharacters) else {
+        guard let decoded = strict ? strictBase64Decode(text) : Data(base64Encoded: trimmed, options: .ignoreUnknownCharacters) else {
             failure = KDBXError.xml("A protected value is not valid base64.")
             return
         }
-        element.stringValue = String(decoding: stream.xor(decoded), as: UTF8.self)
+        let plain = xorStream(decoded)
+        guard !strict || String(data: plain, encoding: .utf8) != nil else { failure = KDBXError.xml("A protected value is not valid UTF-8."); return }
+        element.stringValue = String(decoding: plain, as: UTF8.self)
     }
     if let failure { throw failure }
 }
@@ -1145,7 +1425,10 @@ private func isNilUUID(_ id: UUID) -> Bool {
 func parseTime(_ text: String) -> Date? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.contains("-") || trimmed.contains(":") {
-        return ISO8601DateFormatter().date(from: trimmed)
+        let iso = ISO8601DateFormatter()
+        if let date = iso.date(from: trimmed) { return date }
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return iso.date(from: trimmed)
     }
     guard let data = Data(base64Encoded: trimmed), data.count == 8 else { return nil }
     var value: UInt64 = 0

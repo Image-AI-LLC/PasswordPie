@@ -41,7 +41,7 @@ extension VaultSession {
         var notForms = Set<UUID>()
         for row in chromeRows where !row.isForm { notForms.insert(row.loginID) }
         var readOnly = Set<UUID>()
-        let unwritable = Set(openedFiles.filter { !VaultFormat.writesKDBX($0.url) || $0.vault.fileBaseline == nil }.map(\.url.path))
+        let unwritable = Set(openedFiles.filter { !$0.isWritableKDBX || $0.vault.fileBaseline == nil }.map(\.url.path))
         if !unwritable.isEmpty {
             for entry in entries where listPaths[entry.id].map(unwritable.contains) == true { readOnly.insert(entry.id) }
         }
@@ -108,7 +108,7 @@ extension VaultSession {
         let generation = catalogGeneration
         Task { @MainActor [weak self] in
             guard let self else { return }
-            for file in self.openedFiles where VaultFormat.writesKDBX(file.url) {
+            for file in self.openedFiles where file.isWritableKDBX {
                 guard let onDisk = try? Data(contentsOf: file.url), onDisk != file.vault.fileBaseline else { continue }
                 let (url, password, keyFile, revision) = (file.url, file.password, file.keyFile, file.revision)
                 let loaded = await Task.detached(priority: .userInitiated) {
@@ -211,7 +211,7 @@ extension VaultSession {
     private func transact(_ id: UUID, _ change: (inout VaultEntry) -> Bool) -> Bool {
         guard !chromeWriteInFlight, !savesPending, let path = listPaths[id], let slot = listSlots[id], let origin = listOrigins[id],
               let index = openedFiles.firstIndex(where: { $0.url.path == path }),
-              VaultFormat.writesKDBX(openedFiles[index].url),
+              openedFiles[index].isWritableKDBX,
               openedFiles[index].vault.entries.indices.contains(slot),
               openedFiles[index].vault.entries[slot].id == origin,
               let baseline = openedFiles[index].vault.fileBaseline else { return false }

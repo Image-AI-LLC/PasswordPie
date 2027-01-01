@@ -10,29 +10,38 @@ struct ChaCha20 {
     init(key: Data, nonce: Data, counter: UInt32 = 0) {
         precondition(key.count == 32, "ChaCha20 key is 32 bytes")
         precondition(nonce.count == 12, "ChaCha20 nonce is 12 bytes")
-        func word(_ data: Data, _ index: Int) -> UInt32 {
+        let keyBytes = [UInt8](key)
+        let nonceBytes = [UInt8](nonce)
+        func word(_ bytes: [UInt8], _ index: Int) -> UInt32 {
             let start = index * 4
-            return UInt32(data[start])
-                | (UInt32(data[start + 1]) << 8)
-                | (UInt32(data[start + 2]) << 16)
-                | (UInt32(data[start + 3]) << 24)
+            return UInt32(bytes[start])
+                | (UInt32(bytes[start + 1]) << 8)
+                | (UInt32(bytes[start + 2]) << 16)
+                | (UInt32(bytes[start + 3]) << 24)
         }
         state = [
             0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
-            word(key, 0), word(key, 1), word(key, 2), word(key, 3),
-            word(key, 4), word(key, 5), word(key, 6), word(key, 7),
-            counter, word(nonce, 0), word(nonce, 1), word(nonce, 2)
+            word(keyBytes, 0), word(keyBytes, 1), word(keyBytes, 2), word(keyBytes, 3),
+            word(keyBytes, 4), word(keyBytes, 5), word(keyBytes, 6), word(keyBytes, 7),
+            counter, word(nonceBytes, 0), word(nonceBytes, 1), word(nonceBytes, 2)
         ]
     }
 
     mutating func xor(_ input: Data) -> Data {
+        guard !input.isEmpty else { return Data() }
         var output = Data(count: input.count)
-        for index in 0..<input.count {
-            if offset == keystream.count {
-                refill()
+        input.withUnsafeBytes { inBuf in
+            output.withUnsafeMutableBytes { outBuf in
+                let src = inBuf.bindMemory(to: UInt8.self)
+                let dst = outBuf.bindMemory(to: UInt8.self)
+                for index in 0..<src.count {
+                    if offset == keystream.count {
+                        refill()
+                    }
+                    dst[index] = src[index] ^ keystream[offset]
+                    offset += 1
+                }
             }
-            output[index] = input[index] ^ keystream[offset]
-            offset += 1
         }
         return output
     }

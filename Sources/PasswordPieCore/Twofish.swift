@@ -1,18 +1,39 @@
 import Foundation
 
-/// Twofish-256 CBC decrypt. The block cipher follows the AES-submission reference:
+/// Twofish-256 CBC encrypt and decrypt. The block cipher follows the AES-submission reference:
 /// external words are little-endian, and the round function uses the published q-boxes.
 enum Twofish {
+    static func cbcEncrypt(_ data: Data, key: Data, iv: Data) throws -> Data {
+        guard key.count == 32, iv.count == 16 else {
+            throw VaultOpenError.crypto("Twofish needs a 32-byte key and a 16-byte IV.")
+        }
+        let schedule = keySchedule(words(key))
+        let padded = Data(pkcs7Pad(data))
+        var previous = iv
+        var cipher = Data()
+        cipher.reserveCapacity(padded.count)
+        var offset = 0
+        while offset < padded.count {
+            let block = padded.subdata(in: offset..<(offset + 16))
+            let encrypted = bytes(encryptBlock(words(xor(block, previous)), schedule))
+            cipher.append(encrypted)
+            previous = encrypted
+            offset += 16
+        }
+        return cipher
+    }
+
     static func cbcDecrypt(_ data: Data, key: Data, iv: Data) throws -> Data {
         guard key.count == 32, iv.count == 16, data.count % 16 == 0, !data.isEmpty else {
             throw VaultOpenError.crypto("Twofish needs a 32-byte key and whole 16-byte blocks.")
         }
+        let input = Data(data)
         let schedule = keySchedule(words(key))
         var previous = iv
         var plain = Data()
         var offset = 0
-        while offset < data.count {
-            let block = data.subdata(in: offset..<(offset + 16))
+        while offset < input.count {
+            let block = input.subdata(in: offset..<(offset + 16))
             let decrypted = bytes(decryptBlock(words(block), schedule))
             plain.append(xor(decrypted, previous))
             previous = block
@@ -183,8 +204,12 @@ enum Twofish {
     }
 
     private static func words(_ data: Data) -> [UInt32] {
-        stride(from: 0, to: data.count, by: 4).map { offset in
-            UInt32(data[offset]) | (UInt32(data[offset + 1]) << 8) | (UInt32(data[offset + 2]) << 16) | (UInt32(data[offset + 3]) << 24)
+        stride(from: data.startIndex, to: data.endIndex, by: 4).map { offset in
+            let i0 = offset
+            let i1 = data.index(after: i0)
+            let i2 = data.index(after: i1)
+            let i3 = data.index(after: i2)
+            return UInt32(data[i0]) | (UInt32(data[i1]) << 8) | (UInt32(data[i2]) << 16) | (UInt32(data[i3]) << 24)
         }
     }
 
@@ -203,12 +228,31 @@ enum Twofish {
         Data(zip(left, right).map { $0 ^ $1 })
     }
 
+    private static func pkcs7Pad(_ data: Data) -> Data {
+        let pad = 16 - (data.count % 16)
+        var padded = data
+        padded.append(Data(repeating: UInt8(pad), count: pad))
+        return padded
+    }
+
     private static func pkcs7Unpad(_ data: Data) throws -> Data {
-        guard let last = data.last, last > 0, last <= 16, data.count >= Int(last) else {
+        guard data.count >= 16, data.count % 16 == 0 else {
             throw VaultOpenError.crypto("Twofish padding is invalid.")
         }
+        let last = data[data.index(before: data.endIndex)]
         let pad = Int(last)
-        guard data.suffix(pad).allSatisfy({ $0 == last }) else { throw VaultOpenError.crypto("Twofish padding is invalid.") }
+        let badLength: UInt8 = (last == 0 || last > 16) ? 1 : 0
+        var diff: UInt8 = badLength
+        for offset in 0..<16 {
+            let byte = data[data.index(data.endIndex, offsetBy: -1 - offset)]
+            // 1 when offset < pad, 0 otherwise, without branching per padding byte.
+            let inPad = UInt8(truncatingIfNeeded: (offset &- pad) >> (Int.bitWidth - 1)) & 1
+            let mask: UInt8 = 0 &- inPad
+            diff |= (byte ^ last) & mask
+        }
+        guard diff == 0 else {
+            throw VaultOpenError.crypto("Twofish padding is invalid.")
+        }
         return data.prefix(data.count - pad)
     }
 

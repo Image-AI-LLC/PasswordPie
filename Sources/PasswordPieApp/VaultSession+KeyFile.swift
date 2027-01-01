@@ -49,7 +49,7 @@ extension VaultSession {
 
     /// Key changes need the current database open and writable as KeePass.
     var canChangeKeys: Bool {
-        !locked && VaultFormat.writesKDBX(databaseURL) && openedFiles.contains { $0.url.path == databaseURL.path }
+        !locked && openedFiles.contains { $0.url.path == databaseURL.path && $0.isWritableKDBX }
     }
 
     // MARK: Remembering
@@ -283,9 +283,12 @@ extension VaultSession {
 
     private func keyChangeAllowed() -> Bool {
         guard canChangeKeys else {
+            let isLegacy = openedFiles.first(where: { $0.url.path == databaseURL.path })?.vault.isLegacyKDBX3 == true
             reportKeyFile(.failed(locked
                 ? "Unlock the database first."
-                : "Only a KeePass .kdbx database can change its keys."))
+                : (isLegacy
+                    ? "KDBX 3.1 databases are read-only. Create a KDBX 4 copy to change keys."
+                    : "Only a KeePass .kdbx database can change its keys.")))
             return false
         }
         return true
