@@ -150,6 +150,18 @@ final class BrowserPipeCheckUnitTests: XCTestCase {
         )
         XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: zeroStdin.makeSystem()))
 
+        let zeroStdinPeer = ScriptedSystem(base: self)
+        zeroStdinPeer.pipeInfos[ScriptedSystem.key(hostPID, STDIN_FILENO)] = .pipe(
+            .init(handle: 0x1001, peerHandle: 0, openFlags: UInt32(FREAD), statusFlags: 0)
+        )
+        XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: zeroStdinPeer.makeSystem()))
+
+        let zeroStdout = ScriptedSystem(base: self)
+        zeroStdout.pipeInfos[ScriptedSystem.key(hostPID, STDOUT_FILENO)] = .pipe(
+            .init(handle: 0, peerHandle: 0x2002, openFlags: UInt32(FWRITE), statusFlags: 0)
+        )
+        XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: zeroStdout.makeSystem()))
+
         let closedStdoutPeer = ScriptedSystem(base: self)
         closedStdoutPeer.pipeInfos[ScriptedSystem.key(hostPID, STDOUT_FILENO)] = .pipe(
             .init(handle: 0x2001, peerHandle: 0, openFlags: UInt32(FWRITE), statusFlags: 0)
@@ -212,6 +224,44 @@ final class BrowserPipeCheckUnitTests: XCTestCase {
         XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: sharedParentPeer.makeSystem()))
         XCTAssertTrue(sharedParentPeer.sleeps.isEmpty)
 
+        let sharedParentStdoutPeer = ScriptedSystem(base: self)
+        sharedParentStdoutPeer.pipeInfos[ScriptedSystem.key(parentPID, 11)] = .pipe(shared(stdoutPeer))
+        XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: sharedParentStdoutPeer.makeSystem()))
+        XCTAssertTrue(sharedParentStdoutPeer.sleeps.isEmpty)
+
+        let mismatchedStdinPeer = ScriptedSystem(base: self)
+        mismatchedStdinPeer.pipeInfos[ScriptedSystem.key(parentPID, 10)] = .pipe(
+            .init(handle: stdinPeer.handle, peerHandle: 0x9999, openFlags: stdinPeer.openFlags, statusFlags: 0)
+        )
+        XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: mismatchedStdinPeer.makeSystem()))
+
+        let mismatchedStdoutPeer = ScriptedSystem(base: self)
+        mismatchedStdoutPeer.pipeInfos[ScriptedSystem.key(parentPID, 11)] = .pipe(
+            .init(handle: stdoutPeer.handle, peerHandle: 0x9999, openFlags: stdoutPeer.openFlags, statusFlags: 0)
+        )
+        XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: mismatchedStdoutPeer.makeSystem()))
+
+        let mismatchedParentChildEnd = ScriptedSystem(base: self)
+        mismatchedParentChildEnd.fdLists[parentPID] = .descriptors([10, 11, 12])
+        mismatchedParentChildEnd.pipeInfos[ScriptedSystem.key(parentPID, 12)] = .pipe(
+            .init(handle: stdinHost.handle, peerHandle: 0x9999, openFlags: stdinHost.openFlags, statusFlags: 0)
+        )
+        XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: mismatchedParentChildEnd.makeSystem()))
+
+        let mismatchedParentStdoutChildEnd = ScriptedSystem(base: self)
+        mismatchedParentStdoutChildEnd.fdLists[parentPID] = .descriptors([10, 11, 12])
+        mismatchedParentStdoutChildEnd.pipeInfos[ScriptedSystem.key(parentPID, 12)] = .pipe(
+            .init(handle: stdoutHost.handle, peerHandle: 0x9999, openFlags: stdoutHost.openFlags, statusFlags: 0)
+        )
+        XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: mismatchedParentStdoutChildEnd.makeSystem()))
+
+        let unrelatedParentPeerMatch = ScriptedSystem(base: self)
+        unrelatedParentPeerMatch.fdLists[parentPID] = .descriptors([10, 11, 12])
+        unrelatedParentPeerMatch.pipeInfos[ScriptedSystem.key(parentPID, 12)] = .pipe(
+            .init(handle: 0x8888, peerHandle: stdinHost.handle, openFlags: UInt32(FWRITE), statusFlags: 0)
+        )
+        XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: unrelatedParentPeerMatch.makeSystem()))
+
         let sharedHostStdin = ScriptedSystem(base: self)
         sharedHostStdin.pipeInfos[ScriptedSystem.key(hostPID, STDIN_FILENO)] = .pipe(shared(stdinHost))
         XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: sharedHostStdin.makeSystem()))
@@ -221,6 +271,45 @@ final class BrowserPipeCheckUnitTests: XCTestCase {
         sharedHostStdout.pipeInfos[ScriptedSystem.key(hostPID, STDOUT_FILENO)] = .pipe(shared(stdoutHost))
         XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: sharedHostStdout.makeSystem()))
         XCTAssertTrue(sharedHostStdout.sleeps.isEmpty)
+    }
+
+    func testHostEndClearedBetweenInitialReadAndParentScanRetries() {
+        let race = ScriptedSystem(base: self)
+        race.pipeInfos[ScriptedSystem.key(hostPID, STDIN_FILENO)] = .pipe(shared(stdinHost))
+        race.pipeInfos[ScriptedSystem.key(hostPID, STDOUT_FILENO)] = .pipe(shared(stdoutHost))
+        race.afterFirstScanHook = {
+            // Simulate parent closing both temporary child-end descriptors right after the initial host pipe read.
+            race.pipeInfos[ScriptedSystem.key(self.hostPID, STDIN_FILENO)] = .pipe(self.stdinHost)
+            race.pipeInfos[ScriptedSystem.key(self.hostPID, STDOUT_FILENO)] = .pipe(self.stdoutHost)
+        }
+        XCTAssertTrue(BrowserPipeCheck.verify(
+            host: hostPID,
+            parent: parentPID,
+            maxAttempts: 3,
+            retryDelayMicroseconds: 100,
+            system: race.makeSystem(triggerPostScanOnPID: parentPID)
+        ))
+        XCTAssertEqual(race.sleeps, [100])
+    }
+
+    func testOnlyDirectChannelUsesLiveLibproc() throws {
+        let sources = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        let markers = ["proc_listallpids", "PROC_PIDLISTFDS", "PROC_PIDFDPIPEINFO"]
+        var matching: [String] = []
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            guard let first = markers.compactMap({ text.range(of: $0)?.lowerBound }).min() else { continue }
+            matching.append(file.lastPathComponent)
+            let guarded = try XCTUnwrap(text.range(of: "\n#if PP_DIRECT\n"), file.lastPathComponent)
+            XCTAssertLessThan(guarded.lowerBound, first, file.lastPathComponent)
+            XCTAssertTrue(text.hasSuffix("#endif\n"), file.lastPathComponent)
+        }
+        XCTAssertEqual(matching, ["BrowserPipeCheck.swift"])
+        let checkSource = try String(contentsOf: sources.appendingPathComponent("PasswordPieBridge/BrowserPipeCheck.swift"), encoding: .utf8)
+        XCTAssertTrue(checkSource.contains("#else\n        return false\n        #endif"))
     }
 
     func testParentHoldingChildEndRetriesUntilClosedOrBudgetExpires() {
@@ -235,6 +324,18 @@ final class BrowserPipeCheckUnitTests: XCTestCase {
         }
         XCTAssertTrue(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, maxAttempts: 3, retryDelayMicroseconds: 100, system: transient.makeSystem()))
         XCTAssertEqual(transient.sleeps, [100])
+
+        let transientStdout = ScriptedSystem(base: self)
+        transientStdout.fdLists[parentPID] = .descriptors([10, 11, 12])
+        transientStdout.pipeInfos[ScriptedSystem.key(hostPID, STDOUT_FILENO)] = .pipe(shared(stdoutHost))
+        transientStdout.pipeInfos[ScriptedSystem.key(parentPID, 12)] = .pipe(shared(stdoutHost))
+        transientStdout.onSleep = {
+            transientStdout.fdLists[self.parentPID] = .descriptors([10, 11])
+            transientStdout.pipeInfos[ScriptedSystem.key(self.hostPID, STDOUT_FILENO)] = .pipe(self.stdoutHost)
+            transientStdout.pipeInfos[ScriptedSystem.key(self.parentPID, 12)] = nil
+        }
+        XCTAssertTrue(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, maxAttempts: 3, retryDelayMicroseconds: 100, system: transientStdout.makeSystem()))
+        XCTAssertEqual(transientStdout.sleeps, [100])
 
         let persistent = ScriptedSystem(base: self)
         persistent.fdLists[parentPID] = .descriptors([10, 11, 12])
@@ -322,6 +423,12 @@ final class BrowserPipeCheckUnitTests: XCTestCase {
             hostStdinSharedAfterScan.pipeInfos[ScriptedSystem.key(self.hostPID, STDIN_FILENO)] = .pipe(self.shared(self.stdinHost))
         }
         XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: hostStdinSharedAfterScan.makeSystem(triggerPostScanOnPID: otherPID)))
+
+        let parentStdinPeerSharedAfterScan = ScriptedSystem(base: self)
+        parentStdinPeerSharedAfterScan.afterFirstScanHook = {
+            parentStdinPeerSharedAfterScan.pipeInfos[ScriptedSystem.key(self.parentPID, 10)] = .pipe(self.shared(self.stdinPeer))
+        }
+        XCTAssertFalse(BrowserPipeCheck.verify(host: hostPID, parent: parentPID, system: parentStdinPeerSharedAfterScan.makeSystem(triggerPostScanOnPID: otherPID)))
 
         let parentPeerSharedAfterScan = ScriptedSystem(base: self)
         parentPeerSharedAfterScan.afterFirstScanHook = {
@@ -539,20 +646,22 @@ final class BrowserPipeCheckSystemTests: XCTestCase {
         var fdToSend = session.toChildWrite
         let sent = withUnsafeMutablePointer(to: &byte) { bytePointer -> Int in
             var iov = iovec(iov_base: bytePointer, iov_len: 1)
-            return control.withUnsafeMutableBytes { raw -> Int in
-                var header = cmsghdr(
-                    cmsg_len: socklen_t(hdrSize + payloadSize),
-                    cmsg_level: SOL_SOCKET,
-                    cmsg_type: SCM_RIGHTS
-                )
-                memcpy(raw.baseAddress!, &header, MemoryLayout<cmsghdr>.size)
-                memcpy(raw.baseAddress!.advanced(by: hdrSize), &fdToSend, payloadSize)
-                var message = msghdr()
-                message.msg_iov = withUnsafeMutablePointer(to: &iov) { $0 }
-                message.msg_iovlen = 1
-                message.msg_control = raw.baseAddress
-                message.msg_controllen = socklen_t(controlSpace)
-                return sendmsg(sender, &message, 0)
+            return withUnsafeMutablePointer(to: &iov) { iovPointer -> Int in
+                control.withUnsafeMutableBytes { raw -> Int in
+                    var header = cmsghdr(
+                        cmsg_len: socklen_t(hdrSize + payloadSize),
+                        cmsg_level: SOL_SOCKET,
+                        cmsg_type: SCM_RIGHTS
+                    )
+                    memcpy(raw.baseAddress!, &header, MemoryLayout<cmsghdr>.size)
+                    memcpy(raw.baseAddress!.advanced(by: hdrSize), &fdToSend, payloadSize)
+                    var message = msghdr()
+                    message.msg_iov = iovPointer
+                    message.msg_iovlen = 1
+                    message.msg_control = raw.baseAddress
+                    message.msg_controllen = socklen_t(controlSpace)
+                    return sendmsg(sender, &message, 0)
+                }
             }
         }
         XCTAssertEqual(sent, 1)
@@ -572,8 +681,13 @@ final class BrowserPipeCheckSystemTests: XCTestCase {
         let session = try spawnExclusiveChild()
         var port: mach_port_name_t = 0
         XCTAssertEqual(makeport(session.fromChildRead, &port), 0)
+        var portAllocated = true
+        defer {
+            if portAllocated { mach_port_deallocate(mach_task_self_, port) }
+        }
         XCTAssertFalse(BrowserPipeCheck.verify(host: session.pid, parent: getpid()))
         XCTAssertEqual(mach_port_deallocate(mach_task_self_, port), KERN_SUCCESS)
+        portAllocated = false
         XCTAssertTrue(BrowserPipeCheck.verify(host: session.pid, parent: getpid()))
     }
 

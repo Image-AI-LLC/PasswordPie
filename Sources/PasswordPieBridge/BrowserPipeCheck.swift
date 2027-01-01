@@ -125,8 +125,25 @@ public enum BrowserPipeCheck {
         }
 
         guard let stdinPeerFD, let stdoutPeerFD else { return .rejected }
-        if (stdinEnd.isShared && !parentHoldsStdinHostEnd) || (stdoutEnd.isShared && !parentHoldsStdoutHostEnd) {
-            return .rejected
+        let stdinNeedsRecheck = stdinEnd.isShared && !parentHoldsStdinHostEnd
+        let stdoutNeedsRecheck = stdoutEnd.isShared && !parentHoldsStdoutHostEnd
+        if stdinNeedsRecheck || stdoutNeedsRecheck {
+            var cleared = true
+            if stdinNeedsRecheck {
+                guard case .pipe(let rechecked) = system.pipeInfo(host, STDIN_FILENO),
+                      rechecked.handle == stdinEnd.handle,
+                      rechecked.peerHandle == stdinEnd.peerHandle,
+                      rechecked.isReadOnly else { return .rejected }
+                if rechecked.isShared { cleared = false }
+            }
+            if stdoutNeedsRecheck {
+                guard case .pipe(let rechecked) = system.pipeInfo(host, STDOUT_FILENO),
+                      rechecked.handle == stdoutEnd.handle,
+                      rechecked.peerHandle == stdoutEnd.peerHandle,
+                      rechecked.isWriteOnly else { return .rejected }
+                if rechecked.isShared { cleared = false }
+            }
+            return cleared ? .parentStillHoldsChildEnd : .rejected
         }
         if stdinEnd.isShared || stdoutEnd.isShared || parentHoldsStdinHostEnd || parentHoldsStdoutHostEnd {
             return .parentStillHoldsChildEnd
@@ -186,13 +203,7 @@ public enum BrowserPipeCheck {
 #if PP_DIRECT
 extension BrowserPipeCheck.System {
     static let live = BrowserPipeCheck.System(
-        parentPID: { pid in
-            if pid == getpid() {
-                let parent = getppid()
-                return parent > 1 ? parent : nil
-            }
-            return ChromiumBrowserCheck.parentPID(of: pid)
-        },
+        parentPID: { ChromiumBrowserCheck.parentPID(of: $0) },
         processStart: { ProcessStart.of($0) },
         allPIDs: { liveAllPIDs() },
         pipeFDs: { livePipeFDs(of: $0) },
@@ -208,8 +219,7 @@ extension BrowserPipeCheck.System {
         guard estimate > 0 else { return nil }
         var capacity = max(Int(estimate) + 256, 256)
         while capacity <= maxPIDCapacity {
-            let overflow = capacity.multipliedReportingOverflow(by: MemoryLayout<pid_t>.size)
-            guard !overflow.overflow, let bufferSize = Int32(exactly: overflow.partialValue) else { return nil }
+            let bufferSize = Int32(capacity * MemoryLayout<pid_t>.size)
             var pids = [pid_t](repeating: 0, count: capacity)
             let count = pids.withUnsafeMutableBytes { raw in
                 proc_listallpids(raw.baseAddress, bufferSize)
@@ -237,8 +247,7 @@ extension BrowserPipeCheck.System {
 
         var capacity = max(Int(estimateBytes) / entrySize + 64, 64)
         while capacity <= maxFDCapacity {
-            let overflow = capacity.multipliedReportingOverflow(by: entrySize)
-            guard !overflow.overflow, let bufferSize = Int32(exactly: overflow.partialValue) else { return .failed }
+            let bufferSize = Int32(capacity * entrySize)
             var entries = [proc_fdinfo](repeating: proc_fdinfo(), count: capacity)
             errno = 0
             let actualBytes = entries.withUnsafeMutableBytes { raw in
@@ -275,7 +284,7 @@ extension BrowserPipeCheck.System {
                 statusFlags: info.pfi.fi_status
             ))
         }
-        if errno == EBADF || errno == ESRCH || errno == EPERM || errno == EINVAL {
+        if errno == EBADF || errno == ESRCH || errno == EPERM {
             return .unavailable
         }
         return .failed

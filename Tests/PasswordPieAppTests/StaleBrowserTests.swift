@@ -317,6 +317,85 @@ final class StaleBrowserHostParentTests: XCTestCase {
         XCTAssertFalse(pipesCalled)
     }
 
+    func testBrowserOfHostRefusesWhenParentIdentityChangesAroundPipeCheck() throws {
+        let browsers = VerifiedBrowsers()
+        let host = try child()
+        let initialParent: pid_t = 500
+        let initialStart = ProcessStart(seconds: 10, microseconds: 1)
+        let changedStart = ProcessStart(seconds: 11, microseconds: 2)
+
+        // Missing initial start time fails closed before calling check or pipes.
+        XCTAssertNil(BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in XCTFail("check must not run"); return passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in XCTFail("pipes must not run"); return true },
+            parentPID: { _ in initialParent },
+            processStart: { _ in nil }
+        ))
+
+        // Parent pid changes between check and pipes.
+        var pidCalls = 0
+        XCTAssertNil(BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in XCTFail("pipes must not run"); return true },
+            parentPID: { _ in
+                pidCalls += 1
+                return pidCalls == 1 ? initialParent : 501
+            },
+            processStart: { _ in initialStart }
+        ))
+
+        // Parent start time changes between check and pipes.
+        var startCalls = 0
+        XCTAssertNil(BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in XCTFail("pipes must not run"); return true },
+            parentPID: { _ in initialParent },
+            processStart: { _ in
+                startCalls += 1
+                return startCalls == 1 ? initialStart : changedStart
+            }
+        ))
+
+        // Parent pid changes after pipes.
+        var afterPipesPIDCalls = 0
+        XCTAssertNil(BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in true },
+            parentPID: { _ in
+                afterPipesPIDCalls += 1
+                return afterPipesPIDCalls <= 2 ? initialParent : 501
+            },
+            processStart: { _ in initialStart }
+        ))
+
+        // Parent start time changes after pipes.
+        var afterPipesStartCalls = 0
+        XCTAssertNil(BrowserBridgeServer.browser(
+            ofHost: host,
+            browsers: browsers,
+            check: { _ in passed(chrome, chromeHash) },
+            kernel: { _, _ in nil },
+            pipes: { _, _ in true },
+            parentPID: { _ in initialParent },
+            processStart: { _ in
+                afterPipesStartCalls += 1
+                return afterPipesStartCalls <= 2 ? initialStart : changedStart
+            }
+        ))
+    }
+
     #if PP_DIRECT
     func testBrowserOfHostVerifiesRealChildPipeOwnership() throws {
         let browsers = VerifiedBrowsers()

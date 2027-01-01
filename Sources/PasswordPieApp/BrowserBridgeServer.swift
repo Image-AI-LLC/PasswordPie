@@ -128,17 +128,19 @@ final class BrowserBridgeServer: @unchecked Sendable {
         browsers: VerifiedBrowsers,
         check: (pid_t) -> BrowserProcessCheck = { ChromiumBrowserCheck.check(ofProcess: $0) },
         kernel: (_ parent: pid_t, _ host: pid_t) -> KernelCodeStatus? = { kernelStatus(ofParent: $0, ofHost: $1) },
-        pipes: (_ host: pid_t, _ parent: pid_t) -> Bool = { BrowserPipeCheck.verify(host: $0, parent: $1) }
+        pipes: (_ host: pid_t, _ parent: pid_t) -> Bool = { BrowserPipeCheck.verify(host: $0, parent: $1) },
+        parentPID: (pid_t) -> pid_t? = { ChromiumBrowserCheck.parentPID(of: $0) },
+        processStart: (pid_t) -> ProcessStart? = { ProcessStart.of($0) }
     ) -> ChromiumBrowserIdentity? {
-        guard let parent = ChromiumBrowserCheck.parentPID(of: host),
-              let parentStart = ProcessStart.of(parent) else { return nil }
+        guard let parent = parentPID(host),
+              let parentStart = processStart(parent) else { return nil }
         let ruling = browsers.ruleConnection(from: parent, check(parent)) { kernel(parent, host) }
         guard case .browser(let identity) = ruling,
-              ChromiumBrowserCheck.parentPID(of: host) == parent,
-              ProcessStart.of(parent) == parentStart,
+              parentPID(host) == parent,
+              processStart(parent) == parentStart,
               pipes(host, parent),
-              ChromiumBrowserCheck.parentPID(of: host) == parent,
-              ProcessStart.of(parent) == parentStart else { return nil }
+              parentPID(host) == parent,
+              processStart(parent) == parentStart else { return nil }
         return identity
     }
 
