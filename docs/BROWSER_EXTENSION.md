@@ -687,7 +687,9 @@ within the minute of the reconnect alarm.
   the kernel's word, is left for the app to decide ("A browser updated on disk").
 - The app checks the same again, on its own: after the host's own signature, it takes the host's pid from the socket
   (`LOCAL_PEERPID`), its parent from the kernel (`proc_pidinfo`; a parent that exited leaves launchd, which fails), and
-  that parent's signature (`BrowserBridgeServer.browser(ofHost:)`). Then it asks `BrowserBridge.approve`: Google's team (`EQHXZ8M8AV`) is allowed without a
+  that parent's signature (`BrowserBridgeServer.browser(ofHost:)`). Both the host and the app also verify that the
+  host's stdin and stdout are two distinct pipes whose peer ends are held exclusively by that validated parent process
+  (`BrowserPipeCheck`). Then it asks `BrowserBridge.approve`: Google's team (`EQHXZ8M8AV`) is allowed without a
   question, so Chrome, Beta, Dev and Canary behave as before; any other browser is allowed or refused as the person
   answered, or the person is asked. The connection's thread waits for the answer with the host's connection open, so
   Allow lets it in at once; other connections of the same browser meanwhile wait for the same answer. A browser that
@@ -877,6 +879,9 @@ Chromium browser the value of the toolbar's address field. The walk is bounded (
   kernel's hash stays what the full check saw while the disk-bound check now fails. The programs are helper tools
   from the apps on the Mac (any Chromium browser or Electron app has one); with fewer than two it skips.
   `swift test --filter FillPageInFront`: Return without the extension.
+- `swift test --filter BrowserPipeCheck`: exclusive parent pipe-peer ownership verification (scripted unit checks for
+  directions, collisions, sharing, retries, proc lookup failures, and re-verification; real pipe and process checks
+  under `PP_DIRECT`).
 - `swift test --filter 'BridgeAgentLogin|AgentLoginBridge'` and `cd extension && pnpm test tests/agent-login.test.ts`:
   agent logins (docs/AGENTS.md, "Testing"). The extension side: only a shown, enabled Next, Continue, Sign in or Log in
   button is pressed, never Submit or Go and never `requestSubmit` or `submit()`, and a form without one says
