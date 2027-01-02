@@ -35,6 +35,8 @@ public enum AgentMCPSetup {
         public var name: String
         /// Where the manual snippet goes: "In Terminal", or the configuration file.
         public var place: String
+        /// Default tilde-shortened config file modified by Install / Uninstall.
+        public var configPath: String
         /// Short copy shown under the host when not yet installed.
         public var setupHint: String
         /// Manual command or snippet copied by the Copy button.
@@ -50,6 +52,7 @@ public enum AgentMCPSetup {
             kind: Kind,
             name: String,
             place: String,
+            configPath: String,
             setupHint: String,
             text: String,
             install: InstallMethod,
@@ -58,6 +61,7 @@ public enum AgentMCPSetup {
             self.kind = kind
             self.name = name
             self.place = place
+            self.configPath = configPath
             self.setupHint = setupHint
             self.text = text
             self.install = install
@@ -81,6 +85,7 @@ public enum AgentMCPSetup {
                 kind: .claudeCode,
                 name: "Claude Code",
                 place: "In Terminal",
+                configPath: "~/.claude.json",
                 setupHint: "MCP + instructions",
                 text: claudeCommand,
                 install: .terminalCommand(
@@ -96,6 +101,7 @@ public enum AgentMCPSetup {
                 kind: .codex,
                 name: "Codex",
                 place: "In ~/.codex/config.toml",
+                configPath: "~/.codex/config.toml",
                 setupHint: "MCP server",
                 text: codexSnippet,
                 install: .terminalCommand(
@@ -111,6 +117,7 @@ public enum AgentMCPSetup {
                 kind: .antigravity,
                 name: "Antigravity",
                 place: "In ~/.gemini/config/mcp_config.json, inside \"mcpServers\"",
+                configPath: "~/.gemini/config/mcp_config.json",
                 setupHint: "MCP server",
                 text: jsonSnippet,
                 install: .terminalCommand(
@@ -126,6 +133,7 @@ public enum AgentMCPSetup {
                 kind: .grokBuild,
                 name: "Grok Build",
                 place: "In ~/.cursor/mcp.json, inside \"mcpServers\"",
+                configPath: "~/.cursor/mcp.json",
                 setupHint: "Opens Grok Build or Terminal",
                 text: jsonSnippet,
                 install: .openURLOrTerminal(
@@ -430,24 +438,7 @@ public enum AgentMCPSetup {
     /// Explicitly disabled entries (`enabled = false`, `"disabled": true`, or Grok's `disabled_mcp_servers`)
     /// count as not configured and override fallback config files.
     public static func isInstalled(_ kind: Kind, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
-        switch kind {
-        case .claudeCode:
-            return jsonMCPServerState(at: home.appendingPathComponent(".claude.json")) == .enabled
-        case .codex:
-            return tomlMCPServerState(at: home.appendingPathComponent(".codex/config.toml"), checkDisabledList: false) == .enabled
-        case .antigravity:
-            switch jsonMCPServerState(at: home.appendingPathComponent(".gemini/config/mcp_config.json")) {
-            case .enabled: return true
-            case .disabled: return false
-            case .absent: return jsonMCPServerState(at: home.appendingPathComponent(".gemini/antigravity/mcp_config.json")) == .enabled
-            }
-        case .grokBuild:
-            switch tomlMCPServerState(at: home.appendingPathComponent(".grok/config.toml"), checkDisabledList: true) {
-            case .enabled: return true
-            case .disabled: return false
-            case .absent: return jsonMCPServerState(at: home.appendingPathComponent(".cursor/mcp.json")) == .enabled
-            }
-        }
+        activeConfigPath(kind, home: home) != nil
     }
 
     /// True when the host's CLI installer should run instead of a desktop deeplink — e.g. Grok Build has
@@ -455,6 +446,38 @@ public enum AgentMCPSetup {
     public static func prefersTerminalInstall(_ kind: Kind, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
         guard kind == .grokBuild else { return false }
         return tomlMCPServerState(at: home.appendingPathComponent(".grok/config.toml"), checkDisabledList: true) == .disabled
+    }
+
+    /// Tilde-shortened config path where `passwordpie` is currently active for `kind`, or `nil` when not configured.
+    public static func activeConfigPath(_ kind: Kind, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        switch kind {
+        case .claudeCode:
+            return jsonMCPServerState(at: home.appendingPathComponent(".claude.json")) == .enabled ? "~/.claude.json" : nil
+        case .codex:
+            return tomlMCPServerState(at: home.appendingPathComponent(".codex/config.toml"), checkDisabledList: false) == .enabled
+                ? "~/.codex/config.toml"
+                : nil
+        case .antigravity:
+            switch jsonMCPServerState(at: home.appendingPathComponent(".gemini/config/mcp_config.json")) {
+            case .enabled: return "~/.gemini/config/mcp_config.json"
+            case .disabled: return nil
+            case .absent:
+                return jsonMCPServerState(at: home.appendingPathComponent(".gemini/antigravity/mcp_config.json")) == .enabled
+                    ? "~/.gemini/antigravity/mcp_config.json"
+                    : nil
+            }
+        case .grokBuild:
+            let toml = tomlMCPServerState(at: home.appendingPathComponent(".grok/config.toml"), checkDisabledList: true)
+            let json = jsonMCPServerState(at: home.appendingPathComponent(".cursor/mcp.json"))
+            switch toml {
+            case .disabled:
+                return nil
+            case .enabled:
+                return json == .enabled ? "~/.grok/config.toml & ~/.cursor/mcp.json" : "~/.grok/config.toml"
+            case .absent:
+                return json == .enabled ? "~/.cursor/mcp.json" : nil
+            }
+        }
     }
 
     private static func tomlMCPServerState(at url: URL, checkDisabledList: Bool) -> ServerState {

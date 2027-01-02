@@ -58,6 +58,9 @@ struct AgentsPane: View {
             access.announceRequests()
             Task { await access.inbox.refreshNotificationAuthorization() }
         }
+        .onDisappear {
+            access.clearConnectNotice()
+        }
         .onChange(of: session.locked) { _, _ in
             refreshWalletSpending()
         }
@@ -233,11 +236,17 @@ struct AgentsPane: View {
             if let notice = access.connectNotice {
                 Text(notice)
                     .font(note)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Palette.accentText(dark: dark))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 8)
                     .accessibilityIdentifier("agents.connect.status")
             }
+            Text("Install adds a “passwordpie” MCP server entry to the config file shown above (or creates the CLI symlink). Uninstall removes it.")
+                .font(note)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, access.connectNotice == nil ? 8 : 5)
+                .accessibilityIdentifier("agents.connect.footnote")
         }
     }
 
@@ -250,20 +259,29 @@ struct AgentsPane: View {
     private func connectHostRow(_ host: AgentMCPSetup.Host) -> some View {
         let configured = access.installedMCPHosts.contains(host.kind)
         let activeDot = configured && access.enabled ? Palette.strengthStrong : Color.secondary.opacity(0.6)
-        let statusText: String = {
-            guard configured else { return "Not installed · \(host.setupHint)" }
-            return access.enabled ? "Configured · MCP server registered" : "Configured · Agent access is off"
+        let statusPrefix: String = {
+            guard configured else { return "Not installed ·" }
+            return access.enabled ? "Configured ·" : "Configured (off) ·"
         }()
+        let pathText = access.configPath(for: host)
         return HStack(spacing: 12) {
             AgentHostIcon(kind: host.kind, dark: dark)
             VStack(alignment: .leading, spacing: 2) {
                 Text(host.name)
                     .font(.system(size: 13, weight: .medium))
-                statusIndicator(
-                    dot: activeDot,
-                    text: statusText,
-                    textColor: Palette.secondaryText(dark: dark)
-                )
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(activeDot)
+                        .frame(width: 6, height: 6)
+                    Text(statusPrefix)
+                        .font(note)
+                        .foregroundStyle(Palette.secondaryText(dark: dark))
+                    Text(pathText)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Palette.secondaryText(dark: dark))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) {

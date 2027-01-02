@@ -209,10 +209,13 @@ final class AgentsPaneRedesignTests: XCTestCase {
         let hosts = access.mcpHosts
         XCTAssertEqual(hosts.map(\.kind), [.claudeCode, .codex, .antigravity, .grokBuild])
 
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
         // Grok Build uses cursor:// deeplink when desktop app is registered.
-        access.installMCPHost(hosts[3])
+        XCTAssertEqual(access.configPath(for: hosts[3]), "~/.cursor/mcp.json")
+        access.installMCPHost(hosts[3], now: t0)
         XCTAssertEqual(opened.last?.scheme, "cursor")
-        XCTAssertEqual(access.installNotice, "Opened Grok Build to finish installing PasswordPie.")
+        XCTAssertEqual(access.installNotice, "Opening Grok Build to add passwordpie to ~/.cursor/mcp.json…")
 
         // When ~/.grok/config.toml disables passwordpie, Install routes to Terminal `grok mcp add` even if the
         // desktop app is installed, because the cursor:// deeplink does not clear Grok's disabled_mcp_servers.
@@ -220,24 +223,26 @@ final class AgentsPaneRedesignTests: XCTestCase {
         try FileManager.default.createDirectory(at: disabledGrokDir, withIntermediateDirectories: true)
         let disabledGrokCfg = disabledGrokDir.appendingPathComponent("config.toml")
         try "disabled_mcp_servers = [\"passwordpie\"]\n".write(to: disabledGrokCfg, atomically: true, encoding: .utf8)
-        access.installMCPHost(hosts[3])
+        XCTAssertEqual(access.configPath(for: hosts[3]), "~/.grok/config.toml")
+        access.installMCPHost(hosts[3], now: t0)
         let reenableURL = try XCTUnwrap(opened.last)
         XCTAssertTrue(reenableURL.lastPathComponent.hasPrefix("passwordpie-install-grok-build-"))
-        XCTAssertEqual(access.connectNotice, "Opened Terminal to install PasswordPie in Grok Build.")
+        XCTAssertEqual(access.connectNotice, "Adding passwordpie to ~/.grok/config.toml in Terminal…")
         try FileManager.default.removeItem(at: disabledGrokCfg)
 
         // When Grok Build desktop app is absent, Install falls back to Terminal `grok mcp add` without opening cursor://.
         desktopHandlerInstalled = false
-        access.installMCPHost(hosts[3])
+        XCTAssertEqual(access.configPath(for: hosts[3]), "~/.grok/config.toml")
+        access.installMCPHost(hosts[3], now: t0)
         let grokURL = try XCTUnwrap(opened.last)
         XCTAssertTrue(grokURL.lastPathComponent.hasPrefix("passwordpie-install-grok-build-"))
         XCTAssertTrue(grokURL.lastPathComponent.hasSuffix(".command"))
         let grokScript = try String(contentsOf: grokURL, encoding: .utf8)
         XCTAssertTrue(grokScript.contains("grok mcp add passwordpie"))
-        XCTAssertEqual(access.connectNotice, "Opened Terminal to install PasswordPie in Grok Build.")
+        XCTAssertEqual(access.connectNotice, "Adding passwordpie to ~/.grok/config.toml in Terminal…")
 
         // Claude Code writes a unique 0700 .command launcher script into installerDirectory and opens it.
-        access.installMCPHost(hosts[0])
+        access.installMCPHost(hosts[0], now: t0)
         let claudeURL = try XCTUnwrap(opened.last)
         XCTAssertEqual(claudeURL.deletingLastPathComponent().standardizedFileURL, installers.standardizedFileURL)
         XCTAssertTrue(claudeURL.lastPathComponent.hasPrefix("passwordpie-install-claude-"))
@@ -246,59 +251,76 @@ final class AgentsPaneRedesignTests: XCTestCase {
         XCTAssertTrue(claudeScript.contains("claude mcp add --scope user passwordpie"))
         let claudePerms = try FileManager.default.attributesOfItem(atPath: claudeURL.path)[.posixPermissions] as? Int
         XCTAssertEqual(claudePerms, 0o700)
-        XCTAssertEqual(access.connectNotice, "Opened Terminal to install PasswordPie in Claude Code.")
+        XCTAssertEqual(access.connectNotice, "Adding passwordpie to ~/.claude.json in Terminal…")
 
         // Codex writes a unique 0700 .command launcher script and opens it.
-        access.installMCPHost(hosts[1])
+        access.installMCPHost(hosts[1], now: t0)
         let codexURL = try XCTUnwrap(opened.last)
         XCTAssertTrue(codexURL.lastPathComponent.hasPrefix("passwordpie-install-codex-"))
         XCTAssertTrue(codexURL.lastPathComponent.hasSuffix(".command"))
         let codexScript = try String(contentsOf: codexURL, encoding: .utf8)
         XCTAssertTrue(codexScript.contains("codex mcp add passwordpie"))
         XCTAssertTrue(codexScript.contains("tool_timeout_sec"))
+        XCTAssertEqual(access.connectNotice, "Adding passwordpie to ~/.codex/config.toml in Terminal…")
 
         // Antigravity writes a unique 0700 .command launcher script calling `agy mcp add`.
-        access.installMCPHost(hosts[2])
+        access.installMCPHost(hosts[2], now: t0)
         let agyURL = try XCTUnwrap(opened.last)
         XCTAssertTrue(agyURL.lastPathComponent.hasPrefix("passwordpie-install-antigravity-"))
         XCTAssertTrue(agyURL.lastPathComponent.hasSuffix(".command"))
         let agyScript = try String(contentsOf: agyURL, encoding: .utf8)
         XCTAssertTrue(agyScript.contains("agy mcp add passwordpie"))
-        XCTAssertEqual(access.connectNotice, "Opened Terminal to install PasswordPie in Antigravity.")
+        XCTAssertEqual(access.connectNotice, "Adding passwordpie to ~/.gemini/config/mcp_config.json in Terminal…")
+
+        // Transient install notice expires automatically if the user never finishes in Terminal.
+        access.refreshMCPStatus(now: t0.addingTimeInterval(16))
+        XCTAssertNil(access.connectNotice)
+
+        // Transient install notice clears immediately once refreshMCPStatus sees the host became configured.
+        access.installMCPHost(hosts[2], now: t0)
+        XCTAssertNotNil(access.connectNotice)
+        let agyDir = home.appendingPathComponent(".gemini/config", isDirectory: true)
+        try FileManager.default.createDirectory(at: agyDir, withIntermediateDirectories: true)
+        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"]}}}"#.write(to: agyDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
+        access.refreshMCPStatus(now: t0.addingTimeInterval(2))
+        XCTAssertTrue(access.installedMCPHosts.contains(.antigravity))
+        XCTAssertNil(access.connectNotice, "progress notice must clear immediately once install lands")
 
         // Subsequent CLI link status replaces the earlier MCP notice instead of being shadowed.
-        access.createLink()
+        access.createLink(now: t0)
         XCTAssertEqual(access.connectNotice, access.linkStatus)
         XCTAssertEqual(access.connectNotice, "This copy of PasswordPie has no command-line tool.")
 
-        // Failure path when neither deeplink nor Terminal can be opened gives a clear fallback notice.
+        // Failure notices do not auto-expire on poll; they remain until cleared or replaced.
         desktopHandlerInstalled = true
         openResult = false
-        access.installMCPHost(hosts[3])
+        access.installMCPHost(hosts[3], now: t0)
         XCTAssertEqual(access.connectNotice, "Could not open Terminal. Copy the command for Grok Build instead.")
+        access.refreshMCPStatus(now: t0.addingTimeInterval(60))
+        XCTAssertEqual(access.connectNotice, "Could not open Terminal. Copy the command for Grok Build instead.")
+        access.clearConnectNotice()
+        XCTAssertNil(access.connectNotice)
 
         // Read-only detection picks up installed configs in homeDirectory for Codex, Antigravity and Grok Build.
         let codexDir = home.appendingPathComponent(".codex", isDirectory: true)
-        let agyDir = home.appendingPathComponent(".gemini/config", isDirectory: true)
         let grokDir = home.appendingPathComponent(".grok", isDirectory: true)
         try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: agyDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: grokDir, withIntermediateDirectories: true)
         try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\n".write(to: codexDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
-        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"]}}}"#.write(to: agyDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
         try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
-        access.refreshMCPStatus()
+        access.refreshMCPStatus(now: t0)
         XCTAssertEqual(access.installedMCPHosts, [.codex, .antigravity, .grokBuild])
+        XCTAssertEqual(access.configPath(for: hosts[3]), "~/.grok/config.toml")
 
-        // Uninstall dispatches a private 0700 .command script in Terminal for every host.
+        // Uninstall dispatches a private 0700 .command script in Terminal for every host and names the exact config file.
         openResult = true
-        for (host, expectedPrefix, expectedSnippet) in [
-            (hosts[0], "passwordpie-uninstall-claude-", "claude mcp remove --scope user passwordpie"),
-            (hosts[1], "passwordpie-uninstall-codex-", "codex mcp remove passwordpie"),
-            (hosts[2], "passwordpie-uninstall-antigravity-", "agy mcp remove passwordpie"),
-            (hosts[3], "passwordpie-uninstall-grok-build-", "grok mcp remove passwordpie"),
+        for (host, expectedPrefix, expectedSnippet, expectedPath) in [
+            (hosts[0], "passwordpie-uninstall-claude-", "claude mcp remove --scope user passwordpie", "~/.claude.json"),
+            (hosts[1], "passwordpie-uninstall-codex-", "codex mcp remove passwordpie", "~/.codex/config.toml"),
+            (hosts[2], "passwordpie-uninstall-antigravity-", "agy mcp remove passwordpie", "~/.gemini/config/mcp_config.json"),
+            (hosts[3], "passwordpie-uninstall-grok-build-", "grok mcp remove passwordpie", "~/.grok/config.toml"),
         ] {
-            access.uninstallMCPHost(host)
+            access.uninstallMCPHost(host, now: t0)
             let url = try XCTUnwrap(opened.last)
             XCTAssertTrue(url.lastPathComponent.hasPrefix(expectedPrefix), url.lastPathComponent)
             XCTAssertTrue(url.lastPathComponent.hasSuffix(".command"))
@@ -306,13 +328,19 @@ final class AgentsPaneRedesignTests: XCTestCase {
             XCTAssertEqual(perms, 0o700)
             let script = try String(contentsOf: url, encoding: .utf8)
             XCTAssertTrue(script.contains(expectedSnippet), script)
-            XCTAssertEqual(access.connectNotice, "Opened Terminal to uninstall PasswordPie from \(host.name).")
+            XCTAssertEqual(access.connectNotice, "Removing passwordpie from \(expectedPath) in Terminal…")
         }
+
+        // Uninstall progress notice clears immediately once refreshMCPStatus sees the host is removed.
+        try FileManager.default.removeItem(at: grokDir.appendingPathComponent("config.toml"))
+        access.refreshMCPStatus(now: t0.addingTimeInterval(2))
+        XCTAssertFalse(access.installedMCPHosts.contains(.grokBuild))
+        XCTAssertNil(access.connectNotice, "uninstall notice must clear immediately once config is removed")
 
         // removeLink refuses to delete a file that is not linked to this copy of PasswordPie.
         try FileManager.default.createDirectory(at: access.linkFolder, withIntermediateDirectories: true)
         try "unrelated".write(to: access.linkURL, atomically: true, encoding: .utf8)
-        access.removeLink()
+        access.removeLink(now: t0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: access.linkURL.path), "non-symlink file must never be removed")
         XCTAssertFalse(access.isCLILinked)
         XCTAssertTrue(access.connectNotice?.contains("is not linked") == true)
