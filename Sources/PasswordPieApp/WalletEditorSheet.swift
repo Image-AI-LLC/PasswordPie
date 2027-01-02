@@ -486,7 +486,7 @@ struct WalletEditorSheet: View {
                 }
             }
             .animation(.easeOut(duration: 0.12), value: showingSaveTooltip)
-            .onChange(of: model.saving) { saving in
+            .onChange(of: model.saving) { _, saving in
                 if saving { hoveringSave = false }
             }
         }
