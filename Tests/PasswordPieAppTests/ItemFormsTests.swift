@@ -287,6 +287,75 @@ final class ItemFormsTests: XCTestCase {
         )
     }
 
+    private func renderEditorWindow(
+        session: VaultSession, dark: Bool, preview: (days: String, tooltip: Bool)
+    ) throws -> (NSWindow, NSHostingView<EditorView>) {
+        let host = NSHostingView(rootView: EditorView(session: session, previewCustomReminder: preview))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 450, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.applyWarmTitlebar()
+        window.contentView = host
+        for _ in 0..<8 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            let size = host.fittingSize
+            window.setContentSize(size)
+            host.frame = NSRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+        }
+        return (window, host)
+    }
+
+    func testItemEditorValidationBlocksInvalidSaveAndClearsReminderOnKindSwitch() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("item-editor-commit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        setenv("PASSWORDPIE_DB", directory.appendingPathComponent("test.kdbx").path, 1)
+        setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
+        defer {
+            unsetenv("PASSWORDPIE_DB")
+            unsetenv("PASSWORDPIE_USAGE")
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let session = VaultSession(writes: .inline)
+        session.restore()
+        session.passwordDraft = "pw"
+        session.confirmDraft = "pw"
+        session.unlock()
+        session.newEntry(.login)
+        session.editing?.title = "GitHub"
+        if var draft = session.editing {
+            PasswordRotation.setPeriod(30, on: &draft)
+            PasswordRotation.setResetLink("https://example.com/reset", on: &draft)
+            session.editing = draft
+        }
+
+        let (window, _) = try renderEditorWindow(session: session, dark: false, preview: (days: "", tooltip: false))
+        defer { window.close() }
+        window.makeKeyAndOrderFront(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        let enter = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        XCTAssertTrue(window.performKeyEquivalent(with: enter), "Return invokes Save")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertNotNil(session.editing, "Invalid custom reminder must block Save")
+        XCTAssertTrue(session.entries.isEmpty)
+
+        // Switching to Credit Card (no reminder section) unblocks Save and clears reminder fields on a new item.
+        session.editingCategory = .creditCard
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertTrue(window.performKeyEquivalent(with: enter), "Return invokes Save on Card")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertNil(session.editing, "Switching to Card must allow Save")
+        let saved = try XCTUnwrap(session.entries.first)
+        XCTAssertEqual(saved.title, "GitHub")
+        XCTAssertNil(PasswordRotation.period(of: saved))
+        XCTAssertTrue(PasswordRotation.resetLink(of: saved).isEmpty)
+    }
+
     func testItemEditorValidationTooltipRendersWithoutResizing() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("item-editor-validation-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -298,6 +367,12 @@ final class ItemFormsTests: XCTestCase {
             try? FileManager.default.removeItem(at: directory)
         }
 
+        let session = VaultSession(writes: .inline)
+        session.restore()
+        session.passwordDraft = "pw"
+        session.confirmDraft = "pw"
+        session.unlock()
+
         let cases: [(ItemCategory, Bool, String, String)] = [
             (.login, false, "", "login-light"),
             (.login, true, "abc", "login-dark"),
@@ -306,46 +381,16 @@ final class ItemFormsTests: XCTestCase {
         var loginWithTooltip: CGSize?
         var loginWithoutTooltip: CGSize?
         for (category, dark, days, name) in cases {
-            let session = VaultSession(writes: .inline)
-            session.restore()
-            session.passwordDraft = "pw"
-            session.confirmDraft = "pw"
-            session.unlock()
             session.newEntry(category)
             session.editing?.title = category == .login ? "GitHub" : "Database Root"
 
-            let view = EditorView(session: session, previewCustomReminder: (days: days, revealed: true, tooltip: true))
-            let host = NSHostingView(rootView: view)
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 450, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            window.applyWarmTitlebar()
-            window.contentView = host
-            for _ in 0..<8 {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-                let size = host.fittingSize
-                window.setContentSize(size)
-                host.frame = NSRect(origin: .zero, size: size)
-                host.layoutSubtreeIfNeeded()
-            }
+            let (window, host) = try renderEditorWindow(session: session, dark: dark, preview: (days: days, tooltip: true))
             XCTAssertEqual(host.bounds.width, 450, accuracy: 0.5)
             XCTAssertGreaterThan(host.bounds.height, 300)
 
             if name == "login-light" {
                 loginWithTooltip = host.bounds.size
-                let plainHost = NSHostingView(rootView: EditorView(session: session, previewCustomReminder: (days: days, revealed: true, tooltip: false)))
-                let plainWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 450, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-                plainWindow.isReleasedWhenClosed = false
-                plainWindow.appearance = NSAppearance(named: .aqua)
-                plainWindow.applyWarmTitlebar()
-                plainWindow.contentView = plainHost
-                for _ in 0..<8 {
-                    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-                    let size = plainHost.fittingSize
-                    plainWindow.setContentSize(size)
-                    plainHost.frame = NSRect(origin: .zero, size: size)
-                    plainHost.layoutSubtreeIfNeeded()
-                }
+                let (plainWindow, plainHost) = try renderEditorWindow(session: session, dark: false, preview: (days: days, tooltip: false))
                 loginWithoutTooltip = plainHost.bounds.size
                 plainWindow.close()
             }

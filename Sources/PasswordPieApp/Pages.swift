@@ -13,7 +13,7 @@ private struct EditorHeightKey: PreferenceKey {
 struct EditorView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var session: VaultSession
-    var previewCustomReminder: (days: String, revealed: Bool, tooltip: Bool)? = nil
+    var previewCustomReminder: (days: String, tooltip: Bool)? = nil
     @State private var showPassword = false
     @State private var otpInput = ""
     /// Why the last scan did not give a code, under the one-time password row.
@@ -37,13 +37,13 @@ struct EditorView: View {
     @State private var hoveringSave = false
     @State private var resetLink = ""
 
-    init(session: VaultSession, previewCustomReminder: (days: String, revealed: Bool, tooltip: Bool)? = nil) {
+    init(session: VaultSession, previewCustomReminder: (days: String, tooltip: Bool)? = nil) {
         self.session = session
         self.previewCustomReminder = previewCustomReminder
         if let preview = previewCustomReminder {
             _changeEvery = State(initialValue: -1)
             _customDays = State(initialValue: preview.days)
-            _validationRevealed = State(initialValue: preview.revealed)
+            _validationRevealed = State(initialValue: true)
         }
     }
     /// The row Add Website or Add Field just made, which takes the keyboard.
