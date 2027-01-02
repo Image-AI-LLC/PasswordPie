@@ -71,3 +71,25 @@ func birthdayDisplay(_ value: String) -> String? {
     shown.dateStyle = .medium
     return shown.string(from: date)
 }
+
+/// Validation for the generic item editor's custom password-reminder interval.
+enum EditorReminderValidation {
+    static func issue(reminderVisible: Bool, changeEvery: Int, customDays: String) -> String? {
+        guard reminderVisible, changeEvery == -1 else { return nil }
+        let trimmed = customDays.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return "Enter custom reminder days (1–\(PasswordRotation.longestPeriod))"
+        }
+        guard let days = Int(trimmed), (1...PasswordRotation.longestPeriod).contains(days) else {
+            return "Custom reminder must be a whole number of days from 1 to \(PasswordRotation.longestPeriod)"
+        }
+        return nil
+    }
+
+    static func showsInvalid(reminderVisible: Bool, changeEvery: Int, customDays: String, revealed: Bool) -> Bool {
+        guard issue(reminderVisible: reminderVisible, changeEvery: changeEvery, customDays: customDays) != nil else {
+            return false
+        }
+        return revealed || !customDays.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+}

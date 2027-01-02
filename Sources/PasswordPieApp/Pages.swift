@@ -13,6 +13,7 @@ private struct EditorHeightKey: PreferenceKey {
 struct EditorView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var session: VaultSession
+    var previewCustomReminder: (days: String, revealed: Bool, tooltip: Bool)? = nil
     @State private var showPassword = false
     @State private var otpInput = ""
     /// Why the last scan did not give a code, under the one-time password row.
@@ -32,8 +33,19 @@ struct EditorView: View {
     /// Days between password changes: 0 is Never, -1 is Custom with `customDays`.
     @State private var changeEvery = 0
     @State private var customDays = ""
-    @State private var reminderError = ""
+    @State private var validationRevealed = false
+    @State private var hoveringSave = false
     @State private var resetLink = ""
+
+    init(session: VaultSession, previewCustomReminder: (days: String, revealed: Bool, tooltip: Bool)? = nil) {
+        self.session = session
+        self.previewCustomReminder = previewCustomReminder
+        if let preview = previewCustomReminder {
+            _changeEvery = State(initialValue: -1)
+            _customDays = State(initialValue: preview.days)
+            _validationRevealed = State(initialValue: preview.revealed)
+        }
+    }
     /// The row Add Website or Add Field just made, which takes the keyboard.
     @State private var added: UUID?
     /// One form per kind, read from the item when first shown. Switching kinds keeps what was typed in each.
@@ -51,61 +63,105 @@ struct EditorView: View {
 
     private var dark: Bool { colorScheme == .dark }
 
+    private var reminderIssue: String? {
+        EditorReminderValidation.issue(reminderVisible: sections.reminder, changeEvery: changeEvery, customDays: customDays)
+    }
+
+    private var showsInvalidCustomDays: Bool {
+        EditorReminderValidation.showsInvalid(
+            reminderVisible: sections.reminder, changeEvery: changeEvery, customDays: customDays, revealed: validationRevealed
+        )
+    }
+
+    private var validationIssues: [String] {
+        reminderIssue.map { [$0] } ?? []
+    }
+
+    private var saveTooltipText: String? {
+        guard !session.editorSaving else { return nil }
+        return formValidationTooltipText(messages: validationIssues)
+    }
+
+    private var showingSaveTooltip: Bool {
+        (hoveringSave || previewCustomReminder?.tooltip == true) && saveTooltipText != nil
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if session.editingChoosesKind {
-                        KindStrip(selection: session.editingCategory, choose: choose).padding(.bottom, 18)
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if session.editingChoosesKind {
+                            KindStrip(selection: session.editingCategory, choose: choose).padding(.bottom, 18)
+                        }
+                        if sections.loginRows { loginBody } else { formBody }
                     }
-                    if sections.loginRows { loginBody } else { formBody }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+                    .padding(.bottom, 18)
+                    .background(GeometryReader { Color.clear.preference(key: EditorHeightKey.self, value: $0.size.height) })
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 18)
-                .background(GeometryReader { Color.clear.preference(key: EditorHeightKey.self, value: $0.size.height) })
+                // As tall as the form, up to what the screen has room for.
+                .frame(height: min(contentHeight, maxBodyHeight))
+                // The file is being written: nothing typed now would be in it.
+                .disabled(session.editorSaving)
+                .opacity(session.editorSaving ? 0.5 : 1)
+                footer(proxy: proxy)
             }
-            // As tall as the form, up to what the screen has room for.
-            .frame(height: min(contentHeight, maxBodyHeight))
-            // The file is being written: nothing typed now would be in it.
-            .disabled(session.editorSaving)
-            .opacity(session.editorSaving ? 0.5 : 1)
-            footer
-        }
-        .frame(width: 450)
-        .tint(Palette.brandAccent)
-        .onPreferenceChange(EditorHeightKey.self) { contentHeight = ceil($0) }
-        .alert("Split these accounts?", isPresented: $confirmSplit) {
-            Button("Split") { session.splitEditing() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This restores the accounts from before the merge. They will not auto-merge again.")
-        }
-        .alert("Remove all \(unnamed.count) unnamed form fields?", isPresented: $confirmRemoveAll) {
-            Button("Remove All", role: .destructive) { unnamed = [] }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("They are removed when you save.")
-        }
-        .onAppear {
-            guard !loaded, let entry = session.editing else { return }
-            let category = session.editingCategory
-            forms = [category: TemplateForm.read(entry, as: category)]
-            if category == .secureNote { note.load(entry) }
-            otpInput = entry.otp
-            showsOneTimePassword = !entry.otp.isEmpty
-            tagsInput = entry.tagList.filter { $0.caseInsensitiveCompare("Favorite") != .orderedSame }.joined(separator: ", ")
-            keepSeparate = EntryMerge.keepsSeparate(entry)
-            websites = EntryFields.websites(of: entry)
-            let noteKeys = category == .secureNote ? NoteSecrets.keys(in: entry) : []
-            let custom = EntryFields.custom(of: entry, excluding: (forms[category]?.boundKeys ?? []).union(noteKeys))
-            fields = custom.filter { !EntryFields.isUnnamed($0.name) }
-            unnamed = custom.filter { EntryFields.isUnnamed($0.name) }
-            let days = PasswordRotation.period(of: entry) ?? 0
-            changeEvery = days == 0 || PasswordRotation.presets.contains(days) ? days : -1
-            customDays = changeEvery == -1 ? String(days) : ""
-            resetLink = PasswordRotation.resetLink(of: entry)
-            loaded = true
+            .frame(width: 450)
+            .tint(Palette.brandAccent)
+            .overlay(alignment: .bottomTrailing) {
+                if showingSaveTooltip {
+                    FormValidationTooltip(messages: validationIssues)
+                        .padding(.trailing, 20)
+                        .padding(.bottom, 48)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: showingSaveTooltip)
+            .onChange(of: session.editorSaving) { _, saving in
+                if saving { hoveringSave = false }
+            }
+            .onChange(of: changeEvery) { _, _ in
+                if loaded { validationRevealed = false }
+            }
+            .onPreferenceChange(EditorHeightKey.self) { contentHeight = ceil($0) }
+            .alert("Split these accounts?", isPresented: $confirmSplit) {
+                Button("Split") { session.splitEditing() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This restores the accounts from before the merge. They will not auto-merge again.")
+            }
+            .alert("Remove all \(unnamed.count) unnamed form fields?", isPresented: $confirmRemoveAll) {
+                Button("Remove All", role: .destructive) { unnamed = [] }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("They are removed when you save.")
+            }
+            .onAppear {
+                guard !loaded, let entry = session.editing else { return }
+                let category = session.editingCategory
+                forms = [category: TemplateForm.read(entry, as: category)]
+                if category == .secureNote { note.load(entry) }
+                otpInput = entry.otp
+                showsOneTimePassword = !entry.otp.isEmpty
+                tagsInput = entry.tagList.filter { $0.caseInsensitiveCompare("Favorite") != .orderedSame }.joined(separator: ", ")
+                keepSeparate = EntryMerge.keepsSeparate(entry)
+                websites = EntryFields.websites(of: entry)
+                let noteKeys = category == .secureNote ? NoteSecrets.keys(in: entry) : []
+                let custom = EntryFields.custom(of: entry, excluding: (forms[category]?.boundKeys ?? []).union(noteKeys))
+                fields = custom.filter { !EntryFields.isUnnamed($0.name) }
+                unnamed = custom.filter { EntryFields.isUnnamed($0.name) }
+                if previewCustomReminder == nil {
+                    let days = PasswordRotation.period(of: entry) ?? 0
+                    changeEvery = days == 0 || PasswordRotation.presets.contains(days) ? days : -1
+                    customDays = changeEvery == -1 ? String(days) : ""
+                }
+                resetLink = PasswordRotation.resetLink(of: entry)
+                loaded = true
+            }
         }
     }
 
@@ -114,7 +170,7 @@ struct EditorView: View {
     }
 
     /// A hairline, then Move to Trash on the left and Cancel and Save on the right.
-    private var footer: some View {
+    private func footer(proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 0) {
             Rectangle().fill(Palette.text(dark: dark).opacity(0.10)).frame(height: 1).padding(.horizontal, 20)
             HStack(spacing: 10) {
@@ -137,9 +193,11 @@ struct EditorView: View {
                 Button("Cancel") { session.cancelEditing() }
                     .keyboardShortcut(.cancelAction)
                     .buttonStyle(FormQuietButtonStyle())
-                Button(session.editorSaving ? "Saving…" : "Save") { commit() }
+                Button(session.editorSaving ? "Saving…" : "Save") { commit(proxy: proxy) }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(FormPrimaryButtonStyle())
+                    .accessibilityHint(saveTooltipText ?? "")
+                    .onHover { hoveringSave = $0 }
             }
             .disabled(session.editorSaving)
             .padding(.horizontal, 20)
@@ -242,15 +300,18 @@ struct EditorView: View {
                     .fixedSize()
                     .padding(.leading, 2)
                     if changeEvery == -1 {
-                        EditorField(placeholder: "90", text: $customDays).frame(width: 56)
-                        Text("days").font(.system(size: 12)).foregroundStyle(Palette.secondaryText(dark: dark))
+                        EditorField(placeholder: "90", text: $customDays, invalid: showsInvalidCustomDays).frame(width: 56)
+                        Text("days")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Palette.secondaryText(dark: dark))
+                            .padding(.leading, 4)
                     }
                     Spacer(minLength: 0)
                 }
-                if !reminderError.isEmpty {
-                    Text(reminderError)
-                        .font(.caption)
-                        .foregroundStyle(Palette.error(dark: colorScheme == .dark))
+                if showsInvalidCustomDays, let issue = reminderIssue {
+                    Text("\(issue).")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Palette.error(dark: dark))
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 6)
@@ -263,6 +324,7 @@ struct EditorView: View {
                 }
             }
         }
+        .id("reminder")
     }
 
     /// The period the rows say: nil for Never, or for a Custom that is not a number of days.
@@ -399,6 +461,7 @@ struct EditorView: View {
         guard let entry = session.editing else { return }
         if forms[kind] == nil { forms[kind] = TemplateForm.read(entry, as: kind) }
         if kind == .secureNote, !note.loaded { note.load(entry) }
+        validationRevealed = false
         session.editingCategory = kind
     }
 
@@ -554,7 +617,7 @@ struct EditorView: View {
     /// A password item's reminder, stacked.
     private var stackedReminder: some View {
         VStack(alignment: .leading, spacing: 5) {
-            FormLabel(text: "change password every")
+            FormLabel(text: "change password every", invalid: showsInvalidCustomDays)
             HStack(spacing: 8) {
                 Picker("Change every", selection: $changeEvery) {
                     Text("Never").tag(0)
@@ -566,13 +629,13 @@ struct EditorView: View {
                 .labelsHidden()
                 .fixedSize()
                 if changeEvery == -1 {
-                    EditorField(placeholder: "90", text: $customDays).frame(width: 56)
+                    EditorField(placeholder: "90", text: $customDays, invalid: showsInvalidCustomDays).frame(width: 56)
                     Text("days").font(.system(size: 12)).foregroundStyle(Palette.secondaryText(dark: dark))
                 }
                 Spacer(minLength: 0)
             }
-            if !reminderError.isEmpty {
-                Text(reminderError)
+            if showsInvalidCustomDays, let issue = reminderIssue {
+                Text("\(issue).")
                     .font(.system(size: 11))
                     .foregroundStyle(Palette.error(dark: dark))
                     .fixedSize(horizontal: false, vertical: true)
@@ -581,8 +644,7 @@ struct EditorView: View {
                 FormTextField(label: "reset link", placeholder: "The page where you change it", text: $resetLink).padding(.top, 7)
             }
         }
-        .onChange(of: customDays) { _, _ in reminderError = "" }
-        .onChange(of: changeEvery) { _, _ in reminderError = "" }
+        .id("reminder")
     }
 
     // MARK: One-time password
@@ -598,8 +660,6 @@ struct EditorView: View {
             return true
         }
         .onChange(of: otpInput) { _, _ in otpScanError = "" }
-        .onChange(of: customDays) { _, _ in reminderError = "" }
-        .onChange(of: changeEvery) { _, _ in reminderError = "" }
     }
 
     /// The field and its QR button.
@@ -702,12 +762,16 @@ struct EditorView: View {
     }
 
     /// A bare Base32 secret becomes an otpauth URL, the form KeePassXC stores in the `otp` field.
-    private func commit() {
+    private func commit(proxy: ScrollViewProxy) {
         guard var entry = session.editing else { return }
-        if changeEvery == -1, Int(customDays.trimmingCharacters(in: .whitespaces)).map({ (1...PasswordRotation.longestPeriod).contains($0) }) != true {
-            reminderError = "Custom takes a whole number of days from 1 to \(PasswordRotation.longestPeriod)."
+        if reminderIssue != nil {
+            validationRevealed = true
+            withAnimation(.easeOut(duration: 0.18)) {
+                proxy.scrollTo("reminder", anchor: .center)
+            }
             return
         }
+        validationRevealed = false
         entry.otp = editorOTPValue(otpInput, title: entry.title, username: entry.username)
         let favorite = entry.favorite
         var tags = tagsInput.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -720,8 +784,13 @@ struct EditorView: View {
             websites: websites, custom: fields + unnamed, isNew: session.editingIsNew,
             note: session.editingCategory == .secureNote ? note.current : nil
         )
-        PasswordRotation.setPeriod(chosenPeriod, on: &entry)
-        PasswordRotation.setResetLink(chosenPeriod == nil ? "" : resetLink, on: &entry)
+        if sections.reminder {
+            PasswordRotation.setPeriod(chosenPeriod, on: &entry)
+            PasswordRotation.setResetLink(chosenPeriod == nil ? "" : resetLink, on: &entry)
+        } else if session.editingIsNew {
+            PasswordRotation.setPeriod(nil, on: &entry)
+            PasswordRotation.setResetLink("", on: &entry)
+        }
         session.saveEditing(entry)
     }
 }
@@ -800,12 +869,14 @@ struct EditorField: View {
     var size: CGFloat = 13
     var weight: Font.Weight = .regular
     var secondary = false
+    var invalid = false
     /// True for a row that was just added: it takes the keyboard when it appears.
     var takesKeyboard = false
     @FocusState private var focused: Bool
 
     var body: some View {
         let dark = colorScheme == .dark
+        let stroke = invalid ? Palette.error(dark: dark) : Palette.focus(dark: dark)
         Group {
             if secure {
                 SecureField(placeholder, text: $text)
@@ -820,7 +891,7 @@ struct EditorField: View {
         .padding(.horizontal, 6)
         .frame(height: size > 13 ? 26 : 22)
         .background(RoundedRectangle(cornerRadius: 5).fill(focused ? Palette.surface(dark: dark) : .clear))
-        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Palette.focus(dark: dark), lineWidth: 1.5).opacity(focused ? 1 : 0))
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(stroke, lineWidth: 1.5).opacity(invalid || focused ? 1 : 0))
         .onAppear { if takesKeyboard { focused = true } }
     }
 }

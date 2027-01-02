@@ -305,6 +305,80 @@ struct FormPrimaryButtonStyle: ButtonStyle {
     }
 }
 
+private struct SaveTooltipShape: Shape {
+    var cornerRadius: CGFloat = 8
+    var arrowWidth: CGFloat = 12
+    var arrowHeight: CGFloat = 6
+    var arrowTrailing: CGFloat = 38
+
+    func path(in rect: CGRect) -> Path {
+        let r = min(cornerRadius, rect.width / 2, max(0, (rect.height - arrowHeight) / 2))
+        let bodyBottom = max(r * 2, rect.height - arrowHeight)
+        let minArrowX = r + arrowWidth / 2
+        let maxArrowX = max(minArrowX, rect.width - r - arrowWidth / 2)
+        let arrowX = min(max(rect.width - arrowTrailing, minArrowX), maxArrowX)
+
+        var path = Path()
+        path.move(to: CGPoint(x: r, y: 0))
+        path.addLine(to: CGPoint(x: rect.width - r, y: 0))
+        path.addArc(center: CGPoint(x: rect.width - r, y: r), radius: r, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        path.addLine(to: CGPoint(x: rect.width, y: bodyBottom - r))
+        path.addArc(center: CGPoint(x: rect.width - r, y: bodyBottom - r), radius: r, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        path.addLine(to: CGPoint(x: arrowX + arrowWidth / 2, y: bodyBottom))
+        path.addLine(to: CGPoint(x: arrowX, y: rect.height))
+        path.addLine(to: CGPoint(x: arrowX - arrowWidth / 2, y: bodyBottom))
+        path.addLine(to: CGPoint(x: r, y: bodyBottom))
+        path.addArc(center: CGPoint(x: r, y: bodyBottom - r), radius: r, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        path.addLine(to: CGPoint(x: 0, y: r))
+        path.addArc(center: CGPoint(x: r, y: r), radius: r, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        path.closeSubpath()
+        return path
+    }
+}
+
+func formValidationTooltipText(title: String = "Complete before saving", messages: [String]) -> String? {
+    guard !messages.isEmpty else { return nil }
+    return "\(title):\n" + messages.map { "• \($0)" }.joined(separator: "\n")
+}
+
+/// Floating tooltip anchored above a form's Save button listing missing or invalid fields.
+struct FormValidationTooltip: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var title: String = "Complete before saving"
+    var messages: [String]
+
+    var body: some View {
+        let dark = colorScheme == .dark
+        let surface = dark ? Color(hex: 0x3D352E) : Color(hex: 0xFFFDF8)
+        let border = Palette.error(dark: dark).opacity(dark ? 0.55 : 0.35)
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Palette.error(dark: dark))
+            ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("•")
+                        .foregroundStyle(Palette.error(dark: dark))
+                    Text(message)
+                        .foregroundStyle(Palette.text(dark: dark))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.system(size: 11.5))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 9)
+        .padding(.bottom, 15)
+        .frame(maxWidth: 300, alignment: .leading)
+        .background(
+            SaveTooltipShape()
+                .fill(surface)
+                .shadow(color: .black.opacity(dark ? 0.45 : 0.16), radius: 10, y: 4)
+        )
+        .overlay(SaveTooltipShape().stroke(border, lineWidth: 1))
+    }
+}
+
 /// Lays a line's fields side by side, each as wide as its weight says.
 func formWidths(_ weights: [Double], total: CGFloat = FormMetrics.width) -> [CGFloat] {
     let room = total - FormMetrics.gap * CGFloat(max(weights.count - 1, 0))

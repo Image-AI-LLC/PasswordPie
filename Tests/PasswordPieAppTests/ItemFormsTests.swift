@@ -1,5 +1,7 @@
+import AppKit
 @testable import PasswordPieCore
 import Foundation
+import SwiftUI
 import XCTest
 @testable import PasswordPie
 
@@ -249,5 +251,114 @@ final class ItemFormsTests: XCTestCase {
         entry.setValue("a@b.c", for: "Email")
         entry.notes = "n"
         XCTAssertEqual(DetailsModel.detailFields(of: entry).map(\.kind), [.username, .password, .url, .custom("Email"), .notes])
+    }
+
+    func testEditorReminderValidationAndTooltipFormatting() {
+        // Categories without a reminder section never block saving even if stale custom state exists.
+        XCTAssertNil(EditorReminderValidation.issue(reminderVisible: false, changeEvery: -1, customDays: ""))
+        XCTAssertFalse(EditorReminderValidation.showsInvalid(reminderVisible: false, changeEvery: -1, customDays: "abc", revealed: true))
+
+        // Preset and Never intervals are always valid.
+        XCTAssertNil(EditorReminderValidation.issue(reminderVisible: true, changeEvery: 0, customDays: ""))
+        XCTAssertNil(EditorReminderValidation.issue(reminderVisible: true, changeEvery: 90, customDays: "bad"))
+
+        // Empty custom days: tooltip reports issue immediately, field only turns red after Save click.
+        let emptyIssue = EditorReminderValidation.issue(reminderVisible: true, changeEvery: -1, customDays: "   ")
+        XCTAssertEqual(emptyIssue, "Enter custom reminder days (1–\(PasswordRotation.longestPeriod))")
+        XCTAssertFalse(EditorReminderValidation.showsInvalid(reminderVisible: true, changeEvery: -1, customDays: "", revealed: false))
+        XCTAssertTrue(EditorReminderValidation.showsInvalid(reminderVisible: true, changeEvery: -1, customDays: "", revealed: true))
+
+        // Non-empty invalid custom days: turns red immediately even before Save click.
+        for bad in ["0", "-5", "abc", String(PasswordRotation.longestPeriod + 1)] {
+            XCTAssertNotNil(EditorReminderValidation.issue(reminderVisible: true, changeEvery: -1, customDays: bad), bad)
+            XCTAssertTrue(EditorReminderValidation.showsInvalid(reminderVisible: true, changeEvery: -1, customDays: bad, revealed: false), bad)
+        }
+
+        // Valid custom days clear both issue and red highlight.
+        for good in ["1", "90", " \(PasswordRotation.longestPeriod) "] {
+            XCTAssertNil(EditorReminderValidation.issue(reminderVisible: true, changeEvery: -1, customDays: good), good)
+            XCTAssertFalse(EditorReminderValidation.showsInvalid(reminderVisible: true, changeEvery: -1, customDays: good, revealed: true), good)
+        }
+
+        XCTAssertNil(formValidationTooltipText(messages: []))
+        XCTAssertEqual(
+            formValidationTooltipText(messages: ["First", "Second"]),
+            "Complete before saving:\n• First\n• Second"
+        )
+    }
+
+    func testItemEditorValidationTooltipRendersWithoutResizing() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("item-editor-validation-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        setenv("PASSWORDPIE_DB", directory.appendingPathComponent("test.kdbx").path, 1)
+        setenv("PASSWORDPIE_USAGE", directory.appendingPathComponent("usage.json").path, 1)
+        defer {
+            unsetenv("PASSWORDPIE_DB")
+            unsetenv("PASSWORDPIE_USAGE")
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let cases: [(ItemCategory, Bool, String, String)] = [
+            (.login, false, "", "login-light"),
+            (.login, true, "abc", "login-dark"),
+            (.password, false, "", "password-light"),
+        ]
+        var loginWithTooltip: CGSize?
+        var loginWithoutTooltip: CGSize?
+        for (category, dark, days, name) in cases {
+            let session = VaultSession(writes: .inline)
+            session.restore()
+            session.passwordDraft = "pw"
+            session.confirmDraft = "pw"
+            session.unlock()
+            session.newEntry(category)
+            session.editing?.title = category == .login ? "GitHub" : "Database Root"
+
+            let view = EditorView(session: session, previewCustomReminder: (days: days, revealed: true, tooltip: true))
+            let host = NSHostingView(rootView: view)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 450, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.applyWarmTitlebar()
+            window.contentView = host
+            for _ in 0..<8 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                let size = host.fittingSize
+                window.setContentSize(size)
+                host.frame = NSRect(origin: .zero, size: size)
+                host.layoutSubtreeIfNeeded()
+            }
+            XCTAssertEqual(host.bounds.width, 450, accuracy: 0.5)
+            XCTAssertGreaterThan(host.bounds.height, 300)
+
+            if name == "login-light" {
+                loginWithTooltip = host.bounds.size
+                let plainHost = NSHostingView(rootView: EditorView(session: session, previewCustomReminder: (days: days, revealed: true, tooltip: false)))
+                let plainWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 450, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+                plainWindow.isReleasedWhenClosed = false
+                plainWindow.appearance = NSAppearance(named: .aqua)
+                plainWindow.applyWarmTitlebar()
+                plainWindow.contentView = plainHost
+                for _ in 0..<8 {
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                    let size = plainHost.fittingSize
+                    plainWindow.setContentSize(size)
+                    plainHost.frame = NSRect(origin: .zero, size: size)
+                    plainHost.layoutSubtreeIfNeeded()
+                }
+                loginWithoutTooltip = plainHost.bounds.size
+                plainWindow.close()
+            }
+
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            window.close()
+            if let directory = ProcessInfo.processInfo.environment["PP_TEST_DUMP"] {
+                let output = URL(fileURLWithPath: directory).appendingPathComponent("item-editor-\(name).png")
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output)
+            }
+        }
+        XCTAssertEqual(loginWithTooltip?.width ?? 0, loginWithoutTooltip?.width ?? -1, accuracy: 0.5)
+        XCTAssertEqual(loginWithTooltip?.height ?? 0, loginWithoutTooltip?.height ?? -1, accuracy: 0.5)
     }
 }
