@@ -17,6 +17,8 @@ final class AgentAccess: ObservableObject {
     @Published private(set) var problem: String?
     /// Which MCP hosts currently have `passwordpie` registered in their config.
     @Published private(set) var installedMCPHosts: Set<AgentMCPSetup.Kind> = []
+    /// Whether `~/.local/bin/passwordpie` currently links to this app's CLI binary.
+    @Published private(set) var isCLILinked = false
     /// Outcome of the last one-click agent installer action (cleared when the CLI link button runs).
     @Published private(set) var installNotice: String?
     /// Latest status line to display under Connect agents (either install or CLI link).
@@ -346,7 +348,7 @@ final class AgentAccess: ObservableObject {
         broker.vaultStateChanged()
     }
 
-    /// Read-only check of Claude Code, Codex, Antigravity and Grok Build config files to show Configured vs Not installed.
+    /// Read-only check of Claude Code, Codex, Antigravity, Grok Build configs and the CLI symlink.
     func refreshMCPStatus() {
         var found = Set<AgentMCPSetup.Kind>()
         for kind in AgentMCPSetup.Kind.allCases where AgentMCPSetup.isInstalled(kind, home: homeDirectory) {
@@ -355,35 +357,54 @@ final class AgentAccess: ObservableObject {
         if found != installedMCPHosts {
             installedMCPHosts = found
         }
+        let linked = linkIsCurrent
+        if linked != isCLILinked {
+            isCLILinked = linked
+        }
     }
 
     /// Launches the agent's own installer via LaunchServices (`open` / Terminal / desktop deeplink).
     func installMCPHost(_ host: AgentMCPSetup.Host) {
         switch host.install {
         case .terminalCommand(let script, let prefix):
-            launchTerminalInstaller(script: script, prefix: prefix, hostName: host.name)
+            launchTerminalScript(script: script, prefix: prefix, hostName: host.name, uninstall: false)
         case .openURLOrTerminal(let url, let script, let prefix):
             if !AgentMCPSetup.prefersTerminalInstall(host.kind, home: homeDirectory), canOpenURL(url), openURL(url) {
                 let message = "Opened \(host.name) to finish installing PasswordPie."
                 installNotice = message
                 connectNotice = message
             } else {
-                launchTerminalInstaller(script: script, prefix: prefix, hostName: host.name)
+                launchTerminalScript(script: script, prefix: prefix, hostName: host.name, uninstall: false)
             }
         }
     }
 
-    private func launchTerminalInstaller(script: String, prefix: String, hostName: String) {
+    /// Launches the agent's own uninstaller script in Terminal.app so the user can cleanly remove PasswordPie.
+    func uninstallMCPHost(_ host: AgentMCPSetup.Host) {
+        launchTerminalScript(script: host.uninstall.script, prefix: host.uninstall.prefix, hostName: host.name, uninstall: true)
+    }
+
+    private func launchTerminalScript(script: String, prefix: String, hostName: String, uninstall: Bool) {
         do {
             let scriptURL = try writePrivateInstallerScript(script, prefix: prefix)
-            let message = openURL(scriptURL)
-                ? "Opened Terminal to install PasswordPie in \(hostName)."
-                : "Could not open Terminal. Copy the command for \(hostName) instead."
-            if !message.hasPrefix("Opened") { try? FileManager.default.removeItem(at: scriptURL) }
+            let opened = openURL(scriptURL)
+            let message: String
+            if opened {
+                message = uninstall
+                    ? "Opened Terminal to uninstall PasswordPie from \(hostName)."
+                    : "Opened Terminal to install PasswordPie in \(hostName)."
+            } else {
+                try? FileManager.default.removeItem(at: scriptURL)
+                message = uninstall
+                    ? "Could not open Terminal to uninstall PasswordPie from \(hostName)."
+                    : "Could not open Terminal. Copy the command for \(hostName) instead."
+            }
             installNotice = message
             connectNotice = message
         } catch {
-            let message = "Could not prepare the installer for \(hostName). Copy the command instead."
+            let message = uninstall
+                ? "Could not prepare the uninstaller for \(hostName)."
+                : "Could not prepare the installer for \(hostName). Copy the command instead."
             installNotice = message
             connectNotice = message
         }
@@ -833,9 +854,30 @@ final class AgentAccess: ObservableObject {
                 return
             }
             try manager.createSymbolicLink(at: linkURL, withDestinationURL: tool)
+            refreshMCPStatus()
             finish("Linked. If `passwordpie` is not found, add \(Self.tilde(linkFolder.path)) to your PATH.")
         } catch {
             finish("Could not create the link in \(Self.tilde(linkFolder.path)).")
+        }
+    }
+
+    /// Removes `~/.local/bin/passwordpie` only when it is a symbolic link pointing at this app's tool.
+    func removeLink() {
+        func finish(_ message: String) {
+            linkStatus = message
+            connectNotice = message
+        }
+        guard linkIsCurrent else {
+            refreshMCPStatus()
+            finish("\(Self.tilde(linkURL.path)) is not linked to this copy of PasswordPie.")
+            return
+        }
+        do {
+            try FileManager.default.removeItem(at: linkURL)
+            refreshMCPStatus()
+            finish("Removed \(Self.tilde(linkURL.path)).")
+        } catch {
+            finish("Could not remove \(Self.tilde(linkURL.path)).")
         }
     }
 

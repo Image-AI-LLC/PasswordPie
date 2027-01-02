@@ -225,6 +225,112 @@ final class AgentMCPSetupTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: grokLog, encoding: .utf8).split(separator: "\n").map(String.init), ["mcp", "add", "passwordpie", "--", fakeTool.path, "mcp"])
     }
 
+    func testUninstallScriptsRemoveMCPRegistrationsAndPreservePermissions() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-uninstall-\(UUID().uuidString)", isDirectory: true)
+        let fakeBin = tmp.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeBin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // Stub claude & codex CLIs record arguments.
+        let claudeLog = tmp.appendingPathComponent("claude-rm.args")
+        let fakeClaude = fakeBin.appendingPathComponent("claude")
+        try "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"\(claudeLog.path)\"\n".write(to: fakeClaude, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeClaude.path)
+
+        let claudeScript = tmp.appendingPathComponent("uninstall-claude.command")
+        try AgentMCPSetup.claudeUninstallScript().write(to: claudeScript, atomically: true, encoding: .utf8)
+        let claudeProc = Process()
+        claudeProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        claudeProc.arguments = [claudeScript.path]
+        claudeProc.environment = ["HOME": tmp.path, "PATH": "\(fakeBin.path):/usr/bin:/bin"]
+        try claudeProc.run()
+        claudeProc.waitUntilExit()
+        XCTAssertEqual(claudeProc.terminationStatus, 0)
+        XCTAssertEqual(try String(contentsOf: claudeLog, encoding: .utf8).split(separator: "\n").map(String.init), ["mcp", "remove", "--scope", "user", "passwordpie"])
+
+        let codexLog = tmp.appendingPathComponent("codex-rm.args")
+        let fakeCodex = fakeBin.appendingPathComponent("codex")
+        try "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"\(codexLog.path)\"\n".write(to: fakeCodex, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeCodex.path)
+
+        let codexScript = tmp.appendingPathComponent("uninstall-codex.command")
+        try AgentMCPSetup.codexUninstallScript().write(to: codexScript, atomically: true, encoding: .utf8)
+        let codexProc = Process()
+        codexProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        codexProc.arguments = [codexScript.path]
+        codexProc.environment = ["HOME": tmp.path, "PATH": "\(fakeBin.path):/usr/bin:/bin"]
+        try codexProc.run()
+        codexProc.waitUntilExit()
+        XCTAssertEqual(codexProc.terminationStatus, 0)
+        XCTAssertEqual(try String(contentsOf: codexLog, encoding: .utf8).split(separator: "\n").map(String.init), ["mcp", "remove", "passwordpie"])
+
+        // Antigravity uninstall removes passwordpie from ~/.gemini/config/mcp_config.json even without `agy` in PATH,
+        // preserves sibling servers and 0600 permissions, and updates `isInstalled(.antigravity)` to false.
+        let agyDir = tmp.appendingPathComponent(".gemini/config", isDirectory: true)
+        try FileManager.default.createDirectory(at: agyDir, withIntermediateDirectories: true)
+        let agyCfg = agyDir.appendingPathComponent("mcp_config.json")
+        try #"{"mcpServers":{"keep":{"command":"/bin/keep"},"passwordpie":{"command":"/x/passwordpie","args":["mcp"]}}}"#
+            .write(to: agyCfg, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: agyCfg.path)
+        XCTAssertTrue(AgentMCPSetup.isInstalled(.antigravity, home: tmp))
+
+        let agyScript = tmp.appendingPathComponent("uninstall-agy.command")
+        try AgentMCPSetup.antigravityUninstallScript().write(to: agyScript, atomically: true, encoding: .utf8)
+        let agyProc = Process()
+        agyProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        agyProc.arguments = [agyScript.path]
+        agyProc.environment = ["HOME": tmp.path, "PATH": "/usr/bin:/bin"]
+        try agyProc.run()
+        agyProc.waitUntilExit()
+        XCTAssertEqual(agyProc.terminationStatus, 0)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.antigravity, home: tmp))
+        let agyPerms = try FileManager.default.attributesOfItem(atPath: agyCfg.path)[.posixPermissions] as? Int
+        XCTAssertEqual(agyPerms, 0o600, "JSON uninstall must preserve restrictive file permissions")
+        let agyJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: agyCfg)) as? [String: [String: Any]])
+        XCTAssertNotNil(agyJSON["mcpServers"]?["keep"])
+        XCTAssertNil(agyJSON["mcpServers"]?["passwordpie"])
+
+        // Grok Build uninstall invokes `grok mcp remove passwordpie` when ~/.grok/config.toml has it AND cleans
+        // ~/.cursor/mcp.json (preserving symlink & perms), without running grok unnecessarily when TOML is absent.
+        let grokLog = tmp.appendingPathComponent("grok-rm.args")
+        let fakeGrok = fakeBin.appendingPathComponent("grok")
+        try "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"\(grokLog.path)\"\n".write(to: fakeGrok, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeGrok.path)
+
+        let grokDir = tmp.appendingPathComponent(".grok", isDirectory: true)
+        try FileManager.default.createDirectory(at: grokDir, withIntermediateDirectories: true)
+        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+
+        let cursorDir = tmp.appendingPathComponent(".cursor", isDirectory: true)
+        let realTarget = tmp.appendingPathComponent("dotfiles-mcp.json")
+        try FileManager.default.createDirectory(at: cursorDir, withIntermediateDirectories: true)
+        try #"{"mcpServers":{"other":{"command":"/bin/other"},"passwordpie":{"command":"/x/passwordpie","args":["mcp"]}}}"#
+            .write(to: realTarget, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: realTarget.path)
+        let cursorLink = cursorDir.appendingPathComponent("mcp.json")
+        try FileManager.default.createSymbolicLink(at: cursorLink, withDestinationURL: realTarget)
+        XCTAssertTrue(AgentMCPSetup.isInstalled(.grokBuild, home: tmp))
+
+        let grokScript = tmp.appendingPathComponent("uninstall-grok.command")
+        try AgentMCPSetup.grokBuildUninstallScript().write(to: grokScript, atomically: true, encoding: .utf8)
+        let grokProc = Process()
+        grokProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        grokProc.arguments = [grokScript.path]
+        grokProc.environment = ["HOME": tmp.path, "PATH": "\(fakeBin.path):/usr/bin:/bin"]
+        try grokProc.run()
+        grokProc.waitUntilExit()
+        XCTAssertEqual(grokProc.terminationStatus, 0)
+        XCTAssertEqual(try String(contentsOf: grokLog, encoding: .utf8).split(separator: "\n").map(String.init), ["mcp", "remove", "passwordpie"])
+        try FileManager.default.removeItem(at: grokDir.appendingPathComponent("config.toml"))
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: tmp))
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: cursorLink.path), realTarget.path, "symlink must be preserved")
+        let realPerms = try FileManager.default.attributesOfItem(atPath: realTarget.path)[.posixPermissions] as? Int
+        XCTAssertEqual(realPerms, 0o600)
+        let cursorJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: realTarget)) as? [String: [String: Any]])
+        XCTAssertNotNil(cursorJSON["mcpServers"]?["other"])
+        XCTAssertNil(cursorJSON["mcpServers"]?["passwordpie"])
+    }
+
     func testMCPInstalledDetectionIsReadOnly() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-home-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)

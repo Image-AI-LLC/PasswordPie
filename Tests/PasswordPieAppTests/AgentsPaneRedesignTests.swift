@@ -289,6 +289,33 @@ final class AgentsPaneRedesignTests: XCTestCase {
         try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         access.refreshMCPStatus()
         XCTAssertEqual(access.installedMCPHosts, [.codex, .antigravity, .grokBuild])
+
+        // Uninstall dispatches a private 0700 .command script in Terminal for every host.
+        openResult = true
+        for (host, expectedPrefix, expectedSnippet) in [
+            (hosts[0], "passwordpie-uninstall-claude-", "claude mcp remove --scope user passwordpie"),
+            (hosts[1], "passwordpie-uninstall-codex-", "codex mcp remove passwordpie"),
+            (hosts[2], "passwordpie-uninstall-antigravity-", "agy mcp remove passwordpie"),
+            (hosts[3], "passwordpie-uninstall-grok-build-", "grok mcp remove passwordpie"),
+        ] {
+            access.uninstallMCPHost(host)
+            let url = try XCTUnwrap(opened.last)
+            XCTAssertTrue(url.lastPathComponent.hasPrefix(expectedPrefix), url.lastPathComponent)
+            XCTAssertTrue(url.lastPathComponent.hasSuffix(".command"))
+            let perms = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+            XCTAssertEqual(perms, 0o700)
+            let script = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertTrue(script.contains(expectedSnippet), script)
+            XCTAssertEqual(access.connectNotice, "Opened Terminal to uninstall PasswordPie from \(host.name).")
+        }
+
+        // removeLink refuses to delete a file that is not linked to this copy of PasswordPie.
+        try FileManager.default.createDirectory(at: access.linkFolder, withIntermediateDirectories: true)
+        try "unrelated".write(to: access.linkURL, atomically: true, encoding: .utf8)
+        access.removeLink()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: access.linkURL.path), "non-symlink file must never be removed")
+        XCTAssertFalse(access.isCLILinked)
+        XCTAssertTrue(access.connectNotice?.contains("is not linked") == true)
     }
 
     func testFreshInstallDefaultOnDoesNotFlipDatabaseSwitchDuringMigration() async throws {
