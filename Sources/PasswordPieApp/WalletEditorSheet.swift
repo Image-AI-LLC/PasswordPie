@@ -23,6 +23,19 @@ private final class WalletDraftKey: @unchecked Sendable {
 @MainActor
 final class WalletEditorModel: ObservableObject {
     enum Source { case generate, paste }
+    enum Field: Hashable {
+        case title
+        case network
+        case privateKey
+        case currentPassword
+        case password
+        case confirmation
+        case limit
+    }
+    struct ValidationIssue: Equatable {
+        let fields: [Field]
+        let message: String
+    }
     // Password is only for quick-sign binding; the flag also covers creation, raises and rotation.
     typealias Save = (VaultEntry, String?, Bool, @escaping (String?) -> Void) -> Void
 
@@ -63,6 +76,7 @@ final class WalletEditorModel: ObservableObject {
     @Published private(set) var keyInput = ""
     @Published private(set) var address = ""
     @Published private(set) var error: String?
+    @Published private(set) var validationRevealed = false
     @Published private var submission: UUID?
     var saving: Bool { submission != nil }
 
@@ -129,6 +143,7 @@ final class WalletEditorModel: ObservableObject {
     func clear() {
         closed = true
         submission = nil
+        validationRevealed = false
         clearKey()
         encryptedDraft = nil
         currentPassword = ""
@@ -174,20 +189,102 @@ final class WalletEditorModel: ObservableObject {
 
     private var cleanTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    var canSave: Bool {
-        guard !closed, !saving, !address.isEmpty, !cleanTitle.isEmpty, micros != nil, Self.networks.contains(network),
-              !requiresCurrent || !currentPassword.isEmpty else { return false }
-        if !editing || changingPassword {
-            guard !password.isEmpty, password.utf8.elementsEqual(confirmation.utf8) else { return false }
+    var passwordsMismatch: Bool {
+        (!editing || changingPassword) && !password.isEmpty && !confirmation.isEmpty && !password.utf8.elementsEqual(confirmation.utf8)
+    }
+
+    var validationIssues: [ValidationIssue] {
+        if editing && (original == nil || address.isEmpty) {
+            return [ValidationIssue(fields: [.network], message: "This wallet is incomplete or its network isn’t supported.")]
         }
-        return editing ? original != nil : hasKey || encryptedDraft != nil
+        var issues: [ValidationIssue] = []
+        if cleanTitle.isEmpty {
+            issues.append(ValidationIssue(fields: [.title], message: "Enter a wallet name"))
+        }
+        if !Self.networks.contains(network) {
+            issues.append(ValidationIssue(fields: [.network], message: "Choose a supported network"))
+        }
+        if !editing && (address.isEmpty || (!hasKey && encryptedDraft == nil)) {
+            let message = source == .paste ? "Paste a valid 64-digit private key" : "Generate a private key"
+            issues.append(ValidationIssue(fields: [.privateKey], message: message))
+        }
+        if requiresCurrent && currentPassword.isEmpty {
+            issues.append(ValidationIssue(fields: [.currentPassword], message: "Enter the current wallet master password"))
+        }
+        if !editing || changingPassword {
+            let hasPassword = !password.isEmpty
+            let hasConfirmation = !confirmation.isEmpty
+            let matches = password.utf8.elementsEqual(confirmation.utf8)
+            if !hasPassword && !hasConfirmation {
+                let message = editing ? "Enter and confirm the new wallet master password" : "Enter and confirm the wallet master password"
+                issues.append(ValidationIssue(fields: [.password, .confirmation], message: message))
+            } else if !hasPassword {
+                let message = editing ? "Enter the new wallet master password" : "Enter the wallet master password"
+                issues.append(ValidationIssue(fields: [.password], message: message))
+            } else if !hasConfirmation {
+                let message = editing ? "Confirm the new wallet master password" : "Confirm the wallet master password"
+                issues.append(ValidationIssue(fields: [.confirmation], message: message))
+            } else if !matches {
+                issues.append(ValidationIssue(fields: [.password, .confirmation], message: "Passwords must match"))
+            }
+        }
+        if micros == nil {
+            let empty = limit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let message = empty ? "Enter a daily limit" : "Daily limit must be a valid dollar amount"
+            issues.append(ValidationIssue(fields: [.limit], message: message))
+        }
+        return issues
+    }
+
+    var canSave: Bool {
+        !closed && !saving && validationIssues.isEmpty
+    }
+
+    /// True when clicking Save should either save or highlight missing/invalid fields.
+    var canAttemptSave: Bool {
+        !closed && !saving && (!editing || (original != nil && !address.isEmpty))
+    }
+
+    var firstInvalidField: Field? {
+        validationIssues.first?.fields.first
+    }
+
+    func showsInvalid(_ field: Field) -> Bool {
+        guard validationIssues.contains(where: { $0.fields.contains(field) }) else { return false }
+        if validationRevealed { return true }
+        switch field {
+        case .limit:
+            return true
+        case .confirmation:
+            return passwordsMismatch
+        case .privateKey:
+            return !editing && source == .paste && address.isEmpty && error != nil
+        case .title, .network, .currentPassword, .password:
+            return false
+        }
+    }
+
+    var saveTooltipTitle: String {
+        canAttemptSave ? "Complete before saving" : "Can’t save"
+    }
+
+    var saveTooltipText: String? {
+        guard !closed, !saving else { return nil }
+        let messages = validationIssues.map(\.message)
+        guard !messages.isEmpty else { return nil }
+        return "\(saveTooltipTitle):\n" + messages.map { "• \($0)" }.joined(separator: "\n")
     }
 
     @discardableResult
     func submit(_ save: @escaping Save) -> Task<Void, Never>? {
+        guard !closed, !saving else { return nil }
         guard canSave, let micros,
               let wallet = try? CryptoWallet(address: address, network: network, dailyLimitMicros: micros,
-                                             paused: paused, quickSign: storedQuickSign) else { return nil }
+                                             paused: paused, quickSign: storedQuickSign) else {
+            validationRevealed = true
+            return nil
+        }
+        validationRevealed = false
         let ticket = UUID()
         submission = ticket
         error = nil
@@ -254,79 +351,183 @@ private struct WalletEditorHeight: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+private struct SaveTooltipShape: Shape {
+    var cornerRadius: CGFloat = 8
+    var arrowWidth: CGFloat = 12
+    var arrowHeight: CGFloat = 6
+    var arrowTrailing: CGFloat = 38
+
+    func path(in rect: CGRect) -> Path {
+        let r = min(cornerRadius, rect.width / 2, max(0, (rect.height - arrowHeight) / 2))
+        let bodyBottom = max(r * 2, rect.height - arrowHeight)
+        let minArrowX = r + arrowWidth / 2
+        let maxArrowX = max(minArrowX, rect.width - r - arrowWidth / 2)
+        let arrowX = min(max(rect.width - arrowTrailing, minArrowX), maxArrowX)
+
+        var path = Path()
+        path.move(to: CGPoint(x: r, y: 0))
+        path.addLine(to: CGPoint(x: rect.width - r, y: 0))
+        path.addArc(center: CGPoint(x: rect.width - r, y: r), radius: r, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        path.addLine(to: CGPoint(x: rect.width, y: bodyBottom - r))
+        path.addArc(center: CGPoint(x: rect.width - r, y: bodyBottom - r), radius: r, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        path.addLine(to: CGPoint(x: arrowX + arrowWidth / 2, y: bodyBottom))
+        path.addLine(to: CGPoint(x: arrowX, y: rect.height))
+        path.addLine(to: CGPoint(x: arrowX - arrowWidth / 2, y: bodyBottom))
+        path.addLine(to: CGPoint(x: r, y: bodyBottom))
+        path.addArc(center: CGPoint(x: r, y: bodyBottom - r), radius: r, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        path.addLine(to: CGPoint(x: 0, y: r))
+        path.addArc(center: CGPoint(x: r, y: r), radius: r, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        path.closeSubpath()
+        return path
+    }
+}
+
 struct WalletEditorSheet: View {
     @ObservedObject var model: WalletEditorModel
     var save: WalletEditorModel.Save
     var cancel: () -> Void
     var trash: (() -> Void)? = nil
+    var previewSaveTooltip: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @State private var contentHeight: CGFloat = 480
+    @State private var hoveringSave = false
 
     private var dark: Bool { colorScheme == .dark }
     private var secondary: Color { Palette.secondaryText(dark: dark) }
+    private var showingSaveTooltip: Bool {
+        (hoveringSave || previewSaveTooltip) && model.saveTooltipText != nil
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Text(model.editing ? "Edit Crypto Wallet" : "New Crypto Wallet")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(height: 42)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    identity
-                    if !model.editing { keySource }
-                    VStack(alignment: .leading, spacing: 5) {
-                        FormLabel(text: "Public address")
-                        if model.address.isEmpty {
-                            Text("Enter a valid key to see its address.").font(.system(size: 12)).foregroundStyle(secondary)
-                        } else {
-                            Text(model.address).font(.system(size: 14, design: .monospaced)).textSelection(.enabled)
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                Text(model.editing ? "Edit Crypto Wallet" : "New Crypto Wallet")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(height: 42)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        identity
+                            .id(WalletEditorModel.Field.title)
+                        if !model.editing {
+                            keySource
+                                .id(WalletEditorModel.Field.privateKey)
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            FormLabel(text: "Public address")
+                            if model.address.isEmpty {
+                                Text("Enter a valid key to see its address.").font(.system(size: 12)).foregroundStyle(secondary)
+                            } else {
+                                Text(model.address).font(.system(size: 14, design: .monospaced)).textSelection(.enabled)
+                            }
+                        }
+                        rule
+                        passwords
+                        limit
+                            .id(WalletEditorModel.Field.limit)
+                        #if PP_DIRECT
+                        quickSigning
+                        #endif
+                    }
+                    .frame(width: FormMetrics.width, alignment: .leading)
+                    .padding(.top, 3)
+                    .padding(.bottom, 16)
+                    .background(GeometryReader { Color.clear.preference(key: WalletEditorHeight.self, value: $0.size.height) })
+                }
+                .frame(height: min(contentHeight, 720, (NSScreen.main?.visibleFrame.height ?? 900) - 180))
+                .onPreferenceChange(WalletEditorHeight.self) { contentHeight = ceil($0) }
+                .disabled(model.saving)
+                if let problem = model.error {
+                    Text(problem).font(.system(size: 11)).foregroundStyle(Palette.error(dark: dark))
+                        .frame(width: FormMetrics.width, alignment: .leading).padding(.bottom, 12)
+                }
+                rule
+                HStack(spacing: 10) {
+                    if model.editing, let trash {
+                        Button("Move to Trash", role: .destructive, action: trash).buttonStyle(FormQuietButtonStyle())
+                    }
+                    Spacer()
+                    Button("Cancel") {
+                        model.clear()
+                        cancel()
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(FormQuietButtonStyle())
+                    Button(model.saving ? "Saving…" : "Save") {
+                        let firstInvalid = model.firstInvalidField
+                        if model.submit(save) == nil, let target = scrollTarget(for: firstInvalid) {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                proxy.scrollTo(target, anchor: .center)
+                            }
                         }
                     }
-                    rule
-                    passwords
-                    limit
-                    #if PP_DIRECT
-                    quickSigning
-                    #endif
-                }
-                .frame(width: FormMetrics.width, alignment: .leading)
-                .padding(.top, 3)
-                .padding(.bottom, 16)
-                .background(GeometryReader { Color.clear.preference(key: WalletEditorHeight.self, value: $0.size.height) })
-            }
-            .frame(height: min(contentHeight, 720, (NSScreen.main?.visibleFrame.height ?? 900) - 180))
-            .onPreferenceChange(WalletEditorHeight.self) { contentHeight = ceil($0) }
-            .disabled(model.saving)
-            if let problem = model.error {
-                Text(problem).font(.system(size: 11)).foregroundStyle(Palette.error(dark: dark))
-                    .frame(width: FormMetrics.width, alignment: .leading).padding(.bottom, 12)
-            }
-            rule
-            HStack(spacing: 10) {
-                if model.editing, let trash {
-                    Button("Move to Trash", role: .destructive, action: trash).buttonStyle(FormQuietButtonStyle())
-                }
-                Spacer()
-                Button("Cancel") {
-                    model.clear()
-                    cancel()
-                }
-                .keyboardShortcut(.cancelAction)
-                .buttonStyle(FormQuietButtonStyle())
-                Button(model.saving ? "Saving…" : "Save") { model.submit(save) }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(FormPrimaryButtonStyle())
-                    .disabled(!model.canSave)
+                    .disabled(!model.canAttemptSave)
+                    .accessibilityHint(model.saveTooltipText ?? "")
+                    .onHover { hoveringSave = $0 }
+                }
+                .disabled(model.saving)
+                .frame(width: FormMetrics.width)
+                .padding(.vertical, 14)
             }
-            .disabled(model.saving)
-            .frame(width: FormMetrics.width)
-            .padding(.vertical, 14)
+            .frame(width: 450)
+            .font(.system(size: 13))
+            .foregroundStyle(Palette.text(dark: dark))
+            .background(Palette.windowSurface(dark: dark))
+            .tint(Palette.brandAccent)
+            .overlay(alignment: .bottomTrailing) {
+                if showingSaveTooltip {
+                    saveTooltip
+                        .padding(.trailing, 20)
+                        .padding(.bottom, 48)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: showingSaveTooltip)
+            .onChange(of: model.saving) { _, saving in
+                if saving { hoveringSave = false }
+            }
         }
-        .frame(width: 450)
-        .font(.system(size: 13))
-        .foregroundStyle(Palette.text(dark: dark))
-        .background(Palette.windowSurface(dark: dark))
-        .tint(Palette.brandAccent)
+    }
+
+    private func scrollTarget(for field: WalletEditorModel.Field?) -> WalletEditorModel.Field? {
+        switch field {
+        case .network: return .title
+        case .confirmation: return .password
+        default: return field
+        }
+    }
+
+    private var saveTooltip: some View {
+        let surface = dark ? Color(hex: 0x3D352E) : Color(hex: 0xFFFDF8)
+        let border = Palette.error(dark: dark).opacity(dark ? 0.55 : 0.35)
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(model.saveTooltipTitle)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Palette.error(dark: dark))
+            ForEach(Array(model.validationIssues.enumerated()), id: \.offset) { _, issue in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("•")
+                        .foregroundStyle(Palette.error(dark: dark))
+                    Text(issue.message)
+                        .foregroundStyle(Palette.text(dark: dark))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.system(size: 11.5))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 9)
+        .padding(.bottom, 15)
+        .frame(maxWidth: 300, alignment: .leading)
+        .background(
+            SaveTooltipShape()
+                .fill(surface)
+                .shadow(color: .black.opacity(dark ? 0.45 : 0.16), radius: 10, y: 4)
+        )
+        .overlay(SaveTooltipShape().stroke(border, lineWidth: 1))
     }
 
     private var rule: some View {
@@ -334,27 +535,32 @@ struct WalletEditorSheet: View {
     }
 
     private var identity: some View {
-        HStack(spacing: FormMetrics.gap) {
-            FormTitleRow(kind: .cryptoWallet, title: $model.title, placeholder: "Wallet name")
-            Menu {
-                ForEach(WalletEditorModel.networks, id: \.self) { network in
-                    Button(network) { model.network = network }
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: FormMetrics.gap) {
+                FormTitleRow(kind: .cryptoWallet, title: $model.title, placeholder: "Wallet name", invalid: model.showsInvalid(.title))
+                Menu {
+                    ForEach(WalletEditorModel.networks, id: \.self) { network in
+                        Button(network) { model.network = network }
+                    }
+                } label: {
+                    Text(model.network).font(.system(size: 13, weight: .medium))
                 }
-            } label: {
-                Text(model.network).font(.system(size: 13, weight: .medium))
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .tint(Palette.text(dark: dark))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .trailing) {
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(secondary)
+                        .allowsHitTesting(false)
+                }
+                .padding(.horizontal, 10)
+                .modifier(FormBox(focused: false, invalid: model.showsInvalid(.network), height: 36))
+                .frame(width: 116)
+                .accessibilityLabel("Network: \(model.network)")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .tint(Palette.text(dark: dark))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .trailing) {
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(secondary)
-                    .allowsHitTesting(false)
+            if model.showsInvalid(.title) {
+                validationCaption("Enter a wallet name.")
             }
-            .padding(.horizontal, 10)
-            .modifier(FormBox(focused: false, height: 36))
-            .frame(width: 116)
-            .accessibilityLabel("Network: \(model.network)")
         }
     }
 
@@ -372,8 +578,12 @@ struct WalletEditorSheet: View {
             if model.source == .paste {
                 if model.address.isEmpty {
                     FormTextField(label: "Private key", placeholder: "64 hexadecimal digits",
-                                  text: Binding(get: { model.keyInput }, set: model.paste), secure: true, takesKeyboard: true)
+                                  text: Binding(get: { model.keyInput }, set: model.paste), secure: true, takesKeyboard: true,
+                                  invalid: model.showsInvalid(.privateKey))
                         .padding(.top, 7)
+                    if model.showsInvalid(.privateKey), model.error == nil {
+                        validationCaption("Paste a 64-digit hexadecimal private key.")
+                    }
                 } else {
                     HStack {
                         Label("Private key imported", systemImage: "lock")
@@ -410,6 +620,24 @@ struct WalletEditorSheet: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
+    private var passwordValidationHint: String? {
+        if model.passwordsMismatch {
+            return "The passwords don’t match."
+        }
+        let passwordBad = model.showsInvalid(.password)
+        let confirmationBad = model.showsInvalid(.confirmation)
+        if passwordBad && confirmationBad {
+            return model.editing ? "Enter and confirm the new wallet master password." : "Enter and confirm the wallet master password."
+        }
+        if passwordBad {
+            return model.editing ? "Enter the new wallet master password." : "Enter the wallet master password."
+        }
+        if confirmationBad {
+            return model.editing ? "Confirm the new wallet master password." : "Confirm the wallet master password."
+        }
+        return nil
+    }
+
     private var passwords: some View {
         VStack(alignment: .leading, spacing: 12) {
             if model.editing {
@@ -418,22 +646,32 @@ struct WalletEditorSheet: View {
                     caption("Changing the password turns off quick signing.")
                 }
                 if model.requiresCurrent {
-                    FormTextField(label: "Current wallet master password", text: $model.currentPassword, secure: true)
+                    VStack(alignment: .leading, spacing: 5) {
+                        FormTextField(label: "Current wallet master password", text: $model.currentPassword, secure: true,
+                                      invalid: model.showsInvalid(.currentPassword))
+                        if model.showsInvalid(.currentPassword) {
+                            validationCaption("Enter the current wallet master password.")
+                        }
+                    }
+                    .id(WalletEditorModel.Field.currentPassword)
                 }
             }
             if !model.editing || model.changingPassword {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(model.editing ? "New wallet master password" : "Wallet master password")
-                        .font(.system(size: 13, weight: .semibold))
-                    caption("Use a separate password, not your database password.")
+                VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(model.editing ? "New wallet master password" : "Wallet master password")
+                            .font(.system(size: 13, weight: .semibold))
+                        caption("Use a separate password, not your database password.")
+                    }
+                    HStack(spacing: FormMetrics.gap) {
+                        FormTextField(label: "Password", text: $model.password, secure: true, invalid: model.showsInvalid(.password))
+                        FormTextField(label: "Confirm password", text: $model.confirmation, secure: true, invalid: model.showsInvalid(.confirmation))
+                    }
+                    if let hint = passwordValidationHint {
+                        validationCaption(hint)
+                    }
                 }
-                HStack(spacing: FormMetrics.gap) {
-                    FormTextField(label: "Password", text: $model.password, secure: true)
-                    FormTextField(label: "Confirm password", text: $model.confirmation, secure: true)
-                }
-                if !model.confirmation.isEmpty && !model.password.utf8.elementsEqual(model.confirmation.utf8) {
-                    Text("The passwords don’t match.").font(.system(size: 11)).foregroundStyle(Palette.error(dark: dark))
-                }
+                .id(WalletEditorModel.Field.password)
             }
         }
     }
@@ -441,14 +679,16 @@ struct WalletEditorSheet: View {
     private var limit: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .bottom, spacing: 14) {
-                FormTextField(label: "Daily limit (\(CryptoWallet.limitCurrency))", text: $model.limit, mono: true).frame(width: 134)
+                FormTextField(label: "Daily limit (\(CryptoWallet.limitCurrency))", text: $model.limit, mono: true,
+                              invalid: model.showsInvalid(.limit)).frame(width: 134)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Shared across all chains on this Mac.").font(.system(size: 12))
                     caption("Resets at 00:00 UTC.")
                 }
             }
-            if model.micros == nil {
-                Text("Enter a dollar amount with up to six decimal places.").font(.system(size: 11)).foregroundStyle(Palette.error(dark: dark))
+            if model.showsInvalid(.limit) {
+                let empty = model.limit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                validationCaption(empty ? "Enter a daily limit." : "Enter a dollar amount with up to six decimal places.")
             }
         }
     }
@@ -474,5 +714,9 @@ struct WalletEditorSheet: View {
 
     private func caption(_ message: String) -> some View {
         Text(message).font(.system(size: 11)).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func validationCaption(_ message: String) -> some View {
+        Text(message).font(.system(size: 11)).foregroundStyle(Palette.error(dark: dark)).fixedSize(horizontal: false, vertical: true)
     }
 }
