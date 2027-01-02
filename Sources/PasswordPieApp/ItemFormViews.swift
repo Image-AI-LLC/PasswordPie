@@ -26,17 +26,21 @@ func kindStripName(_ kind: ItemCategory) -> String {
 struct FormBox: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     var focused: Bool
+    var invalid: Bool = false
     var height: CGFloat? = FormMetrics.field
 
     func body(content: Content) -> some View {
         let dark = colorScheme == .dark
+        let stroke: Color = invalid
+            ? Palette.error(dark: dark)
+            : focused ? Palette.focus(dark: dark) : Palette.text(dark: dark).opacity(dark ? 0.2 : 0.16)
         content
             .frame(height: height)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: FormMetrics.radius).fill(Palette.fieldSurface(dark: dark)))
             .overlay(
                 RoundedRectangle(cornerRadius: FormMetrics.radius)
-                    .strokeBorder(focused ? Palette.focus(dark: dark) : Palette.text(dark: dark).opacity(dark ? 0.2 : 0.16), lineWidth: focused ? 1.5 : 0.8)
+                    .strokeBorder(stroke, lineWidth: (invalid || focused) ? 1.5 : 0.8)
             )
     }
 }
@@ -45,11 +49,13 @@ struct FormBox: ViewModifier {
 struct FormLabel: View {
     @Environment(\.colorScheme) private var colorScheme
     var text: String
+    var invalid: Bool = false
 
     var body: some View {
+        let dark = colorScheme == .dark
         Text(text.lowercased())
             .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(Palette.secondaryText(dark: colorScheme == .dark))
+            .foregroundStyle(invalid ? Palette.error(dark: dark) : Palette.secondaryText(dark: dark))
             .lineLimit(1)
             .padding(.leading, 2)
             .accessibilityHidden(true)
@@ -79,13 +85,14 @@ struct FormTextField<Trailing: View>: View {
     var secure = false
     var mono = false
     var takesKeyboard = false
+    var invalid = false
     @ViewBuilder var trailing: Trailing
     @FocusState private var focused: Bool
 
     var body: some View {
         let dark = colorScheme == .dark
         VStack(alignment: .leading, spacing: 5) {
-            FormLabel(text: label)
+            FormLabel(text: label, invalid: invalid)
             HStack(spacing: 6) {
                 Group {
                     if secure {
@@ -103,15 +110,15 @@ struct FormTextField<Trailing: View>: View {
             }
             .padding(.leading, 10)
             .padding(.trailing, 8)
-            .modifier(FormBox(focused: focused))
+            .modifier(FormBox(focused: focused, invalid: invalid))
         }
         .onAppear { if takesKeyboard { focused = true } }
     }
 }
 
 extension FormTextField where Trailing == EmptyView {
-    init(label: String, placeholder: String = "", text: Binding<String>, secure: Bool = false, mono: Bool = false, takesKeyboard: Bool = false) {
-        self.init(label: label, placeholder: placeholder, text: text, secure: secure, mono: mono, takesKeyboard: takesKeyboard) { EmptyView() }
+    init(label: String, placeholder: String = "", text: Binding<String>, secure: Bool = false, mono: Bool = false, takesKeyboard: Bool = false, invalid: Bool = false) {
+        self.init(label: label, placeholder: placeholder, text: text, secure: secure, mono: mono, takesKeyboard: takesKeyboard, invalid: invalid) { EmptyView() }
     }
 }
 
@@ -227,6 +234,7 @@ struct FormTitleRow: View {
     var kind: ItemCategory
     @Binding var title: String
     var placeholder: String
+    var invalid = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -239,7 +247,7 @@ struct FormTitleRow: View {
                 .foregroundStyle(Palette.text(dark: dark))
                 .focused($focused)
                 .padding(.horizontal, 12)
-                .modifier(FormBox(focused: focused, height: 36))
+                .modifier(FormBox(focused: focused, invalid: invalid, height: 36))
                 .accessibilityLabel("Title")
         }
     }

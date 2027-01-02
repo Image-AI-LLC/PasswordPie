@@ -290,13 +290,152 @@ final class WalletEditorTests: XCTestCase {
         XCTAssertEqual(try CryptoWallet(entry: saved).address, address)
     }
 
+    func testValidationIssuesAndFieldHighlightsOnSaveAttempt() {
+        let model = WalletEditorModel(entry: nil)
+        defer { model.clear() }
+        XCTAssertFalse(model.canSave)
+        XCTAssertTrue(model.canAttemptSave)
+        XCTAssertFalse(model.validationRevealed)
+        XCTAssertFalse(model.showsInvalid(.title))
+        XCTAssertFalse(model.showsInvalid(.password))
+        XCTAssertFalse(model.showsInvalid(.confirmation))
+        XCTAssertFalse(model.showsInvalid(.limit))
+        XCTAssertEqual(model.validationIssues.map(\.message), [
+            "Enter a wallet name",
+            "Enter and confirm the wallet master password",
+        ])
+        let initialTooltip = try? XCTUnwrap(model.saveTooltipText)
+        XCTAssertTrue(initialTooltip?.contains("Enter a wallet name") == true)
+        XCTAssertTrue(initialTooltip?.contains("Enter and confirm the wallet master password") == true)
+
+        XCTAssertNil(model.submit { _, _, _, _ in XCTFail("Incomplete wallet must not save") })
+        XCTAssertTrue(model.validationRevealed)
+        XCTAssertTrue(model.showsInvalid(.title))
+        XCTAssertTrue(model.showsInvalid(.password))
+        XCTAssertTrue(model.showsInvalid(.confirmation))
+        XCTAssertFalse(model.showsInvalid(.limit))
+        XCTAssertEqual(model.firstInvalidField, .title)
+
+        model.title = "Treasury"
+        XCTAssertFalse(model.showsInvalid(.title))
+        XCTAssertEqual(model.firstInvalidField, .password)
+
+        model.source = .paste
+        XCTAssertTrue(model.showsInvalid(.privateKey))
+        XCTAssertEqual(model.firstInvalidField, .privateKey)
+        XCTAssertTrue(model.saveTooltipText?.contains("Paste a valid 64-digit private key") == true)
+        model.paste(example)
+        XCTAssertFalse(model.showsInvalid(.privateKey))
+
+        model.password = "wallet-secret"
+        XCTAssertFalse(model.showsInvalid(.password))
+        XCTAssertTrue(model.showsInvalid(.confirmation))
+        XCTAssertEqual(model.validationIssues.map(\.message), ["Confirm the wallet master password"])
+
+        model.confirmation = "wrong"
+        XCTAssertTrue(model.showsInvalid(.password))
+        XCTAssertTrue(model.showsInvalid(.confirmation))
+        XCTAssertEqual(model.validationIssues.map(\.message), ["Passwords must match"])
+
+        model.confirmation = "wallet-secret"
+        XCTAssertFalse(model.showsInvalid(.password))
+        XCTAssertFalse(model.showsInvalid(.confirmation))
+        XCTAssertTrue(model.canSave)
+        XCTAssertNil(model.saveTooltipText)
+
+        model.limit = "   "
+        XCTAssertTrue(model.showsInvalid(.limit))
+        XCTAssertEqual(model.validationIssues.map(\.message), ["Enter a daily limit"])
+
+        model.limit = "not-a-number"
+        XCTAssertTrue(model.showsInvalid(.limit))
+        XCTAssertEqual(model.validationIssues.map(\.message), ["Daily limit must be a valid dollar amount"])
+
+        model.limit = "250"
+        XCTAssertFalse(model.showsInvalid(.limit))
+        XCTAssertTrue(model.canSave)
+        XCTAssertTrue(model.validationIssues.isEmpty)
+        XCTAssertNil(model.saveTooltipText)
+    }
+
+    func testEditModeValidationHighlightsCurrentAndNewPasswords() throws {
+        let model = WalletEditorModel(entry: try entry())
+        defer { model.clear() }
+        XCTAssertTrue(model.canSave)
+        XCTAssertTrue(model.canAttemptSave)
+        XCTAssertNil(model.saveTooltipText)
+
+        model.limit = "2000"
+        XCTAssertTrue(model.requiresCurrent)
+        XCTAssertFalse(model.canSave)
+        XCTAssertFalse(model.showsInvalid(.currentPassword))
+        XCTAssertEqual(model.validationIssues.map(\.message), ["Enter the current wallet master password"])
+
+        XCTAssertNil(model.submit { _, _, _, _ in XCTFail() })
+        XCTAssertTrue(model.validationRevealed)
+        XCTAssertTrue(model.showsInvalid(.currentPassword))
+        XCTAssertEqual(model.firstInvalidField, .currentPassword)
+
+        model.changingPassword = true
+        XCTAssertTrue(model.showsInvalid(.password))
+        XCTAssertTrue(model.showsInvalid(.confirmation))
+        XCTAssertEqual(model.validationIssues.map(\.message), [
+            "Enter the current wallet master password",
+            "Enter and confirm the new wallet master password",
+        ])
+
+        let incomplete = WalletEditorModel(entry: VaultEntry())
+        XCTAssertFalse(incomplete.canSave)
+        XCTAssertFalse(incomplete.canAttemptSave)
+        XCTAssertEqual(incomplete.validationIssues.map(\.message), [
+            "This wallet is incomplete or its network isn’t supported.",
+        ])
+    }
+
+    func testLiveInvalidFormatHighlightsBeforeSaveAttempt() {
+        let model = WalletEditorModel(entry: nil)
+        defer { model.clear() }
+        XCTAssertFalse(model.validationRevealed)
+        model.limit = "abc"
+        XCTAssertTrue(model.showsInvalid(.limit))
+        XCTAssertFalse(model.showsInvalid(.title))
+
+        model.password = "secret"
+        model.confirmation = "sec"
+        XCTAssertFalse(model.showsInvalid(.password))
+        XCTAssertTrue(model.showsInvalid(.confirmation))
+
+        model.source = .paste
+        XCTAssertFalse(model.showsInvalid(.privateKey))
+        model.paste(String(repeating: "0", count: 64))
+        XCTAssertTrue(model.showsInvalid(.privateKey))
+    }
+
     func testEditorFitsAt450InLightAndDark() async throws {
         let new = create()
         let edit = WalletEditorModel(entry: try entry())
         edit.changingPassword = true
-        defer { new.clear(); edit.clear() }
-        for (model, dark) in [(new, false), (new, true), (edit, false)] {
-            let sheet = WalletEditorSheet(model: model, save: { _, _, _, _ in XCTFail() }, cancel: {})
+        let invalidNew = WalletEditorModel(entry: nil)
+        invalidNew.source = .paste
+        invalidNew.limit = "bad"
+        _ = invalidNew.submit { _, _, _, _ in XCTFail() }
+        let invalidEdit = WalletEditorModel(entry: try entry())
+        invalidEdit.changingPassword = true
+        _ = invalidEdit.submit { _, _, _, _ in XCTFail() }
+        defer { new.clear(); edit.clear(); invalidNew.clear(); invalidEdit.clear() }
+
+        let cases: [(WalletEditorModel, Bool, Bool, String)] = [
+            (new, false, false, "light"),
+            (new, true, false, "dark"),
+            (edit, false, false, "change"),
+            (invalidNew, false, true, "invalid-light"),
+            (invalidNew, true, true, "invalid-dark"),
+            (invalidEdit, false, true, "invalid-edit-light"),
+        ]
+        var sizeWithoutTooltip: CGSize?
+        var sizeWithTooltip: CGSize?
+        for (model, dark, tooltip, name) in cases {
+            let sheet = WalletEditorSheet(model: model, save: { _, _, _, _ in XCTFail() }, cancel: {}, previewSaveTooltip: tooltip)
             let host = NSHostingView(rootView: sheet)
             host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             for _ in 0..<4 {
@@ -306,14 +445,26 @@ final class WalletEditorTests: XCTestCase {
             }
             XCTAssertEqual(host.bounds.width, 450, accuracy: 0.5)
             XCTAssertGreaterThan(host.bounds.height, 350)
+            if name == "invalid-light" {
+                sizeWithTooltip = host.bounds.size
+                let plainHost = NSHostingView(rootView: WalletEditorSheet(model: model, save: { _, _, _, _ in XCTFail() }, cancel: {}, previewSaveTooltip: false))
+                plainHost.appearance = NSAppearance(named: .aqua)
+                for _ in 0..<4 {
+                    plainHost.setFrameSize(plainHost.fittingSize)
+                    plainHost.layoutSubtreeIfNeeded()
+                    try await Task.sleep(nanoseconds: 25_000_000)
+                }
+                sizeWithoutTooltip = plainHost.bounds.size
+            }
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             if let directory = ProcessInfo.processInfo.environment["PP_TEST_DUMP"] {
-                let mode = model.editing ? "change" : dark ? "dark" : "light"
-                let output = URL(fileURLWithPath: directory).appendingPathComponent("wallet-editor-\(mode).png")
+                let output = URL(fileURLWithPath: directory).appendingPathComponent("wallet-editor-\(name).png")
                 try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output)
             }
         }
+        XCTAssertEqual(sizeWithTooltip?.width ?? 0, sizeWithoutTooltip?.width ?? -1, accuracy: 0.5)
+        XCTAssertEqual(sizeWithTooltip?.height ?? 0, sizeWithoutTooltip?.height ?? -1, accuracy: 0.5)
     }
 }
 
