@@ -108,6 +108,7 @@ public enum AgentRefusal {
         case .appUnavailable:
             return (detail ?? "PasswordPie did not answer.") + " Make sure PasswordPie (the direct download from passwordpie.com) is installed and running."
         case .accessOff:
+            if let detail { return detail }
             return "Agent access is off. Ask the owner to turn it on in PasswordPie > Preferences > Agents."
         case .tooManyRequests:
             if let detail { return detail }

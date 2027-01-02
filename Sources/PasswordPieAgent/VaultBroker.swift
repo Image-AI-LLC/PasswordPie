@@ -315,6 +315,8 @@ public final class VaultBroker {
     public var mac: String = AgentMacIdentity.current
     /// Agent access is on (Preferences > Agents).
     public var isEnabled: () -> Bool
+    /// Crypto payment requests from agents are allowed (Preferences > Agents > Crypto payments).
+    public var isWalletPaymentsEnabled: () -> Bool = { true }
     /// The Mac keeps its one open database unlocked with nobody at it ("Keep unlocked while this Mac is awake" in force): a
     /// save with a value is kept waiting at once, with no window.
     public var isUnattended: () -> Bool = { false }
@@ -355,14 +357,20 @@ public final class VaultBroker {
         // What was approved before a lock is not written into an item without the owner seeing it again.
         if voidingApprovals || vault.agentVaultLocked || !isEnabled() {
             saveTickets.voidAll()
-            for id in walletPrompts { wallets?.withdraw(id) }
-            walletPrompts.removeAll()
+            withdrawWalletPrompts()
+        } else if !isWalletPaymentsEnabled() {
+            withdrawWalletPrompts()
         } else {
             wallets?.revalidate()
         }
         let waiters = stateWaiters
         stateWaiters = [:]
         for waiter in waiters.values { waiter.resume() }
+    }
+
+    private func withdrawWalletPrompts() {
+        for id in walletPrompts { wallets?.withdraw(id) }
+        walletPrompts.removeAll()
     }
 
     public func handle(_ request: AgentRequest, from caller: AgentCaller) async -> AgentResponse {
