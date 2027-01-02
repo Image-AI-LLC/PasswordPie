@@ -251,35 +251,43 @@ final class AgentMCPSetupTests: XCTestCase {
         try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nenabled = true\n".write(to: codexDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         XCTAssertTrue(AgentMCPSetup.isInstalled(.codex, home: home))
 
-        // Antigravity: ~/.gemini/config/mcp_config.json and legacy ~/.gemini/antigravity/mcp_config.json.
+        // Antigravity: ~/.gemini/config/mcp_config.json wins over legacy ~/.gemini/antigravity/mcp_config.json.
         let geminiConfigDir = home.appendingPathComponent(".gemini/config", isDirectory: true)
         let geminiLegacyDir = home.appendingPathComponent(".gemini/antigravity", isDirectory: true)
         try FileManager.default.createDirectory(at: geminiConfigDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: geminiLegacyDir, withIntermediateDirectories: true)
-        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"],"disabled":true}}}"#.write(to: geminiConfigDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
-        XCTAssertFalse(AgentMCPSetup.isInstalled(.antigravity, home: home))
         try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"],"disabled":false}}}"#.write(to: geminiLegacyDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
         XCTAssertTrue(AgentMCPSetup.isInstalled(.antigravity, home: home))
+        // Primary config disabling passwordpie overrides an older enabled legacy file.
+        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"],"disabled":true}}}"#.write(to: geminiConfigDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.antigravity, home: home))
         try FileManager.default.removeItem(at: geminiLegacyDir.appendingPathComponent("mcp_config.json"))
         try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"],"disabled":false}}}"#.write(to: geminiConfigDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
         XCTAssertTrue(AgentMCPSetup.isInstalled(.antigravity, home: home))
 
-        // Grok Build: supports both ~/.cursor/mcp.json (desktop) and ~/.grok/config.toml (TUI/CLI).
+        // Grok Build: supports both ~/.cursor/mcp.json (desktop) and ~/.grok/config.toml (TUI/CLI),
+        // with ~/.grok/config.toml disable state (including `disabled_mcp_servers`) overriding ~/.cursor/mcp.json.
         let cursorDir = home.appendingPathComponent(".cursor", isDirectory: true)
         let grokDir = home.appendingPathComponent(".grok", isDirectory: true)
         try FileManager.default.createDirectory(at: cursorDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: grokDir, withIntermediateDirectories: true)
         try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"],"disabled":true}}}"#.write(to: cursorDir.appendingPathComponent("mcp.json"), atomically: true, encoding: .utf8)
         XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home))
-        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\nenabled = false\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
-        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home))
-        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\ndisabled = true\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
-        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home))
-        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\nenabled = true\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
-        XCTAssertTrue(AgentMCPSetup.isInstalled(.grokBuild, home: home), "enabled ~/.grok/config.toml entry counts as installed")
-        try FileManager.default.removeItem(at: grokDir.appendingPathComponent("config.toml"))
         try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"]}}}"#.write(to: cursorDir.appendingPathComponent("mcp.json"), atomically: true, encoding: .utf8)
         XCTAssertTrue(AgentMCPSetup.isInstalled(.grokBuild, home: home), "enabled ~/.cursor/mcp.json entry counts as installed")
+        // `grok mcp disable passwordpie` writes `disabled_mcp_servers = ["passwordpie"]` to ~/.grok/config.toml,
+        // disabling even a server defined only in ~/.cursor/mcp.json.
+        try "disabled_mcp_servers = [\"passwordpie\"]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home), "grok disabled_mcp_servers must override ~/.cursor/mcp.json")
+        try "disabled_mcp_servers = [\n  \"other\",\n  \"passwordpie\",\n]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home), "multiline disabled_mcp_servers must override ~/.cursor/mcp.json")
+        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\nenabled = false\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home), "disabled ~/.grok/config.toml section must override ~/.cursor/mcp.json")
+        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\ndisabled = true\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home))
+        try FileManager.default.removeItem(at: cursorDir.appendingPathComponent("mcp.json"))
+        try "[mcp_servers.passwordpie] # configured\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\nenabled = true\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(AgentMCPSetup.isInstalled(.grokBuild, home: home), "enabled ~/.grok/config.toml entry counts as installed")
     }
 
     func testAccessOffRefusalHonorsWalletSpecificDetail() {

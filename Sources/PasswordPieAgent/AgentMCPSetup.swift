@@ -276,63 +276,162 @@ public enum AgentMCPSetup {
         """
     }
 
+    private enum ServerState {
+        case absent
+        case enabled
+        case disabled
+    }
+
     /// Read-only check of each host's standard user config file to show Configured vs Not installed.
-    /// Explicitly disabled entries (`enabled = false` or `"disabled": true`) count as not configured.
+    /// Explicitly disabled entries (`enabled = false`, `"disabled": true`, or Grok's `disabled_mcp_servers`)
+    /// count as not configured and override fallback config files.
     public static func isInstalled(_ kind: Kind, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
         switch kind {
         case .claudeCode:
-            return hasJSONMCPServer(at: home.appendingPathComponent(".claude.json"))
+            return jsonMCPServerState(at: home.appendingPathComponent(".claude.json")) == .enabled
         case .codex:
-            return hasEnabledTOMLMCPServer(at: home.appendingPathComponent(".codex/config.toml"))
+            return tomlMCPServerState(at: home.appendingPathComponent(".codex/config.toml"), checkDisabledList: false) == .enabled
         case .antigravity:
-            return hasJSONMCPServer(at: home.appendingPathComponent(".gemini/config/mcp_config.json"))
-                || hasJSONMCPServer(at: home.appendingPathComponent(".gemini/antigravity/mcp_config.json"))
+            switch jsonMCPServerState(at: home.appendingPathComponent(".gemini/config/mcp_config.json")) {
+            case .enabled: return true
+            case .disabled: return false
+            case .absent: return jsonMCPServerState(at: home.appendingPathComponent(".gemini/antigravity/mcp_config.json")) == .enabled
+            }
         case .grokBuild:
-            return hasJSONMCPServer(at: home.appendingPathComponent(".cursor/mcp.json"))
-                || hasEnabledTOMLMCPServer(at: home.appendingPathComponent(".grok/config.toml"))
+            switch tomlMCPServerState(at: home.appendingPathComponent(".grok/config.toml"), checkDisabledList: true) {
+            case .enabled: return true
+            case .disabled: return false
+            case .absent: return jsonMCPServerState(at: home.appendingPathComponent(".cursor/mcp.json")) == .enabled
+            }
         }
     }
 
-    private static func hasEnabledTOMLMCPServer(at url: URL) -> Bool {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
-        return hasEnabledTOMLMCPServer(in: text)
+    private static func tomlMCPServerState(at url: URL, checkDisabledList: Bool) -> ServerState {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return .absent }
+        return tomlMCPServerState(in: text, checkDisabledList: checkDisabledList)
     }
 
-    private static func hasEnabledTOMLMCPServer(in toml: String) -> Bool {
+    private static func tomlMCPServerState(in toml: String, checkDisabledList: Bool) -> ServerState {
+        var inTopLevel = true
+        var inDisabledList = false
+        var disabledListBuffer = ""
         var inSection = false
         var foundSection = false
+        var sectionDisabled = false
+
         for rawLine in toml.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
-            if line.hasPrefix("[") {
-                if line == "[mcp_servers.\(serverName)]" || line == "[mcp_servers.\"\(serverName)\"]" {
+            let uncommented = stripTOMLComment(line).trimmingCharacters(in: .whitespaces)
+            if uncommented.isEmpty { continue }
+
+            if inDisabledList {
+                disabledListBuffer += " " + uncommented
+                if uncommented.contains("]") {
+                    inDisabledList = false
+                    if tomlStringArrayContains(disabledListBuffer, value: serverName) {
+                        return .disabled
+                    }
+                    disabledListBuffer = ""
+                }
+                continue
+            }
+
+            if uncommented.hasPrefix("[") {
+                inTopLevel = false
+                if uncommented == "[mcp_servers.\(serverName)]" || uncommented == "[mcp_servers.\"\(serverName)\"]" {
                     inSection = true
                     foundSection = true
+                    sectionDisabled = false
                 } else {
                     inSection = false
                 }
                 continue
             }
+
+            if inTopLevel && checkDisabledList {
+                let parts = uncommented.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                if parts.count == 2 && parts[0] == "disabled_mcp_servers" && parts[1].hasPrefix("[") {
+                    if parts[1].contains("]") {
+                        if tomlStringArrayContains(parts[1], value: serverName) {
+                            return .disabled
+                        }
+                    } else {
+                        inDisabledList = true
+                        disabledListBuffer = parts[1]
+                    }
+                    continue
+                }
+            }
+
             if inSection {
-                let uncommented = line.split(separator: "#", maxSplits: 1).first.map(String.init) ?? line
                 let parts = uncommented.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
                 if parts.count == 2 && ((parts[0] == "enabled" && parts[1] == "false") || (parts[0] == "disabled" && parts[1] == "true")) {
-                    return false
+                    sectionDisabled = true
                 }
             }
         }
-        return foundSection
+        guard foundSection else { return .absent }
+        return sectionDisabled ? .disabled : .enabled
     }
 
-    private static func hasJSONMCPServer(at url: URL) -> Bool {
+    /// Strips a `#` comment outside TOML string literals.
+    private static func stripTOMLComment(_ line: String) -> String {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        var result = ""
+        for ch in line {
+            if escaped {
+                result.append(ch)
+                escaped = false
+                continue
+            }
+            if inDouble {
+                if ch == "\\" { escaped = true } else if ch == "\"" { inDouble = false }
+                result.append(ch)
+            } else if inSingle {
+                if ch == "'" { inSingle = false }
+                result.append(ch)
+            } else if ch == "\"" {
+                inDouble = true
+                result.append(ch)
+            } else if ch == "'" {
+                inSingle = true
+                result.append(ch)
+            } else if ch == "#" {
+                break
+            } else {
+                result.append(ch)
+            }
+        }
+        return result
+    }
+
+    /// Checks whether a TOML string array literal (e.g. `["a", "passwordpie"]`) contains `value`.
+    private static func tomlStringArrayContains(_ text: String, value: String) -> Bool {
+        guard let open = text.firstIndex(of: "["),
+              let close = text.lastIndex(of: "]"),
+              open < close else { return false }
+        let inner = text[text.index(after: open)..<close]
+        for rawItem in inner.split(separator: ",") {
+            let item = rawItem.trimmingCharacters(in: .whitespaces)
+            if item == "\"\(value)\"" || item == "'\(value)'" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func jsonMCPServerState(at url: URL) -> ServerState {
         guard let data = try? Data(contentsOf: url),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let servers = object["mcpServers"] as? [String: Any],
-              let entry = servers[serverName] as? [String: Any] else { return false }
+              let entry = servers[serverName] as? [String: Any] else { return .absent }
         if (entry["disabled"] as? Bool) == true || (entry["enabled"] as? Bool) == false {
-            return false
+            return .disabled
         }
-        return true
+        return .enabled
     }
 
     /// A path as a shell word: as it is when it is plain, else in single quotes.
