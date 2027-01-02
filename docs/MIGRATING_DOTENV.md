@@ -124,8 +124,8 @@ Wherever a script or a habit loads the old file, run the command through Passwor
 - Each run asks once with Touch ID. For a script that runs often, choose **Allow for 7 days ▾** in the window
   (Premium): the same script in the same project with the same keys then runs without asking, on this Mac.
 - Wherever the command prints a key, the agent and the terminal read `[concealed by PasswordPie]`.
-- An agent that uses MCP instead of a shell: Preferences > Agents > MCP server has the line to paste for Claude Code,
-  Codex and Cursor; `passwordpie_run` takes `envFiles`.
+- An agent that uses MCP instead of a shell: Preferences > Agents > Connect agents has installers and snippets for Claude
+  Code, Codex, Antigravity and Grok Build; `passwordpie_run` takes `envFiles`.
 
 When every project runs this way, remove the generated flat files, the script that made them and the symlinks from the
 projects (the plain folder itself stays until step 9).

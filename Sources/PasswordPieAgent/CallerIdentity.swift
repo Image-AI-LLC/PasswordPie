@@ -45,7 +45,7 @@ public struct AgentProcess: Codable, Equatable, Sendable {
         self.signer = signer
         self.interpreter = interpreter
         self.script = script
-        self.isKnownHost = isKnownHost ?? (interpreter == nil && AgentHosts.knownProgram(identifier: identifier, path: path) != nil)
+        self.isKnownHost = isKnownHost ?? (interpreter == nil && AgentHosts.knownProgram(team: team, identifier: identifier, path: path) != nil)
     }
 
     public var isSigned: Bool { identifier != nil && (team != nil || signer == "Apple") }
@@ -134,18 +134,21 @@ public enum AgentHosts {
         "com.anthropic.claudefordesktop": "Claude",
         "com.openai.codex": "Codex",
         "com.openai.chat": "ChatGPT",
-        "com.todesktop.230313mzl4w4u92": "Cursor",
+        "com.todesktop.230313mzl4w4u92": "Grok Build",
         "com.exafunction.windsurf": "Windsurf",
         "dev.zed.Zed": "Zed",
         "com.google.antigravity": "Antigravity",
+        "com.google.antigravity-ide": "Antigravity",
     ]
 
     /// Executable (or script) name → name. For agents that run unsigned, or on an interpreter.
     public static let byName: [String: String] = [
         "claude": "Claude Code",
         "codex": "Codex",
-        "cursor-agent": "Cursor Agent",
-        "cursor": "Cursor",
+        "grok": "Grok Build",
+        "grok-build": "Grok Build",
+        "cursor-agent": "Grok Build",
+        "cursor": "Grok Build",
         "gemini": "Gemini CLI",
         "agy": "Antigravity",
         "antigravity": "Antigravity",
@@ -209,18 +212,25 @@ public enum AgentHosts {
     /// What a terminal is called when its executable's name is not it ("A command in Orca").
     static let terminalNames: [String: String] = ["com.stablyai.orca": "Orca", "orca-terminal-host": "Orca"]
 
-    /// The known agent's name for a program that is not an interpreter: by its signing identifier, else by its
-    /// executable's name.
-    public static func knownProgram(identifier: String?, path: String) -> String? {
+    /// X.AI Corporation Apple Developer Team ID (signs Grok Build's `agent-host` binary).
+    private static let xaiTeamID = "5Y6N3AJ54S"
+
+    /// The known agent's name for a program that is not an interpreter: by its signing identifier, team + binary
+    /// convention (e.g. X.AI's versioned `agent-host` binary), else by its executable's name.
+    public static func knownProgram(team: String? = nil, identifier: String?, path: String) -> String? {
         if let identifier, let name = byIdentifier[identifier] { return name }
-        return byName[(path as NSString).lastPathComponent.lowercased()]
+        let executable = (path as NSString).lastPathComponent.lowercased()
+        if team == xaiTeamID, (identifier?.hasPrefix("agent-host") == true || executable == "agent-host") {
+            return "Grok Build"
+        }
+        return byName[executable]
     }
 
     /// The known agent's name for a process of the chain, if any. An interpreter is one only when the app could tell
     /// its script (`AgentProcess.script`) and the script is named for a known agent, as typed or where its link leads:
     /// the npm packages' entry points are named for the tool (@openai/codex/bin/codex.js, gemini-cli/bundle/gemini.js).
     public static func knownName(_ process: AgentProcess, typedScript: String?) -> String? {
-        guard process.interpreter != nil else { return knownProgram(identifier: process.identifier, path: process.path) }
+        guard process.interpreter != nil else { return knownProgram(team: process.team, identifier: process.identifier, path: process.path) }
         guard let script = process.script else { return nil }
         return typedScript.flatMap { byName[scriptName($0)] } ?? byName[scriptName(script)]
     }

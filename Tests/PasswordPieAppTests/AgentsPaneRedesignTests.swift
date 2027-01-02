@@ -54,7 +54,8 @@ final class AgentsPaneRedesignTests: XCTestCase {
 
     private func makeAccess(
         session: VaultSession,
-        openURL: @escaping @MainActor (URL) -> Bool = { _ in true }
+        openURL: @escaping @MainActor (URL) -> Bool = { _ in true },
+        canOpenURL: @escaping @MainActor (URL) -> Bool = { _ in true }
     ) -> AgentAccess {
         AgentAccess(
             session: session,
@@ -69,7 +70,8 @@ final class AgentsPaneRedesignTests: XCTestCase {
             linkFolder: directory.appendingPathComponent("bin"),
             homeDirectory: home,
             installerDirectory: installers,
-            openURL: openURL
+            openURL: openURL,
+            canOpenURL: canOpenURL
         )
     }
 
@@ -189,23 +191,38 @@ final class AgentsPaneRedesignTests: XCTestCase {
         XCTAssertTrue(approver.withdrawn)
     }
 
-    func testInstallMCPHostDispatchesCursorDeeplinkAndTerminalScripts() throws {
+    func testInstallMCPHostDispatchesGrokBuildDeeplinkFallbackAndTerminalScripts() throws {
         let session = unlockedSession()
         var opened: [URL] = []
         var openResult = true
-        let access = makeAccess(session: session) { url in
-            opened.append(url)
-            return openResult
-        }
+        var desktopHandlerInstalled = true
+        let access = makeAccess(
+            session: session,
+            openURL: { url in
+                opened.append(url)
+                return openResult
+            },
+            canOpenURL: { _ in desktopHandlerInstalled }
+        )
 
         XCTAssertTrue(access.installedMCPHosts.isEmpty)
         let hosts = access.mcpHosts
-        XCTAssertEqual(hosts.map(\.kind), [.claudeCode, .codex, .cursor])
+        XCTAssertEqual(hosts.map(\.kind), [.claudeCode, .codex, .antigravity, .grokBuild])
 
-        // Cursor uses cursor:// deeplink via LaunchServices openURL.
-        access.installMCPHost(hosts[2])
+        // Grok Build uses cursor:// deeplink when desktop app is registered.
+        access.installMCPHost(hosts[3])
         XCTAssertEqual(opened.last?.scheme, "cursor")
-        XCTAssertEqual(access.installNotice, "Opened Cursor to finish installing PasswordPie.")
+        XCTAssertEqual(access.installNotice, "Opened Grok Build to finish installing PasswordPie.")
+
+        // When Grok Build desktop app is absent, Install falls back to Terminal `grok mcp add` without opening cursor://.
+        desktopHandlerInstalled = false
+        access.installMCPHost(hosts[3])
+        let grokURL = try XCTUnwrap(opened.last)
+        XCTAssertTrue(grokURL.lastPathComponent.hasPrefix("passwordpie-install-grok-build-"))
+        XCTAssertTrue(grokURL.lastPathComponent.hasSuffix(".command"))
+        let grokScript = try String(contentsOf: grokURL, encoding: .utf8)
+        XCTAssertTrue(grokScript.contains("grok mcp add passwordpie"))
+        XCTAssertEqual(access.connectNotice, "Opened Terminal to install PasswordPie in Grok Build.")
 
         // Claude Code writes a unique 0700 .command launcher script into installerDirectory and opens it.
         access.installMCPHost(hosts[0])
@@ -228,22 +245,38 @@ final class AgentsPaneRedesignTests: XCTestCase {
         XCTAssertTrue(codexScript.contains("codex mcp add passwordpie"))
         XCTAssertTrue(codexScript.contains("tool_timeout_sec"))
 
+        // Antigravity writes a unique 0700 .command launcher script calling `agy mcp add`.
+        access.installMCPHost(hosts[2])
+        let agyURL = try XCTUnwrap(opened.last)
+        XCTAssertTrue(agyURL.lastPathComponent.hasPrefix("passwordpie-install-antigravity-"))
+        XCTAssertTrue(agyURL.lastPathComponent.hasSuffix(".command"))
+        let agyScript = try String(contentsOf: agyURL, encoding: .utf8)
+        XCTAssertTrue(agyScript.contains("agy mcp add passwordpie"))
+        XCTAssertEqual(access.connectNotice, "Opened Terminal to install PasswordPie in Antigravity.")
+
         // Subsequent CLI link status replaces the earlier MCP notice instead of being shadowed.
         access.createLink()
         XCTAssertEqual(access.connectNotice, access.linkStatus)
         XCTAssertEqual(access.connectNotice, "This copy of PasswordPie has no command-line tool.")
 
-        // Failure path gives a clear fallback notice.
+        // Failure path when neither deeplink nor Terminal can be opened gives a clear fallback notice.
+        desktopHandlerInstalled = true
         openResult = false
-        access.installMCPHost(hosts[2])
-        XCTAssertEqual(access.connectNotice, "Could not open Cursor. Copy the snippet instead.")
+        access.installMCPHost(hosts[3])
+        XCTAssertEqual(access.connectNotice, "Could not open Terminal. Copy the command for Grok Build instead.")
 
-        // Read-only detection picks up installed configs in homeDirectory.
+        // Read-only detection picks up installed configs in homeDirectory for Codex, Antigravity and Grok Build.
         let codexDir = home.appendingPathComponent(".codex", isDirectory: true)
+        let agyDir = home.appendingPathComponent(".gemini/config", isDirectory: true)
+        let grokDir = home.appendingPathComponent(".grok", isDirectory: true)
         try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: agyDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: grokDir, withIntermediateDirectories: true)
         try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\n".write(to: codexDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"]}}}"#.write(to: agyDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
+        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         access.refreshMCPStatus()
-        XCTAssertEqual(access.installedMCPHosts, [.codex])
+        XCTAssertEqual(access.installedMCPHosts, [.codex, .antigravity, .grokBuild])
     }
 
     func testFreshInstallDefaultOnDoesNotFlipDatabaseSwitchDuringMigration() async throws {
