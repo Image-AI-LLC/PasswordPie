@@ -190,7 +190,7 @@ final class WalletEditorModel: ObservableObject {
     private var cleanTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var passwordsMismatch: Bool {
-        (!editing || changingPassword) && !confirmation.isEmpty && !password.utf8.elementsEqual(confirmation.utf8)
+        (!editing || changingPassword) && !password.isEmpty && !confirmation.isEmpty && !password.utf8.elementsEqual(confirmation.utf8)
     }
 
     var validationIssues: [ValidationIssue] {
@@ -220,7 +220,7 @@ final class WalletEditorModel: ObservableObject {
                 issues.append(ValidationIssue(fields: [.password, .confirmation], message: message))
             } else if !hasPassword {
                 let message = editing ? "Enter the new wallet master password" : "Enter the wallet master password"
-                issues.append(ValidationIssue(fields: [.password, .confirmation], message: message))
+                issues.append(ValidationIssue(fields: [.password], message: message))
             } else if !hasConfirmation {
                 let message = editing ? "Confirm the new wallet master password" : "Confirm the wallet master password"
                 issues.append(ValidationIssue(fields: [.confirmation], message: message))
@@ -271,7 +271,8 @@ final class WalletEditorModel: ObservableObject {
         guard !closed, !saving else { return nil }
         let messages = validationIssues.map(\.message)
         guard !messages.isEmpty else { return nil }
-        return "Complete before saving:\n" + messages.map { "• \($0)" }.joined(separator: "\n")
+        let header = canAttemptSave ? "Complete before saving:" : "Can’t save:"
+        return "\(header)\n" + messages.map { "• \($0)" }.joined(separator: "\n")
     }
 
     @discardableResult
@@ -500,7 +501,7 @@ struct WalletEditorSheet: View {
         let surface = dark ? Color(hex: 0x3D352E) : Color(hex: 0xFFFDF8)
         let border = Palette.error(dark: dark).opacity(dark ? 0.55 : 0.35)
         return VStack(alignment: .leading, spacing: 5) {
-            Text("Complete before saving")
+            Text(model.canAttemptSave ? "Complete before saving" : "Can’t save")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Palette.error(dark: dark))
             ForEach(Array(model.validationIssues.enumerated()), id: \.offset) { _, issue in

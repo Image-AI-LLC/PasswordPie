@@ -327,6 +327,13 @@ final class WalletEditorTests: XCTestCase {
         model.paste(example)
         XCTAssertFalse(model.showsInvalid(.privateKey))
 
+        model.confirmation = "typed-first"
+        XCTAssertFalse(model.passwordsMismatch)
+        XCTAssertTrue(model.showsInvalid(.password))
+        XCTAssertFalse(model.showsInvalid(.confirmation))
+        XCTAssertEqual(model.validationIssues.map(\.message), ["Enter the wallet master password"])
+        model.confirmation = ""
+
         model.password = "wallet-secret"
         XCTAssertFalse(model.showsInvalid(.password))
         XCTAssertTrue(model.showsInvalid(.confirmation))
