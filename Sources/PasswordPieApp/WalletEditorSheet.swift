@@ -33,7 +33,7 @@ final class WalletEditorModel: ObservableObject {
         case limit
     }
     struct ValidationIssue: Equatable {
-        let fields: Set<Field>
+        let fields: [Field]
         let message: String
     }
     // Password is only for quick-sign binding; the flag also covers creation, raises and rotation.
@@ -246,14 +246,11 @@ final class WalletEditorModel: ObservableObject {
     }
 
     var firstInvalidField: Field? {
-        let order: [Field] = [.title, .network, .privateKey, .currentPassword, .password, .confirmation, .limit]
-        let fields = Set(validationIssues.flatMap(\.fields))
-        return order.first { fields.contains($0) }
+        validationIssues.first?.fields.first
     }
 
     func showsInvalid(_ field: Field) -> Bool {
-        let invalidFields = Set(validationIssues.flatMap(\.fields))
-        guard invalidFields.contains(field) else { return false }
+        guard validationIssues.contains(where: { $0.fields.contains(field) }) else { return false }
         if validationRevealed { return true }
         switch field {
         case .limit:
@@ -267,12 +264,15 @@ final class WalletEditorModel: ObservableObject {
         }
     }
 
+    var saveTooltipTitle: String {
+        canAttemptSave ? "Complete before saving" : "Can’t save"
+    }
+
     var saveTooltipText: String? {
         guard !closed, !saving else { return nil }
         let messages = validationIssues.map(\.message)
         guard !messages.isEmpty else { return nil }
-        let header = canAttemptSave ? "Complete before saving:" : "Can’t save:"
-        return "\(header)\n" + messages.map { "• \($0)" }.joined(separator: "\n")
+        return "\(saveTooltipTitle):\n" + messages.map { "• \($0)" }.joined(separator: "\n")
     }
 
     @discardableResult
@@ -486,6 +486,9 @@ struct WalletEditorSheet: View {
                 }
             }
             .animation(.easeOut(duration: 0.12), value: showingSaveTooltip)
+            .onChange(of: model.saving) { saving in
+                if saving { hoveringSave = false }
+            }
         }
     }
 
@@ -501,7 +504,7 @@ struct WalletEditorSheet: View {
         let surface = dark ? Color(hex: 0x3D352E) : Color(hex: 0xFFFDF8)
         let border = Palette.error(dark: dark).opacity(dark ? 0.55 : 0.35)
         return VStack(alignment: .leading, spacing: 5) {
-            Text(model.canAttemptSave ? "Complete before saving" : "Can’t save")
+            Text(model.saveTooltipTitle)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Palette.error(dark: dark))
             ForEach(Array(model.validationIssues.enumerated()), id: \.offset) { _, issue in
@@ -519,9 +522,12 @@ struct WalletEditorSheet: View {
         .padding(.top, 9)
         .padding(.bottom, 15)
         .frame(maxWidth: 300, alignment: .leading)
-        .background(SaveTooltipShape().fill(surface))
+        .background(
+            SaveTooltipShape()
+                .fill(surface)
+                .shadow(color: .black.opacity(dark ? 0.45 : 0.16), radius: 10, y: 4)
+        )
         .overlay(SaveTooltipShape().stroke(border, lineWidth: 1))
-        .shadow(color: .black.opacity(dark ? 0.45 : 0.16), radius: 10, y: 4)
     }
 
     private var rule: some View {
@@ -680,7 +686,7 @@ struct WalletEditorSheet: View {
                     caption("Resets at 00:00 UTC.")
                 }
             }
-            if model.micros == nil {
+            if model.showsInvalid(.limit) {
                 let empty = model.limit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 validationCaption(empty ? "Enter a daily limit." : "Enter a dollar amount with up to six decimal places.")
             }
