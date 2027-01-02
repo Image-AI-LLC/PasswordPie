@@ -285,6 +285,7 @@ final class AgentAccess: ObservableObject {
             server.stop()
             approver.withdrawAll()
             walletApprover.withdrawAll()
+            inbox.clearForVaultLock()
             bridge?.withdrawAgentLoginForAccessOff()
             problem = nil
             // "This agent session" permissions end; the others stay and do nothing until it is on again.
@@ -335,6 +336,11 @@ final class AgentAccess: ObservableObject {
     /// save: its output waits for the owner's Save. Requests waiting look again at every change, and one waiting when a
     /// hinted database turns out not to open with this unlock asks for its password (`onNeedsUnlock`).
     func agentStateChanged() {
+        if session.locked {
+            approver.withdrawAll()
+            walletApprover.withdrawAll()
+            inbox.clearForVaultLock()
+        }
         let needs = session.agentDatabaseNeedsUnlock
         defer { neededUnlock = needs }
         if needs, !neededUnlock, session.agentWaitingLine != nil { onNeedsUnlock?() }

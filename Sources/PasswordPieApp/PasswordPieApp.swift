@@ -247,6 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 #if PP_DIRECT
                 // The question names an account. Closing it is Not Yet: the new password keeps waiting.
                 self?.passwordChangeWindow?.close()
+                self?.agentAccess?.inbox.clearForVaultLock()
                 #endif
                 self?.largeTypeWindow?.close()
                 self?.largeTypeWindow = nil

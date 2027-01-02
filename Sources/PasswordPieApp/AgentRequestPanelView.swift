@@ -1253,6 +1253,24 @@ struct AgentWalletReviewCard: View {
                         }
                     }
 
+                    if let contract = model.prompt.request.contract,
+                       model.prompt.request.action != .erc20Transfer || model.prompt.request.token == nil {
+                        let contractLabel = model.prompt.request.token.map { "\($0.symbol) contract" } ?? "Contract"
+                        HStack(alignment: .top, spacing: 12) {
+                            Text(contractLabel)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(secondary)
+                                .frame(width: 58, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(AgentRequestInbox.groupedAddressLines(contract), id: \.self) { line in
+                                    Text(verbatim: line)
+                                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        }
+                    }
+
                     if let rawArg = model.prompt.request.rawApprovalArgument {
                         securityFieldBlock("Raw uint256 argument", rawArg)
                     }
@@ -1274,6 +1292,17 @@ struct AgentWalletReviewCard: View {
                     }
 
                     if let tx = model.prompt.request.transaction {
+                        if model.prompt.request.action != .nativeTransfer && model.prompt.request.nativeValueWei != "0" {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text("Native value")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(secondary)
+                                    .frame(width: 58, alignment: .leading)
+                                Text(model.nativeValue)
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(risk)
+                            }
+                        }
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
                             Text("Max fee")
                                 .font(.system(size: 11.5))
