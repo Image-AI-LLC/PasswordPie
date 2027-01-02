@@ -241,7 +241,8 @@ extension VaultBroker {
             site: site,
             browser: target.text,
             submit: request.submit == true,
-            via: Self.viaText(request)
+            via: Self.viaText(request),
+            isVerified: Self.isVerifiedCaller(caller)
         )
         if let recheck {
             // No lasting choice: a standing permission already covers this, and could never cover a page like this one.

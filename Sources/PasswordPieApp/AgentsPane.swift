@@ -47,6 +47,7 @@ struct AgentsPane: View {
             if access.pendingReviewCount > 0 {
                 waitingBanner
             }
+            group("Notifications") { notificationsSection }
             group("Connect agents") { connectSection }
             group("Crypto payments") { cryptoSection }
             group("Databases & shared secrets") { databaseSection }
@@ -55,6 +56,7 @@ struct AgentsPane: View {
         .onAppear {
             refreshAll()
             access.announceRequests()
+            Task { await access.inbox.refreshNotificationAuthorization() }
         }
         .onChange(of: session.locked) { _, _ in
             refreshWalletSpending()
@@ -229,6 +231,12 @@ struct AgentsPane: View {
                     .accessibilityIdentifier("agents.connect.status")
             }
         }
+    }
+
+    // MARK: Notifications
+
+    private var notificationsSection: some View {
+        AgentNotificationSettingsRow(access: access, inbox: access.inbox)
     }
 
     private func connectHostRow(_ host: AgentMCPSetup.Host) -> some View {

@@ -248,8 +248,8 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         batchRow.onReview = { [weak self] in
             guard let self else { return }
             self.hide(refocusPrevious: false)
-            // Chrome's question first: while it waits, the line is about it.
             switch self.shownNotice {
+            case .liveAgentRequests?: self.reviewLiveAgentRequests()
             case .chrome?: AppDelegate.shared?.showChromeBatchReview()
             case .requests?: self.reviewRequests()
             case .merge?, nil: self.session.performMergeNotice()
@@ -258,6 +258,7 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         batchRow.onDismiss = { [weak self] in
             guard let self else { return }
             switch self.shownNotice {
+            case .liveAgentRequests?: self.dismissLiveAgentRequestsNotice()
             case .chrome?: self.session.dismissChromeBatch()
             case .requests?: self.announceRequests()
             case .merge?, nil: self.session.dismissMergeNotice()
@@ -736,42 +737,76 @@ final class PanelController: NSObject, MenuHost, HeaderDelegate {
         effect.bannerHeight = shownBanner == nil ? 0 : ExtensionBannerView.height
     }
 
-    /// A row in the panel, not a window: the rest of the panel keeps working while the question waits. One line: what
-    /// Chrome changed, or else what there is to say about the database on more than one Mac (`MergeNotice`).
-    /// Also called when the requests from other Macs not yet announced change.
+    /// A row in the panel, not a window: the rest of the panel keeps working while the question waits. One line: live
+    /// agent requests waiting right now, or Chrome changes, or database notices (`MergeNotice`), or other-Mac requests.
     func noticeRowChanged() {
+        let live = visibleLiveAgentRequests
         let requests = unannouncedRequests
-        shownNotice = Self.notice(chromeBatch: session.chromeBatch, mergeNotice: session.mergeNotice, requests: requests)
-        let line = Self.noticeLine(chromeBatch: session.chromeBatch, mergeNotice: session.mergeNotice, requests: requests)
-        batchRow.show(line?.summary, action: line?.action ?? ChromeBatchRowView.reviewTitle)
+        shownNotice = Self.notice(chromeBatch: session.chromeBatch, mergeNotice: session.mergeNotice, requests: requests, liveRequests: live)
+        let line = Self.noticeLine(chromeBatch: session.chromeBatch, mergeNotice: session.mergeNotice, requests: requests, liveRequests: live)
+        let badge = shownNotice == .liveAgentRequests ? live : 0
+        batchRow.show(line?.summary, action: line?.action ?? ChromeBatchRowView.reviewTitle, badgeCount: badge)
         effect.batchRowHeight = line == nil ? 0 : ChromeBatchRowView.height
         if panel.isVisible, !session.locked, !animatingLock, let screen = currentScreen { setFrame(animated: true, screen: screen) }
     }
 
     /// What the one notice row is about.
     enum Notice: Equatable {
-        case chrome, merge, requests
+        case liveAgentRequests, chrome, merge, requests
     }
 
     private var shownNotice: Notice?
+    private var dismissedLiveAgentCount: Int = 0
 
-    /// Chrome's question first; then a database file that cannot be read; then requests from other Macs not yet
-    /// announced (docs/WAITING_REQUESTS.md, "Saying so once"); then the rest of what there is to say about the database
-    /// on more than one Mac.
-    static func notice(chromeBatch: ChromeBatch?, mergeNotice: MergeNotice?, requests: Int = 0) -> Notice? {
+    /// Live local agent requests (120s timeout) first; then Chrome's question; then a database file that cannot be read;
+    /// then requests from other Macs not yet announced (docs/WAITING_REQUESTS.md, "Saying so once"); then other merge notices.
+    static func notice(chromeBatch: ChromeBatch?, mergeNotice: MergeNotice?, requests: Int = 0, liveRequests: Int = 0) -> Notice? {
+        if liveRequests > 0 { return .liveAgentRequests }
         if chromeBatch != nil { return .chrome }
         if case .unreadable? = mergeNotice { return .merge }
         if requests > 0 { return .requests }
         return mergeNotice == nil ? nil : .merge
     }
 
-    static func noticeLine(chromeBatch: ChromeBatch?, mergeNotice: MergeNotice?, requests: Int = 0) -> (summary: String, action: String)? {
-        switch notice(chromeBatch: chromeBatch, mergeNotice: mergeNotice, requests: requests) {
+    static func noticeLine(chromeBatch: ChromeBatch?, mergeNotice: MergeNotice?, requests: Int = 0, liveRequests: Int = 0) -> (summary: String, action: String)? {
+        switch notice(chromeBatch: chromeBatch, mergeNotice: mergeNotice, requests: requests, liveRequests: liveRequests) {
+        case .liveAgentRequests?: return (liveAgentRequestsNotice(liveRequests), ChromeBatchRowView.reviewTitle)
         case .chrome?: return chromeBatch.map { ($0.summary, ChromeBatchRowView.reviewTitle) }
         case .merge?: return mergeNotice.map { ($0.summary, $0.actionTitle) }
         case .requests?: return (requestsNotice(requests), ChromeBatchRowView.reviewTitle)
         case nil: return nil
         }
+    }
+
+    static func liveAgentRequestsNotice(_ count: Int) -> String {
+        count == 1 ? "1 agent request waiting" : "\(count) agent requests waiting"
+    }
+
+    private var visibleLiveAgentRequests: Int {
+        #if PP_DIRECT
+        let live = AppDelegate.shared?.agentAccess?.inbox.liveCount ?? 0
+        if live == 0 {
+            dismissedLiveAgentCount = 0
+            return 0
+        }
+        return live == dismissedLiveAgentCount ? 0 : live
+        #else
+        return 0
+        #endif
+    }
+
+    private func reviewLiveAgentRequests() {
+        #if PP_DIRECT
+        AppDelegate.shared?.openAgentRequestPanel()
+        #endif
+    }
+
+    /// Dismissing the Quick Access notice row only hides the row until the count changes; never denies requests.
+    private func dismissLiveAgentRequestsNotice() {
+        #if PP_DIRECT
+        dismissedLiveAgentCount = AppDelegate.shared?.agentAccess?.inbox.liveCount ?? 0
+        noticeRowChanged()
+        #endif
     }
 
     /// "1 request from another Mac is waiting". Direct download only: other builds never have one.

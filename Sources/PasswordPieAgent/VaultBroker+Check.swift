@@ -122,7 +122,7 @@ extension VaultBroker {
                 )
             }, rows.map(\.item.database)),
             // A check is never a standing permission's start: each one is an answer about values.
-            lasting: .notOffered, via: Self.viaText(request), folder: folder
+            lasting: .notOffered, via: Self.viaText(request), folder: folder, isVerified: Self.isVerifiedCaller(caller)
         )
         let selected: Set<Int>
         switch await ask(prompt) {

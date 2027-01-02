@@ -10,6 +10,7 @@ import SwiftUI
 final class WalletSignApprovalWindow: WalletApprover {
     private let show: (WalletSignApprovalModel) -> () -> Void
     private var open: [UUID: (model: WalletSignApprovalModel, close: () -> Void)] = [:]
+    var onDecision: ((UUID, WalletApprovalDecision) -> Void)?
 
     init(show: ((WalletSignApprovalModel) -> () -> Void)? = nil) {
         self.show = show ?? Self.window
@@ -21,6 +22,7 @@ final class WalletSignApprovalWindow: WalletApprover {
             let id = prompt.id
             let model = WalletSignApprovalModel(prompt: prompt) { [weak self] answer in
                 self?.open.removeValue(forKey: id)?.close()
+                self?.onDecision?(id, answer)
                 continuation.resume(returning: answer)
             }
             // Activating the panel may synchronously lock the database and withdraw this request.
@@ -31,6 +33,10 @@ final class WalletSignApprovalWindow: WalletApprover {
     }
 
     func withdraw(_ id: UUID) { open[id]?.model.dismiss() }
+
+    func withdrawAll() {
+        for entry in open.values { entry.model.dismiss() }
+    }
 
     private static func window(_ model: WalletSignApprovalModel) -> () -> Void {
         let host = NSHostingController(rootView: WalletSignApprovalView(model: model))
@@ -298,7 +304,6 @@ struct WalletSignApprovalView: View {
             HStack {
                 Button("Deny") { model.deny() }
                     .buttonStyle(FormQuietButtonStyle())
-                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button {
                     model.sign()

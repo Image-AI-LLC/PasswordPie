@@ -449,6 +449,8 @@ final class AgentApprovalController: AgentApprover {
     private(set) var open: [UUID: (model: AgentApprovalModel, close: () -> Void)] = [:]
     /// The newest prompt, for tests and the debug status file.
     var onPresent: ((AgentApprovalModel) -> Void)?
+    /// Notifies the live request inbox of the resolved decision so expired withdrawals are distinguished from owner answers.
+    var onDecision: ((UUID, AgentApprovalDecision) -> Void)?
 
     init(confirmation: OwnerConfirmation? = nil, lasting: AgentLastingOptions? = nil, show: ((AgentApprovalModel) -> () -> Void)? = nil) {
         makeConfirmation = { confirmation ?? SystemOwnerConfirmation() }
@@ -461,6 +463,7 @@ final class AgentApprovalController: AgentApprover {
             // Each prompt its own confirmation, so withdrawing one closes only its own Touch ID sheet.
             let model = AgentApprovalModel(prompt: prompt, confirmation: makeConfirmation(), lasting: lasting) { [weak self] decision in
                 self?.open.removeValue(forKey: prompt.id)?.close()
+                self?.onDecision?(prompt.id, decision)
                 continuation.resume(returning: decision)
             }
             open[prompt.id] = (model, show(model))
@@ -620,7 +623,6 @@ struct AgentApprovalView: View {
             }
             HStack {
                 Button(model.denyTitle) { model.deny() }
-                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 if model.offersLater {
                     Button("Decide Later") { model.later() }

@@ -101,6 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) var updates: UpdateCoordinator!
     /// Agents on this Mac asking for secrets (docs/AGENTS.md). The socket is open only while its switch is on.
     private(set) var agentAccess: AgentAccess!
+    /// Anchored / floating non-activating review panel for live local agent requests.
+    private var agentRequestPanelController: AgentRequestPanelController?
+    private var statusBadgeView: MenuBarStatusBadgeView?
+    private var currentStatusMode: StatusItemMode = .idle
     #endif
     private var cancellables = Set<AnyCancellable>()
     #if DEBUG
@@ -243,6 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 #if PP_DIRECT
                 // The question names an account. Closing it is Not Yet: the new password keeps waiting.
                 self?.passwordChangeWindow?.close()
+                self?.agentAccess?.inbox.clearForVaultLock()
                 #endif
                 self?.largeTypeWindow?.close()
                 self?.largeTypeWindow = nil
@@ -290,6 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// for an unlock, and no alert or file chooser is up and no Touch ID prompt is showing.
     private var isIdleForUpdate: Bool {
         guard session.locked, !session.unlocking, !panelController.isVisible, !otpScan.isWaiting, pinnedAccounts.isEmpty,
+              agentRequestPanelController?.isVisible != true,
               NSApp.modalWindow == nil, !session.touchIDBusy, !NSApp.isHidden else { return false }
         let windows = [editorWindow, preferencesWindow, aboutWindow, chromeReviewWindow, changedOnBothWindow, moveWindow, paywallWindow, scanWindow, passwordChangeWindow, largeTypeWindow]
         return !windows.contains { $0?.isVisible == true }
@@ -348,14 +354,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self?.panelController.noticeRowChanged()
             }
             .store(in: &cancellables)
-        // Locked, and a database on this Mac is known to serve agents: the lock screen. Unlocked, but such a database did
-        // not open with this unlock: its password field in Preferences > Agents.
+        agentAccess.$waitingSaves
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateStatusDot()
+            }
+            .store(in: &cancellables)
+        // Low-interruption inbox + unified anchored/floating review panel for live agent requests.
+        let reviewController = AgentRequestPanelController(
+            inbox: agentAccess.inbox,
+            statusItemRect: { [weak self] in self?.statusItemScreenRect() },
+            onUnlockRequested: { [weak self] in
+                guard let self else { return }
+                if self.session.locked {
+                    if self.panelController.isVisible { self.panelController.bringForward() } else { self.panelController.show(.hotkey) }
+                } else if self.session.agentDatabaseNeedsUnlock {
+                    self.showPreferences(at: .agents)
+                }
+            },
+            onOpenOtherMacs: { [weak self] in
+                self?.showPreferences(at: .agents)
+            }
+        )
+        agentRequestPanelController = reviewController
+        agentAccess.inbox.onAutoPopUp = { [weak self] in
+            self?.agentRequestPanelController?.showFloatingPopUp()
+        }
+        agentAccess.inbox.onOpenPanel = { [weak self] in
+            self?.panelController.hide()
+            self?.agentRequestPanelController?.showAnchored()
+        }
+        agentAccess.inbox.onBadgeChanged = { [weak self] in
+            self?.updateStatusDot()
+            self?.panelController.noticeRowChanged()
+        }
+
+        // Respect the user's notification mode when an agent waits for unlock: never hijack focus when quiet/system mode.
         agentAccess.onNeedsUnlock = { [weak self] in
             guard let self else { return }
-            if self.session.locked {
-                guard self.session.agentLockedDatabases > 0 else { return }
-                if self.panelController.isVisible { self.panelController.bringForward() } else { self.panelController.show(.hotkey) }
-            } else if self.session.agentDatabaseNeedsUnlock {
+            if !self.session.locked && self.session.agentDatabaseNeedsUnlock && self.agentAccess.notificationMode == .popUpWindow {
                 self.showPreferences(at: .agents)
             }
         }
@@ -397,12 +435,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func passwordTyped() { panelController.passwordTyped() }
 
+    #if PP_DIRECT
+    func openAgentRequestPanel() {
+        agentAccess?.inbox.openFromBadge()
+    }
+    #endif
+
+    private func statusItemScreenRect() -> NSRect? {
+        guard let button = statusItem?.button, let window = button.window else { return nil }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
     private func showUnderStatusItem() {
-        guard let button = statusItem.button, let window = button.window else {
+        guard let rect = statusItemScreenRect() else {
             panelController.toggle(.hotkey)
             return
         }
-        let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
         panelController.toggle(.statusItem(rect))
     }
 
@@ -931,10 +979,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// The dot: for 5 seconds after a silent use, and while a request from another Mac waits unannounced.
+    /// Priority: live red numeric badge > async-only / silent-use monochrome dot > plain template pie.
     private func updateStatusDot() {
-        let dot = silentUseDotEnds != nil || (agentAccess?.unannouncedRequests ?? 0) > 0
-        statusItem?.button?.image = MenuBarIcon.image(dot: dot)
+        guard let statusItem, let button = statusItem.button else { return }
+        let liveCount = agentAccess?.inbox.liveCount ?? 0
+        if liveCount > 0 {
+            let active = agentRequestPanelController?.isVisible == true
+            let mode: StatusItemMode = .liveCount(liveCount, active: active)
+            currentStatusMode = mode
+            let width = MenuBarIcon.statusItemWidth(for: mode)
+            statusItem.length = width
+            button.image = nil
+            let badgeView: MenuBarStatusBadgeView
+            if let existing = statusBadgeView {
+                badgeView = existing
+            } else {
+                let created = MenuBarStatusBadgeView(frame: button.bounds)
+                created.autoresizingMask = [.width, .height]
+                button.addSubview(created)
+                statusBadgeView = created
+                badgeView = created
+            }
+            badgeView.frame = button.bounds
+            badgeView.isHidden = false
+            badgeView.update(count: liveCount, active: active)
+            return
+        }
+
+        statusBadgeView?.isHidden = true
+        let dot = silentUseDotEnds != nil || (agentAccess?.unannouncedRequests ?? 0) > 0 || (agentAccess?.waitingSaves.count ?? 0) > 0
+        currentStatusMode = dot ? .dot : .idle
+        statusItem.length = NSStatusItem.squareLength
+        button.image = MenuBarIcon.image(dot: dot)
     }
     #endif
 
@@ -950,7 +1026,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// Left and right mouse-down toggle the panel; Option-click opens the settings menu instead.
+    /// Left and right mouse-down toggle Quick Access (Pie zone) or Agent Requests (red badge zone); Option-click opens settings menu.
     @objc private func statusClicked() {
         reregisterHotkey()
         if NSEvent.modifierFlags.contains(.option) {
@@ -959,6 +1035,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             statusItem.menu = nil
             return
         }
+        #if PP_DIRECT
+        if let button = statusItem.button, let event = NSApp.currentEvent {
+            let local = button.convert(event.locationInWindow, from: nil)
+            if MenuBarIcon.hitZone(atX: local.x, mode: currentStatusMode) == .badge {
+                panelController.hide()
+                agentRequestPanelController?.toggleAnchored()
+                updateStatusDot()
+                return
+            }
+        }
+        agentRequestPanelController?.collapse()
+        #endif
         showUnderStatusItem()
     }
 
@@ -1378,7 +1466,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // behind. With several windows open, the summary and the window number are each of one of them.
         state["agentAccess"] = agentAccess.enabled
         state["agentApproval"] = agentAccess.approver.open.values.first.map { $0.model.debugSummary } ?? NSNull()
-        state["agentApprovalWindow"] = NSApp.windows.first { $0.isVisible && $0.contentViewController is NSHostingController<AgentApprovalView> }?.windowNumber ?? NSNull()
+        state["agentApprovalWindow"] = NSApp.windows.first {
+            $0.isVisible && (
+                $0.contentViewController is NSHostingController<AgentApprovalView> ||
+                $0.contentViewController is NSHostingController<AgentRequestPanelRootView>
+            )
+        }?.windowNumber ?? NSNull()
         state["agentStanding"] = agentAccess.standing.map { "\($0.agentName): \($0.description)" }
         state["agentActivity"] = agentAccess.activity.count
         state["agentSilentUseDot"] = silentUseDotEnds != nil

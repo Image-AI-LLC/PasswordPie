@@ -59,6 +59,8 @@ final class AgentAccess: ObservableObject {
     @Published private(set) var requestsProblem: String?
     /// "Ask on my other Macs when nobody answers here": this Mac's setting, off unless the owner turns it on.
     @Published private(set) var askOtherMacs: Bool
+    /// How PasswordPie alerts the owner for live local agent requests (menu bar badge is always shown).
+    @Published private(set) var notificationMode: AgentRequestNotificationMode
 
     /// A record in the database that keeps it.
     struct RequestRow: Identifiable, Equatable {
@@ -74,6 +76,8 @@ final class AgentAccess: ObservableObject {
     let broker: VaultBroker
     let walletService: WalletService
     let approver: AgentApprovalController
+    let walletApprover: WalletSignApprovalWindow
+    let inbox: AgentRequestInbox
     let grants: StandingPermissions
     let saves: AgentSaves
     /// Requests nobody answered here, recorded for the owner's other Macs (docs/WAITING_REQUESTS.md).
@@ -134,10 +138,16 @@ final class AgentAccess: ObservableObject {
         let storedEnabled = defaults.object(forKey: AgentConstants.enabledKey) as? Bool
         enabled = storedEnabled ?? true
         walletPaymentsEnabled = defaults.object(forKey: AgentConstants.walletPaymentsEnabledKey) as? Bool ?? true
+        notificationMode = AgentRequestNotificationMode.load(from: defaults)
         let log = AgentActivityLog(url: logURL)
         self.log = log
-        let approver = approver ?? Self.debugApprover() ?? AgentApprovalController()
-        self.approver = approver
+        let inbox = AgentRequestInbox()
+        self.inbox = inbox
+        let resolvedApprover: AgentApprovalController = approver ?? Self.debugApprover() ?? AgentApprovalController(show: { [weak inbox] model in
+            inbox?.enqueueSecret(model)
+            return {}
+        })
+        self.approver = resolvedApprover
         let relay = ActivityRelay(log: log)
         // Kept in the custom data of the database that holds the items; Premium is this app's own check, never anything in
         // a request.
@@ -152,10 +162,15 @@ final class AgentAccess: ObservableObject {
             databases: { [weak session] in session?.agentGrantDatabases ?? [] }
         )
         self.grants = grants
-        let broker = VaultBroker(vault: session, approver: approver, grants: grants, activity: relay) { false }
+        let broker = VaultBroker(vault: session, approver: resolvedApprover, grants: grants, activity: relay) { false }
         let walletURL = logURL.deletingLastPathComponent().appendingPathComponent("wallet-signatures.sqlite")
         walletService = WalletService(session: session, ledger: WalletSigningLedger(url: walletURL))
-        walletService.approver = WalletSignApprovalWindow()
+        let walletApprover = WalletSignApprovalWindow(show: { [weak inbox] model in
+            inbox?.enqueueWallet(model)
+            return {}
+        })
+        self.walletApprover = walletApprover
+        walletService.approver = walletApprover
         walletService.quickSign = WalletQuickSignStore.live(beside: walletURL)
         broker.wallets = walletService
         broker.folders = DotenvFolderCheck()
@@ -193,7 +208,26 @@ final class AgentAccess: ObservableObject {
         broker.isWalletPaymentsEnabled = { [weak self] in self?.walletPaymentsEnabled ?? false }
         // "Keep unlocked while this Mac is awake" in force: nobody is at this Mac to answer a save's window.
         broker.isUnattended = { [weak session] in session?.keepsAgentDatabaseUnlocked ?? false }
-        broker.onWaitingChanged = { [weak session] waiting in session?.agentWaitingLine = AgentWaiting.lockScreenLine(waiting) }
+        broker.onWaitingChanged = { [weak session, weak inbox] waiting in
+            session?.agentWaitingLine = AgentWaiting.lockScreenLine(waiting)
+            inbox?.updateUnlockWaiting(waiting)
+        }
+        inbox.modeProvider = { [weak self] in self?.notificationMode ?? .defaultMode }
+        walletService.onConfirmationStateChanged = { [weak inbox] id, active in
+            inbox?.setExternalAuthenticating(id, active: active)
+        }
+        self.approver.onDecision = { [weak self, weak inbox] id, decision in
+            let expired = decision == .dismissed && (self?.enabled == true) && (self?.session.locked == false)
+            inbox?.remove(id, expired: expired)
+        }
+        self.walletApprover.onDecision = { [weak self, weak inbox] id, decision in
+            if decision == .touchID {
+                // Keep authentication guard active immediately across the async hop into WalletService Touch ID.
+                inbox?.setExternalAuthenticating(id, active: true)
+            }
+            let expired = decision == .dismissed && (self?.enabled == true) && (self?.session.locked == false)
+            inbox?.remove(id, expired: expired)
+        }
         relay.appended = { [weak self] record in
             self?.activity.insert(record, at: 0)
             if record.ranUnderGrant { self?.onSilentUse?() }
@@ -258,7 +292,12 @@ final class AgentAccess: ObservableObject {
 
     /// At launch: open the socket when the switch is on.
     func start() {
-        if enabled { openSocket() }
+        if enabled {
+            openSocket()
+            if notificationMode == .systemNotification {
+                Task { await inbox.requestNotificationAuthorizationIfNeeded() }
+            }
+        }
     }
 
     /// The switch in Preferences > Agents. Off closes the socket at once.
@@ -268,9 +307,14 @@ final class AgentAccess: ObservableObject {
         defaults.set(on, forKey: AgentConstants.enabledKey)
         if on {
             openSocket()
+            if notificationMode == .systemNotification {
+                Task { await inbox.requestNotificationAuthorizationIfNeeded() }
+            }
         } else {
             server.stop()
             approver.withdrawAll()
+            walletApprover.withdrawAll()
+            inbox.clearForVaultLock()
             bridge?.withdrawAgentLoginForAccessOff()
             problem = nil
             // "This agent session" permissions end; the others stay and do nothing until it is on again.
@@ -280,10 +324,21 @@ final class AgentAccess: ObservableObject {
         }
     }
 
+    func setNotificationMode(_ mode: AgentRequestNotificationMode) {
+        notificationMode = mode
+        defaults.set(mode.rawValue, forKey: AgentRequestNotificationMode.defaultsKey)
+        if mode == .systemNotification {
+            Task { await inbox.requestNotificationAuthorizationIfNeeded() }
+        } else {
+            inbox.notifications.removeDelivered(identifier: AgentNotificationPayload.liveIdentifier)
+        }
+    }
+
     /// The Crypto payments toggle in Preferences > Agents. Off immediately withdraws any open wallet signing window.
     func setWalletPaymentsEnabled(_ on: Bool) {
         walletPaymentsEnabled = on
         defaults.set(on, forKey: AgentConstants.walletPaymentsEnabledKey)
+        if !on { walletApprover.withdrawAll() }
         broker.vaultStateChanged()
     }
 
@@ -350,13 +405,18 @@ final class AgentAccess: ObservableObject {
         }
         return scriptURL
     }
-
     var isListening: Bool { server.isRunning }
 
     /// The vault locked or unlocked. Locking withdraws every prompt: nothing is handed out while locked. Locked, or another
     /// database in its place, voids every approval of a command save.
     func vaultStateChanged(locked: Bool, anotherDatabase: Bool = false) {
-        if locked { approver.withdrawAll() } else { grants.unlocked() }
+        if locked {
+            approver.withdrawAll()
+            walletApprover.withdrawAll()
+            inbox.clearForVaultLock()
+        } else {
+            grants.unlocked()
+        }
         broker.vaultStateChanged(voidingApprovals: locked || anotherDatabase)
         refreshStanding()
     }
@@ -376,6 +436,11 @@ final class AgentAccess: ObservableObject {
     /// save: its output waits for the owner's Save. Requests waiting look again at every change, and one waiting when a
     /// hinted database turns out not to open with this unlock asks for its password (`onNeedsUnlock`).
     func agentStateChanged() {
+        if session.locked {
+            approver.withdrawAll()
+            walletApprover.withdrawAll()
+            inbox.clearForVaultLock()
+        }
         let needs = session.agentDatabaseNeedsUnlock
         defer { neededUnlock = needs }
         if needs, !neededUnlock, session.agentWaitingLine != nil { onNeedsUnlock?() }
@@ -440,6 +505,7 @@ final class AgentAccess: ObservableObject {
             unannouncedRequests = count
             if grew { onRequestsWaiting?() }
         }
+        inbox.updateAsyncCounts(otherMacs: unannouncedRequests, waitingSaves: waitingSaves.count)
     }
 
     /// The listed requests this Mac has not announced: the dot, the notice row.
@@ -460,6 +526,7 @@ final class AgentAccess: ObservableObject {
         }
         defaults.set(announced, forKey: Self.announcedKey)
         unannouncedRequests = 0
+        inbox.updateAsyncCounts(otherMacs: 0, waitingSaves: waitingSaves.count)
     }
 
     /// The notice row: "1 request from another Mac is waiting".
@@ -568,6 +635,7 @@ final class AgentAccess: ObservableObject {
         }
         let ids = Set(waiting.map(\.id))
         if saveProblems.keys.contains(where: { !ids.contains($0) }) { saveProblems = saveProblems.filter { ids.contains($0.key) } }
+        inbox.updateAsyncCounts(otherMacs: unannouncedRequests, waitingSaves: waitingSaves.count)
     }
 
     /// The database that keeps a waiting save, for the pane.
