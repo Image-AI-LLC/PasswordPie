@@ -214,6 +214,18 @@ final class AgentsPaneRedesignTests: XCTestCase {
         XCTAssertEqual(opened.last?.scheme, "cursor")
         XCTAssertEqual(access.installNotice, "Opened Grok Build to finish installing PasswordPie.")
 
+        // When ~/.grok/config.toml disables passwordpie, Install routes to Terminal `grok mcp add` even if the
+        // desktop app is installed, because the cursor:// deeplink does not clear Grok's disabled_mcp_servers.
+        let disabledGrokDir = home.appendingPathComponent(".grok", isDirectory: true)
+        try FileManager.default.createDirectory(at: disabledGrokDir, withIntermediateDirectories: true)
+        let disabledGrokCfg = disabledGrokDir.appendingPathComponent("config.toml")
+        try "disabled_mcp_servers = [\"passwordpie\"]\n".write(to: disabledGrokCfg, atomically: true, encoding: .utf8)
+        access.installMCPHost(hosts[3])
+        let reenableURL = try XCTUnwrap(opened.last)
+        XCTAssertTrue(reenableURL.lastPathComponent.hasPrefix("passwordpie-install-grok-build-"))
+        XCTAssertEqual(access.connectNotice, "Opened Terminal to install PasswordPie in Grok Build.")
+        try FileManager.default.removeItem(at: disabledGrokCfg)
+
         // When Grok Build desktop app is absent, Install falls back to Terminal `grok mcp add` without opening cursor://.
         desktopHandlerInstalled = false
         access.installMCPHost(hosts[3])

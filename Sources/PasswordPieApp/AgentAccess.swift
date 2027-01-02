@@ -369,7 +369,7 @@ final class AgentAccess: ObservableObject {
         case .terminalCommand(let script, let prefix):
             launchTerminalInstaller(script: script, prefix: prefix, hostName: host.name)
         case .openURLOrTerminal(let url, let script, let prefix):
-            if canOpenURL(url), openURL(url) {
+            if !AgentMCPSetup.prefersTerminalInstall(host.kind, home: homeDirectory), canOpenURL(url), openURL(url) {
                 let message = "Opened \(host.name) to finish installing PasswordPie."
                 installNotice = message
                 connectNotice = message

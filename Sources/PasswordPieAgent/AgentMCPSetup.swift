@@ -306,6 +306,13 @@ public enum AgentMCPSetup {
         }
     }
 
+    /// True when the host's CLI installer should run instead of a desktop deeplink — e.g. Grok Build has
+    /// `passwordpie` disabled in `~/.grok/config.toml`, which the `cursor://` deeplink would not clear.
+    public static func prefersTerminalInstall(_ kind: Kind, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        guard kind == .grokBuild else { return false }
+        return tomlMCPServerState(at: home.appendingPathComponent(".grok/config.toml"), checkDisabledList: true) == .disabled
+    }
+
     private static func tomlMCPServerState(at url: URL, checkDisabledList: Bool) -> ServerState {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return .absent }
         return tomlMCPServerState(in: text, checkDisabledList: checkDisabledList)
