@@ -19,6 +19,11 @@ public struct DomainRequestLimiter: Sendable {
         public let currentDomain: String
     }
 
+    public struct RecordOutcome: Equatable, Sendable {
+        public let trigger: Trigger?
+        public let epoch: UInt64
+    }
+
     private struct Entry: Sendable {
         let time: Date
         let domain: String
@@ -26,6 +31,7 @@ public struct DomainRequestLimiter: Sendable {
 
     private var events: [String: [Entry]] = [:]
     private var deniedUntil: [String: Date] = [:]
+    private var resetEpoch: [String: UInt64] = [:]
 
     public init() {}
 
@@ -37,10 +43,12 @@ public struct DomainRequestLimiter: Sendable {
     }
 
     /// Records the deduplicated domain(s) of one request under both session and program keys.
-    /// Returns a `Trigger` when the caller exceeds `maxRequests` within `window`.
-    public mutating func record(domains: [String], by caller: AgentCaller, now: Date) -> Trigger? {
+    /// Returns a `Trigger` when the caller exceeds `maxRequests` within `window`, along with the
+    /// reset epoch at recording time so queued concurrent requests can detect an intervening `allowBurst`.
+    public mutating func record(domains: [String], by caller: AgentCaller, now: Date) -> RecordOutcome {
         let normalized = Self.uniqueDomains(domains)
-        guard !normalized.isEmpty else { return nil }
+        let epoch = currentEpoch(for: caller)
+        guard !normalized.isEmpty else { return RecordOutcome(trigger: nil, epoch: epoch) }
         prune(now: now)
         let sessionKey = caller.sessionKey
         let programKey = DenialLimiter.programKey(caller)
@@ -49,34 +57,40 @@ public struct DomainRequestLimiter: Sendable {
             events[sessionKey, default: []].append(entry)
             events[programKey, default: []].append(entry)
         }
-        return currentTrigger(currentDomain: normalized.last ?? normalized[0], for: caller)
+        return RecordOutcome(
+            trigger: currentTrigger(currentDomain: normalized.last ?? normalized[0], for: caller),
+            epoch: epoch
+        )
     }
 
     /// Re-evaluates a request that was queued behind an earlier rate-limit prompt.
-    /// If the owner allowed the earlier burst (clearing the window), this re-records the waking
-    /// request's domain(s) into the fresh window so a parallel storm cannot slip through uncounted.
-    public mutating func checkAfterWait(domains: [String], for caller: AgentCaller, now: Date) -> Trigger? {
+    /// Any request whose `recordedEpoch` predates an intervening `allowBurst` re-records its domain(s)
+    /// into the fresh window so a parallel burst cannot slip through uncounted.
+    public mutating func checkAfterWait(
+        domains: [String], recordedEpoch: UInt64, for caller: AgentCaller, now: Date
+    ) -> Trigger? {
         let normalized = Self.uniqueDomains(domains)
         guard !normalized.isEmpty else { return nil }
         prune(now: now)
-        let sessionKey = caller.sessionKey
-        let programKey = DenialLimiter.programKey(caller)
-        let existingCount = max(events[sessionKey]?.count ?? 0, events[programKey]?.count ?? 0)
-        if existingCount == 0 {
-            // The window was just reset by `allowBurst`: count this waking request toward the new allowance.
-            return record(domains: normalized, by: caller, now: now)
+        if currentEpoch(for: caller) > recordedEpoch {
+            return record(domains: normalized, by: caller, now: now).trigger
         }
         return currentTrigger(currentDomain: normalized.last ?? normalized[0], for: caller)
     }
 
-    /// Called when the owner approves a rate-limit prompt: clears the current burst window so the
-    /// suspended request resumes and subsequent requests get a fresh allowance of `maxRequests`.
+    /// Called when the owner approves a rate-limit prompt: advances the reset epoch and clears the
+    /// current burst window so the suspended request resumes and subsequent requests get a fresh allowance.
     public mutating func allowBurst(for caller: AgentCaller, now: Date) {
         prune(now: now)
-        events[caller.sessionKey] = []
-        events[DenialLimiter.programKey(caller)] = []
-        deniedUntil.removeValue(forKey: caller.sessionKey)
-        deniedUntil.removeValue(forKey: DenialLimiter.programKey(caller))
+        let sessionKey = caller.sessionKey
+        let programKey = DenialLimiter.programKey(caller)
+        let nextEpoch = currentEpoch(for: caller) &+ 1
+        resetEpoch[sessionKey] = nextEpoch
+        resetEpoch[programKey] = nextEpoch
+        events[sessionKey] = []
+        events[programKey] = []
+        deniedUntil.removeValue(forKey: sessionKey)
+        deniedUntil.removeValue(forKey: programKey)
     }
 
     /// Called when the owner denies a rate-limit prompt: applies a cooldown so remaining queued
@@ -86,6 +100,10 @@ public struct DomainRequestLimiter: Sendable {
         let until = now.addingTimeInterval(Self.denyCooldown)
         deniedUntil[caller.sessionKey] = until
         deniedUntil[DenialLimiter.programKey(caller)] = until
+    }
+
+    private func currentEpoch(for caller: AgentCaller) -> UInt64 {
+        max(resetEpoch[caller.sessionKey] ?? 0, resetEpoch[DenialLimiter.programKey(caller)] ?? 0)
     }
 
     private func currentTrigger(currentDomain: String, for caller: AgentCaller) -> Trigger? {

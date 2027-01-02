@@ -894,6 +894,11 @@ struct AgentSecretReviewCard: View {
                                 Text("\(who)\(fields)")
                                     .font(.system(size: 11))
                                     .foregroundStyle(secondary)
+                                if group.rows.contains(where: { model.prompt.rows[$0].tooShortToMask }) {
+                                    Text("Shorter than 6 characters: not hidden in command output.")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(risk)
+                                }
                             }
                             Spacer(minLength: 0)
                         }

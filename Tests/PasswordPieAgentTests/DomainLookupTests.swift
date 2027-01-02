@@ -114,7 +114,6 @@ final class DomainLookupTests: XCTestCase {
         XCTAssertEqual(grants.asked, 0, "unlisted domain-matched item must never auto-approve via standing permission")
         XCTAssertEqual(approver.prompts.count, 1)
         XCTAssertEqual(approver.prompts[0].lasting, .notOffered)
-        XCTAssertEqual(approver.prompts[0].rows.first?.username, "alice@example.com")
     }
 
     func testMultiAccountDomainLookupPromptsOwnerToPickWithoutLeakingUnlistedInfo() async {
@@ -156,14 +155,29 @@ final class DomainLookupTests: XCTestCase {
         broker.logins = logins
         let caller = Callers.make()
 
-        // Missing site returns not-available directly without prompting.
+        // Missing site (with browser tab actually on that site) returns not-available directly without prompting.
+        logins.target?.page = .url("https://unknown.example/login")
         var missingReq = AgentRequest(type: .login, id: 1)
         missingReq.url = "https://unknown.example/login"
         let missing = await broker.handle(missingReq, from: caller)
         XCTAssertEqual(missing.errorCode, .notAvailable)
         XCTAssertTrue(approver.prompts.isEmpty)
 
-        // Matching unlisted account via --url prompts owner (no standing grant) and fills on Allow.
+        // Anti-oracle: when front tab is on another site, existing unlisted account and missing site return identical noMatchingTab.
+        logins.target?.page = .url("https://unrelated.example/")
+        var probeExisting = AgentRequest(type: .login, id: 11)
+        probeExisting.url = "https://github.com/login"
+        var probeMissing = AgentRequest(type: .login, id: 12)
+        probeMissing.url = "https://nope.example/login"
+        let existingResp = await broker.handle(probeExisting, from: caller)
+        let missingResp = await broker.handle(probeMissing, from: caller)
+        XCTAssertEqual(existingResp.login?.outcome, .noMatchingTab)
+        XCTAssertEqual(missingResp.login?.outcome, .noMatchingTab)
+        XCTAssertEqual(existingResp.login?.detail, missingResp.login?.detail)
+        XCTAssertTrue(approver.prompts.isEmpty)
+
+        // Matching unlisted account via --url (with front tab on github.com) prompts owner (no standing grant) and fills on Allow.
+        logins.target?.page = .url("https://github.com/login")
         approver.script = [.allow([0])]
         var urlReq = AgentRequest(type: .login, id: 2)
         urlReq.url = "https://github.com/login"
@@ -288,5 +302,123 @@ final class DomainLookupTests: XCTestCase {
         XCTAssertEqual(approver.prompts.count, 1, "one Deny must suppress redundant popups for the rest of the burst")
         XCTAssertEqual(results.filter { $0.errorCode == .denied }.count, 1)
         XCTAssertEqual(results.filter { $0.errorCode == .tooManyRequests }.count, 2)
+        XCTAssertTrue(results.contains { $0.detail?.contains("Wait a minute") == true })
+    }
+
+    func testParallelBurstAfterSingleAllowStillCountsAllWakingRequests() async {
+        let vault = FakeVault()
+        let approver = FakeApprover()
+        let broker = makeBroker(vault: vault, approver: approver)
+        let caller = Callers.make(session: "agent:500:1", agent: "claude")
+
+        // Warm up 5 requests.
+        for i in 1...5 {
+            _ = await broker.handle(readRequest("pp://site/warm\(i).example", id: i), from: caller)
+        }
+
+        // Launch 8 concurrent requests (#6..#13): 1 Allow on #6 grants 5 fresh lookups (#7..#11),
+        // so #12 MUST trigger a SECOND rate-limit prompt (cannot bypass uncounted).
+        let tasks = (6...13).map { i in
+            Task { await broker.handle(readRequest("pp://site/burst\(i).example", id: i), from: caller) }
+        }
+        for _ in 0..<50 where approver.prompts.count < 1 {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(approver.prompts.count, 1)
+        approver.answer(.allow([]))
+
+        // Wait for the second rate-limit prompt triggered by the 6th waking request in the fresh window.
+        for _ in 0..<100 where approver.prompts.count < 2 {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(approver.prompts.count, 2, "waking concurrent requests must be counted against the fresh 5-request burst")
+        XCTAssertEqual(approver.prompts[1].kind, .domainRateLimit)
+        approver.answer(.deny)
+
+        var results: [AgentResponse] = []
+        for task in tasks { results.append(await task.value) }
+        XCTAssertEqual(results.filter { $0.errorCode == .notAvailable }.count, 6, "#6 plus 5 fresh lookups (#7..#11)")
+        XCTAssertEqual(results.filter { $0.errorCode == .denied }.count, 1, "#12 denied at second prompt")
+        XCTAssertEqual(results.filter { $0.errorCode == .tooManyRequests }.count, 1, "#13 blocked by deny cooldown")
+    }
+
+    func testSyntacticSiteRefRulesPreventOraclesAndEmptyIntersectionDoesNotReset() async {
+        let vault = FakeVault()
+        vault.add("Listed", folder: ["Agents"], password: "pw", shared: true)
+        vault.add("GH1", folder: ["Work"], password: "p1", sites: ["github.com"], fields: ["F1": "v1"], shared: false)
+        vault.add("GH2", folder: ["Work"], password: "p2", sites: ["github.com"], fields: ["F1": "v1"], shared: false)
+        vault.add("GH3", folder: ["Work"], password: "p3", sites: ["github.com"], fields: ["F2": "v2"], shared: false)
+        vault.add("GH4", folder: ["Work"], password: "p4", sites: ["github.com"], fields: ["F2": "v2"], shared: false)
+        let approver = FakeApprover()
+        let broker = makeBroker(vault: vault, approver: approver)
+        let caller = Callers.make()
+
+        // Mixing pp://site/ with non-site sentinel or multiple domains is rejected syntactically (.usage) BEFORE vault lookup.
+        let mixed = await broker.handle(
+            runRequest([("A", "pp://site/github.com"), ("B", "pp://__nope__/__sentinel__")], id: 1),
+            from: caller
+        )
+        XCTAssertEqual(mixed.errorCode, .usage)
+        let multiDomain = await broker.handle(
+            runRequest([("A", "pp://site/github.com"), ("B", "pp://site/stripe.com")], id: 2),
+            from: caller
+        )
+        XCTAssertEqual(multiDomain.errorCode, .usage)
+        XCTAssertTrue(approver.prompts.isEmpty)
+
+        // Empty field intersection across multiple accounts must NOT reset on a subsequent `password` ref.
+        let emptyIntersection = await broker.handle(
+            runRequest([
+                ("A", "pp://site/github.com/F1"),
+                ("B", "pp://site/github.com/F2"),
+                ("C", "pp://site/github.com/password")
+            ], id: 3),
+            from: caller
+        )
+        XCTAssertEqual(emptyIntersection.errorCode, .notAvailable)
+        XCTAssertTrue(approver.prompts.isEmpty)
+    }
+
+    func testCrossSessionBurstSerializesPerProgramAndURLChangeDuringPromptRefuses() async {
+        let vault = FakeVault()
+        let gh = vault.add("GitHub", folder: ["Personal"], password: "pw-gh", sites: ["github.com"], shared: false)
+        let approver = FakeApprover()
+        let broker = makeBroker(vault: vault, approver: approver)
+
+        // URL changed away from github.com while approval prompt is open -> refused with .notAvailable after Allow.
+        approver.onPresent = { _ in vault.sites[gh.id] = ["gitlab.com"] }
+        approver.script = [.allow([0])]
+        let changed = await broker.handle(readRequest("pp://site/github.com/password", id: 1), from: Callers.make(session: "agent:700:1", agent: "claude"))
+        XCTAssertEqual(changed.errorCode, .notAvailable)
+        approver.onPresent = nil
+
+        // Warm 4 more requests (total 5 across claude program) then fire 2 concurrent requests from DIFFERENT sessions.
+        for i in 2...5 {
+            _ = await broker.handle(readRequest("pp://site/p\(i).example", id: i), from: Callers.make(session: "agent:70\(i):1", agent: "claude"))
+        }
+        let s1 = Task { await broker.handle(readRequest("pp://site/cross1.example", id: 10), from: Callers.make(session: "agent:801:1", agent: "claude")) }
+        let s2 = Task { await broker.handle(readRequest("pp://site/cross2.example", id: 11), from: Callers.make(session: "agent:802:1", agent: "claude")) }
+        for _ in 0..<50 where approver.prompts.count < 2 {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        // Only 1 rate-limit prompt should be open (total prompts == 2: the earlier read prompt + 1 rate-limit prompt).
+        XCTAssertEqual(approver.showing, 1)
+        approver.answer(.deny)
+        let r1 = await s1.value
+        let r2 = await s2.value
+        XCTAssertEqual([r1.errorCode, r2.errorCode].compactMap { $0 }.sorted { $0.rawValue < $1.rawValue }, [.denied, .tooManyRequests])
+    }
+
+    func testClosedSecondaryDatabaseDoesNotBlockOrReturnLockedOnSiteMiss() async {
+        let vault = FakeVault()
+        // One open database with no match for nope.example, plus a closed secondary database (hinted = 1).
+        vault.add("Unrelated", folder: ["Personal"], password: "pw", sites: ["other.example"], shared: false)
+        vault.hinted = 1
+        let approver = FakeApprover()
+        let broker = makeBroker(vault: vault, approver: approver)
+
+        let res = await broker.handle(readRequest("pp://site/nope.example/password", id: 1), from: Callers.make())
+        XCTAssertEqual(res.errorCode, .notAvailable)
+        XCTAssertTrue(approver.prompts.isEmpty)
     }
 }

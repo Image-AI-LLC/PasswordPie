@@ -423,11 +423,12 @@ extension VaultSession: AgentVault {
     /// Non-trashed, non-wallet entries matching `site` across open agent-enabled databases (including items not
     /// explicitly marked Visible to Agents). Never includes wallets, the Recycle Bin, or databases whose switch is off.
     func agentItems(matchingSite site: String) -> [AgentItem] {
-        guard BrowserSite(url: site) != nil else { return [] }
+        let normalizedURL = site.contains("://") ? site : "https://\(site)"
+        guard BrowserSite(url: normalizedURL) != nil else { return [] }
         return agentFiles.flatMap { file -> [AgentItem] in
             let matched = SiteSuggestions.entries(
                 file.vault.entries.filter { !$0.trashed && !CryptoWallet.isWallet($0) },
-                pageURL: site
+                pageURL: normalizedURL
             )
             guard !matched.isEmpty else { return [] }
             let attachments = file.vault.attachmentNames(of: Set(matched.map(\.id)))
@@ -453,8 +454,8 @@ extension VaultSession: AgentVault {
         return (file, entry)
     }
 
-    func agentSiteSecret(_ item: AgentItem, field: AgentField) -> Data? {
-        guard !field.isWalletMaterial, let found = agentOpenEntry(item) else { return nil }
+    private func readSecret(from found: (file: OpenedFile, entry: VaultEntry), field: AgentField) -> Data? {
+        guard !field.isWalletMaterial else { return nil }
         let (file, entry) = (found.file, found.entry)
         switch field {
         case .attachment(let name):
@@ -466,6 +467,11 @@ extension VaultSession: AgentVault {
             if case .custom = field, !Self.agentFieldNames(entry).contains(key) { return nil }
             return Data(entry.value(for: key).utf8)
         }
+    }
+
+    func agentSiteSecret(_ item: AgentItem, field: AgentField) -> Data? {
+        guard let found = agentOpenEntry(item) else { return nil }
+        return readSecret(from: found, field: field)
     }
 
     func agentUsername(_ item: AgentItem) -> String? {
@@ -495,18 +501,8 @@ extension VaultSession: AgentVault {
     }
 
     func agentSecret(_ item: AgentItem, field: AgentField) -> Data? {
-        guard !field.isWalletMaterial, let found = agentSharedEntry(item) else { return nil }
-        let (file, entry) = (found.file, found.entry)
-        switch field {
-        case .attachment(let name):
-            return file.vault.attachment(named: name, of: entry.id)
-        case .otp:
-            return nil
-        default:
-            guard let key = field.keePassKey else { return nil }
-            if case .custom = field, !Self.agentFieldNames(entry).contains(key) { return nil }
-            return Data(entry.value(for: key).utf8)
-        }
+        guard let found = agentSharedEntry(item) else { return nil }
+        return readSecret(from: found, field: field)
     }
 
     /// A shared item's entry in its own database, for a login. Nil when it is no longer there, no longer shared, or its
