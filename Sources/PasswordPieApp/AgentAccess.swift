@@ -367,48 +367,44 @@ final class AgentAccess: ObservableObject {
     func installMCPHost(_ host: AgentMCPSetup.Host) {
         switch host.install {
         case .terminalCommand(let script, let prefix):
-            launchTerminalScript(script: script, prefix: prefix, hostName: host.name, verb: "install", prep: "in")
+            launchTerminalScript(script: script, prefix: prefix, hostName: host.name, uninstall: false)
         case .openURLOrTerminal(let url, let script, let prefix):
             if !AgentMCPSetup.prefersTerminalInstall(host.kind, home: homeDirectory), canOpenURL(url), openURL(url) {
                 let message = "Opened \(host.name) to finish installing PasswordPie."
                 installNotice = message
                 connectNotice = message
             } else {
-                launchTerminalScript(script: script, prefix: prefix, hostName: host.name, verb: "install", prep: "in")
+                launchTerminalScript(script: script, prefix: prefix, hostName: host.name, uninstall: false)
             }
         }
     }
 
     /// Launches the agent's own uninstaller script in Terminal.app so the user can cleanly remove PasswordPie.
     func uninstallMCPHost(_ host: AgentMCPSetup.Host) {
-        launchTerminalScript(
-            script: host.uninstall.script,
-            prefix: host.uninstall.prefix,
-            hostName: host.name,
-            verb: "uninstall",
-            prep: "from"
-        )
+        launchTerminalScript(script: host.uninstall.script, prefix: host.uninstall.prefix, hostName: host.name, uninstall: true)
     }
 
-    private func launchTerminalScript(script: String, prefix: String, hostName: String, verb: String, prep: String) {
+    private func launchTerminalScript(script: String, prefix: String, hostName: String, uninstall: Bool) {
         do {
             let scriptURL = try writePrivateInstallerScript(script, prefix: prefix)
             let opened = openURL(scriptURL)
             let message: String
             if opened {
-                message = "Opened Terminal to \(verb) PasswordPie \(prep) \(hostName)."
+                message = uninstall
+                    ? "Opened Terminal to uninstall PasswordPie from \(hostName)."
+                    : "Opened Terminal to install PasswordPie in \(hostName)."
             } else {
                 try? FileManager.default.removeItem(at: scriptURL)
-                message = verb == "install"
-                    ? "Could not open Terminal. Copy the command for \(hostName) instead."
-                    : "Could not open Terminal to uninstall PasswordPie from \(hostName)."
+                message = uninstall
+                    ? "Could not open Terminal to uninstall PasswordPie from \(hostName)."
+                    : "Could not open Terminal. Copy the command for \(hostName) instead."
             }
             installNotice = message
             connectNotice = message
         } catch {
-            let message = verb == "install"
-                ? "Could not prepare the installer for \(hostName). Copy the command instead."
-                : "Could not prepare the uninstaller for \(hostName)."
+            let message = uninstall
+                ? "Could not prepare the uninstaller for \(hostName)."
+                : "Could not prepare the installer for \(hostName). Copy the command instead."
             installNotice = message
             connectNotice = message
         }

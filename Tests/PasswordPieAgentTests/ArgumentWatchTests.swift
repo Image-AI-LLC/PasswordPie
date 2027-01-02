@@ -290,11 +290,16 @@ final class AgentMCPSetupTests: XCTestCase {
         XCTAssertNotNil(agyJSON["mcpServers"]?["keep"])
         XCTAssertNil(agyJSON["mcpServers"]?["passwordpie"])
 
-        // Grok Build uninstall invokes `grok mcp remove passwordpie` AND cleans ~/.cursor/mcp.json (preserving symlink & perms).
+        // Grok Build uninstall invokes `grok mcp remove passwordpie` when ~/.grok/config.toml has it AND cleans
+        // ~/.cursor/mcp.json (preserving symlink & perms), without running grok unnecessarily when TOML is absent.
         let grokLog = tmp.appendingPathComponent("grok-rm.args")
         let fakeGrok = fakeBin.appendingPathComponent("grok")
         try "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"\(grokLog.path)\"\n".write(to: fakeGrok, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeGrok.path)
+
+        let grokDir = tmp.appendingPathComponent(".grok", isDirectory: true)
+        try FileManager.default.createDirectory(at: grokDir, withIntermediateDirectories: true)
+        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
 
         let cursorDir = tmp.appendingPathComponent(".cursor", isDirectory: true)
         let realTarget = tmp.appendingPathComponent("dotfiles-mcp.json")
@@ -316,6 +321,7 @@ final class AgentMCPSetupTests: XCTestCase {
         grokProc.waitUntilExit()
         XCTAssertEqual(grokProc.terminationStatus, 0)
         XCTAssertEqual(try String(contentsOf: grokLog, encoding: .utf8).split(separator: "\n").map(String.init), ["mcp", "remove", "passwordpie"])
+        try FileManager.default.removeItem(at: grokDir.appendingPathComponent("config.toml"))
         XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: tmp))
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: cursorLink.path), realTarget.path, "symlink must be preserved")
         let realPerms = try FileManager.default.attributesOfItem(atPath: realTarget.path)[.posixPermissions] as? Int

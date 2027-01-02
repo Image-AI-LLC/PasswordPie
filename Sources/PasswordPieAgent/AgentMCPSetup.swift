@@ -262,17 +262,21 @@ public enum AgentMCPSetup {
         REMOVED=0
         FAILED=0
         GROK_CFG="${GROK_HOME:-$HOME/.grok}/config.toml"
-        if command -v grok >/dev/null 2>&1; then
-          if grok mcp remove \(serverName); then
-            REMOVED=1
+        if [ -f "$GROK_CFG" ] && grep -Eq '^[[:space:]]*\\[mcp_servers\\.("?\(serverName)"?)\\]' "$GROK_CFG"; then
+          if command -v grok >/dev/null 2>&1; then
+            if grok mcp remove \(serverName); then
+              REMOVED=1
+            else
+              FAILED=1
+            fi
+          else
+            printf '%s\\n' "Grok Build CLI ('grok') was not found in PATH."
+            printf '%s\\n' "Remove [mcp_servers.\(serverName)] from $GROK_CFG manually."
+            FAILED=1
           fi
-        elif [ -f "$GROK_CFG" ] && grep -Eq '^[[:space:]]*\\[mcp_servers\\.("?\(serverName)"?)\\]' "$GROK_CFG"; then
-          printf '%s\\n' "Grok Build CLI ('grok') was not found in PATH."
-          printf '%s\\n' "Remove [mcp_servers.\(serverName)] from $GROK_CFG manually."
-          FAILED=1
         fi
-        if remove_json_mcp_server "$HOME/.cursor/mcp.json" \(shellQuoted(serverName)); then
-          printf 'Removed %s from %s\\n' \(shellQuoted(serverName)) "$HOME/.cursor/mcp.json"
+        if remove_json_mcp_server "$HOME/.cursor/mcp.json" \(serverName); then
+          printf 'Removed %s from %s\\n' \(serverName) "$HOME/.cursor/mcp.json"
           REMOVED=1
         fi
         if [ "$FAILED" = "1" ]; then
@@ -295,7 +299,7 @@ public enum AgentMCPSetup {
       REAL_PATH="$(/bin/realpath "$CFG_PATH" 2>/dev/null || printf '%s' "$CFG_PATH")"
       OUT_TMP="$(mktemp "$(dirname "$REAL_PATH")/.passwordpie-mcp-out.XXXXXX")" || return 1
       cp -p "$REAL_PATH" "$OUT_TMP" || { rm -f "$OUT_TMP"; return 1; }
-      if /usr/bin/osascript -l JavaScript -e 'ObjC.import("Foundation");function run(a){var d=$.NSData.dataWithContentsOfFile(a[0]);if(!d)$.exit(2);var s=$.NSString.alloc.initWithDataEncoding(d,$.NSUTF8StringEncoding);if(!s)$.exit(2);var o=JSON.parse(ObjC.unwrap(s));if(!o||typeof o!=="object"||!o.mcpServers||typeof o.mcpServers!=="object"||!Object.prototype.hasOwnProperty.call(o.mcpServers,a[1]))$.exit(2);delete o.mcpServers[a[1]];return JSON.stringify(o,null,2);}' -- "$REAL_PATH" "$SRV_NAME" > "$OUT_TMP" 2>/dev/null; then
+      if /usr/bin/osascript -l JavaScript -e 'ObjC.import("Foundation");function run(a){var d=$.NSData.dataWithContentsOfFile(a[0]);if(!d)throw 0;var s=$.NSString.alloc.initWithDataEncoding(d,$.NSUTF8StringEncoding);if(!s)throw 0;var o=JSON.parse(ObjC.unwrap(s));if(!o||typeof o!=="object"||!o.mcpServers||typeof o.mcpServers!=="object"||!Object.prototype.hasOwnProperty.call(o.mcpServers,a[1]))throw 0;delete o.mcpServers[a[1]];return JSON.stringify(o,null,2);}' -- "$REAL_PATH" "$SRV_NAME" > "$OUT_TMP" 2>/dev/null; then
         mv "$OUT_TMP" "$REAL_PATH" && return 0
       fi
       rm -f "$OUT_TMP"
