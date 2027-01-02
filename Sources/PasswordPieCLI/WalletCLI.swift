@@ -92,8 +92,8 @@ enum WalletCLI: String, CaseIterable {
         let task: String
         switch self {
         case .list:
-            title = "List shared wallets"
-            task = "Lists the public details of wallets explicitly shared with agents in open databases."
+            title = "List visible wallets"
+            task = "Lists the public details of wallets visible to agents in open databases (unless hidden from agents)."
         case .address:
             title = "Show a wallet address"
             task = "Returns the wallet's public address, network, daily limit and signing status."

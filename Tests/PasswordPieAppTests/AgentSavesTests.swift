@@ -799,8 +799,10 @@ final class AgentSavesTests: XCTestCase {
         let ui = WalletTestApprover()
         service.approver = ui
         broker.wallets = service
+        XCTAssertEqual(service.sharedWallets().count, 1, "wallets in agent-enabled databases default to visible")
+        session.setWalletHiddenFromAgents(entry.id, true) { XCTAssertTrue($0) }
         XCTAssertTrue(service.sharedWallets().isEmpty)
-        session.setSharedWithAgents(entry.id, true)
+        session.setWalletHiddenFromAgents(entry.id, false) { XCTAssertTrue($0) }
         let item = try XCTUnwrap(service.sharedWallets().first)
         XCTAssertTrue(item.isWallet)
         XCTAssertFalse(item.has(.password))
@@ -1137,7 +1139,7 @@ final class AgentSavesTests: XCTestCase {
         let (_, saves) = broker(session, answer: .later)
         let result = await saves.saveNow(proposal("0000CCCC", title: "Stripe", item: stripe.id, field: .custom("API key")), in: nil)
         guard case .failed(let why) = result else { return XCTFail("\(result)") }
-        XCTAssertEqual(why, "The item is no longer in this database, or no longer shared with agents.")
+        XCTAssertEqual(why, "The item is no longer in this database, or no longer visible to agents.")
         XCTAssertEqual(try Data(contentsOf: database), before, "the file is as it was")
         XCTAssertNil(AgentProposals(customData: try onDisk().customData).all.first, "no record either")
         XCTAssertNil(session.agentCustomData?[AgentProposals.customDataKey], "nor in memory")

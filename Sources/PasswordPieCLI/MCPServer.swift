@@ -326,7 +326,7 @@ final class MCPServer: @unchecked Sendable {
         try input.done()
         if let ref { try Input.check(reference: ref) }
         guard ref != nil || url != nil else {
-            throw Refusal(.usage, detail: "ref or url is required: the item to log in with, or the page to be offered the shared items for.")
+            throw Refusal(.usage, detail: "ref or url is required: the item to log in with, or the page to be offered the visible items for.")
         }
         if let browser, AgentBrowserName(rawValue: browser) == nil { throw Refusal(.usage, detail: "browser must be chrome or safari.") }
         var request = request(.login)
@@ -550,12 +550,12 @@ final class MCPServer: @unchecked Sendable {
     static let instructions = """
     PasswordPie keeps the owner's passwords and keys on this Mac. Use passwordpie_run to run a command with secrets: \
     PasswordPie gives the values to the command, not to you, and conceals them in its output. passwordpie_list shows \
-    what the owner shared with agents. To sign in on a website in the owner's browser, open its sign-in page and use \
+    what the owner made visible to agents. To sign in on a website in the owner's browser, open its sign-in page and use \
     passwordpie_login: PasswordPie fills the form, and you never see the password. When you create a key or token, \
     save it with passwordpie_save, which runs the command that prints it and hands the output to PasswordPie, rather \
     than printing it or writing it to a file: the owner is shown the command and where its output goes, and approves \
     with Touch ID before it runs. Each use and each save asks the owner, who approves with Touch ID. \
-    For shared wallets use passwordpie_wallet_list, passwordpie_wallet_address, passwordpie_wallet_log and \
+    For visible wallets use passwordpie_wallet_list, passwordpie_wallet_address, passwordpie_wallet_log and \
     passwordpie_wallet_sign. Never request a wallet password, private key or seed phrase. \
     \(AgentConstants.mcpGuidance)
     """
@@ -573,12 +573,12 @@ final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "passwordpie_list",
-                "title": "List shared secrets",
-                "description": "The items the owner shared with agents: their references (pp://…), titles, folders, field and attachment names, and whether a standing permission covers this agent and project. Never a value. Use a reference from here in passwordpie_run." + guidance,
+                "title": "List visible secrets",
+                "description": "The items visible to agents: their references (pp://…), titles, folders, field and attachment names, and whether a standing permission covers this agent and project. Never a value. Use a reference from here in passwordpie_run." + guidance,
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "query": ["type": "string", "description": "Words to match in titles, folders, fields and attachments. Leave out to list everything shared."],
+                        "query": ["type": "string", "description": "Words to match in titles, folders, fields and attachments. Leave out to list everything visible."],
                         "cwd": ["type": "string", "description": "The absolute path of the project folder you work in."],
                     ],
                     "required": ["cwd"],
@@ -626,7 +626,7 @@ final class MCPServer: @unchecked Sendable {
             [
                 "name": "passwordpie_save",
                 "title": "Save a new secret",
-                "description": "Saves a key or token you created into PasswordPie without it passing through this conversation. The owner is shown `command` (an argument array, run without a shell; [\"sh\", \"-c\", \"…\"] for a pipeline), the folder it runs in, and where its output goes, and approves with Touch ID before anything runs; rejected, or not answered in 2 minutes, means it did not run. Once approved it runs in `cwd`, and what it prints on standard output (one line break at the end dropped; at most 64 KiB) is saved to `ref` with no second question. Nothing runs while PasswordPie is locked, or when it would refuse the save (a reference it cannot save to, a command longer than 400 characters as shown, too many saves already waiting). The owner never sees the value. A shared item at that place is changed and its old value kept in its history; else a new item is made, shared with agents: with three parts or more the last part of ref is the field (pp://Agents/Stripe/API key), with two the item's password. The result has `outcome` (saved, or pending: the owner answers later in PasswordPie, and passwordpie_status lists it), `proposal`, the item's `ref` when saved, the exit code and the command's standard error with the value concealed. Never the value. Do not print the value yourself first." + guidance,
+                "description": "Saves a key or token you created into PasswordPie without it passing through this conversation. The owner is shown `command` (an argument array, run without a shell; [\"sh\", \"-c\", \"…\"] for a pipeline), the folder it runs in, and where its output goes, and approves with Touch ID before anything runs; rejected, or not answered in 2 minutes, means it did not run. Once approved it runs in `cwd`, and what it prints on standard output (one line break at the end dropped; at most 64 KiB) is saved to `ref` with no second question. Nothing runs while PasswordPie is locked, or when it would refuse the save (a reference it cannot save to, a command longer than 400 characters as shown, too many saves already waiting). The owner never sees the value. A visible item at that place is changed and its old value kept in its history; else a new item is made, visible to agents: with three parts or more the last part of ref is the field (pp://Agents/Stripe/API key), with two the item's password. The result has `outcome` (saved, or pending: the owner answers later in PasswordPie, and passwordpie_status lists it), `proposal`, the item's `ref` when saved, the exit code and the command's standard error with the value concealed. Never the value. Do not print the value yourself first." + guidance,
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -648,8 +648,8 @@ final class MCPServer: @unchecked Sendable {
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "ref": ["type": "string", "description": "The item to log in with: pp://<folder>/<item> or pp://id/<UUID> (no field). Leave out to be offered the shared items for url's site."],
-                        "url": ["type": "string", "description": "The sign-in page's address. Without ref, the owner picks among the shared items for its site."],
+                        "ref": ["type": "string", "description": "The item to log in with: pp://<folder>/<item> or pp://id/<UUID> (no field). Leave out to be offered the visible items for url's site."],
+                        "url": ["type": "string", "description": "The sign-in page's address. Without ref, the owner picks among the visible items for its site."],
                         "submit": ["type": "boolean", "description": "Also press the form's own button after filling it. Default false."],
                         "browser": ["type": "string", "enum": ["chrome", "safari"], "description": "Which browser. Leave out for the one whose PasswordPie extension is connected."],
                         "reason": ["type": "string", "description": "Why, in a few words, for the owner's approval window."],

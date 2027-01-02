@@ -143,7 +143,7 @@ extension WalletBrokerTests {
                 XCTAssertEqual(unshared, absent)
                 let detail = try XCTUnwrap(unshared.detail)
                 XCTAssertTrue(detail.contains(list))
-                XCTAssertTrue(detail.contains("its Share with Agents switch"))
+                XCTAssertTrue(detail.contains("not hidden from agents"))
                 XCTAssertFalse(detail.contains("folder"))
             }
         }

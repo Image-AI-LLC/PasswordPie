@@ -517,6 +517,10 @@ final class AgentsDatabaseTests: XCTestCase {
         let wallet = try CryptoWallet(address: "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", network: "Polygon")
         wallet.write(into: &entry, keystore: "not used for public reads")
         session.changeDatabase(at: session.databaseURL.path) { $0.entries.append(entry); return true }
+        let hid: Bool = await withCheckedContinuation { done in
+            session.setWalletHiddenFromAgents(entry.id, true) { done.resume(returning: $0) }
+        }
+        XCTAssertTrue(hid)
         await share(session, "Bank", in: "Personal.kdbx")
         let (access, windows) = try access(session) { _ in }
         let unrelated = Task { await access.broker.handle(try self.use("pp://Personal/Bank"), from: self.caller) }

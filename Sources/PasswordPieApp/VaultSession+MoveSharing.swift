@@ -10,8 +10,14 @@ extension VaultSession {
     /// agents may use the source: ticks in a database whose switch is off do not become a share somewhere else.
     static func movedSharing(_ id: UUID, from source: Vault, into customData: [String: String]) -> (agents: MoveAgents, onItsOwn: Bool) {
         let entry = source.entries.first { $0.id == id && !$0.trashed }
-        // Wallet access never follows a folder or a transfer to another database.
-        if let entry, CryptoWallet.isWallet(entry) { return (.notShared, false) }
+        // Wallet visibility never follows a folder or a transfer from a database where it was not visible.
+        if let entry, CryptoWallet.isWallet(entry) {
+            let allowed = AgentDatabaseAccess(customData: customData).enabled
+            guard allowed else { return (.notAllowed(folder: nil), false) }
+            let wasVisible = AgentDatabaseAccess(customData: source.customData).enabled
+                && AgentSharing(customData: source.customData).allowsWallet(entry)
+            return wasVisible ? (.sharedThere, true) : (.notShared, false)
+        }
         let wasShared = AgentDatabaseAccess(customData: source.customData).enabled
             && (entry.map(AgentSharing(customData: source.customData).covers) ?? false)
         let allowed = AgentDatabaseAccess(customData: customData).enabled
@@ -21,13 +27,28 @@ extension VaultSession {
         return wasShared ? (.sharedThere, true) : (.notShared, false)
     }
 
-    /// The destination's sharing for the arriving item: shared on its own exactly when `movedSharing` says so. A record of
-    /// its own that says otherwise (left from before) is changed, so it arrives as the window said. Nothing is written
-    /// when nothing changes, and a sharing record this version cannot read is left alone.
+    /// The destination's visibility for the arriving item: matches what `movedSharing` says. For a wallet arriving
+    /// hidden (moved from a non-agent database or hidden in the source), records an explicit hide tombstone.
+    /// Nothing is written when nothing changes, and a record this version cannot read is left alone.
     static func settleArrivingSharing(_ id: UUID, from source: Vault, into customData: inout [String: String], now: Date) {
+        let entry = source.entries.first { $0.id == id && !$0.trashed }
+        if let entry, CryptoWallet.isWallet(entry) {
+            let decision = movedSharing(id, from: source, into: customData)
+            var sharing = AgentSharing(customData: customData)
+            guard !sharing.unreadable else { return }
+            let shouldHide: Bool
+            switch decision.agents {
+            case .sharedThere: shouldHide = false
+            case .notShared, .notAllowed, .sharedByFolder: shouldHide = true
+            }
+            guard sharing.isWalletHidden(id: id) != shouldHide else { return }
+            sharing.setWalletHidden(id, hidden: shouldHide, at: now)
+            sharing.write(into: &customData)
+            return
+        }
         let onItsOwn = movedSharing(id, from: source, into: customData).onItsOwn
         var sharing = AgentSharing(customData: customData)
-        guard sharing.items.contains(id) != onItsOwn else { return }
+        guard !sharing.unreadable, sharing.items.contains(id) != onItsOwn else { return }
         sharing.set(item: id, shared: onItsOwn, at: now)
         sharing.write(into: &customData)
     }

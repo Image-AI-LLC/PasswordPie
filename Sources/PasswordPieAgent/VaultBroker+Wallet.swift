@@ -37,8 +37,8 @@ extension VaultBroker {
             answer = .error(code, id: request.id)
             if code == .notAvailable {
                 let list = request.client == "mcp" ? "passwordpie_wallet_list" : "`passwordpie wallet list`"
-                answer.detail = "No shared wallet matches that reference. Check the reference with \(list). "
-                    + "If the wallet exists, ask the owner to open it in PasswordPie and turn on its Share with Agents switch."
+                answer.detail = "No visible wallet matches that reference. Check the reference with \(list). "
+                    + "If the wallet exists, ask the owner to make sure its database is enabled for agents and the wallet is not hidden from agents in PasswordPie."
             } else if code == .accessOff, isEnabled(), !isWalletPaymentsEnabled() {
                 answer.detail = "Crypto payment requests are off. Ask the owner to turn on Allow agents to request crypto payments in PasswordPie > Preferences > Agents."
             } else if code == .appUnavailable {

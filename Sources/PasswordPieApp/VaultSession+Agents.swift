@@ -339,11 +339,14 @@ extension VaultSession: AgentVault {
         let entry: VaultEntry
         let wallet: CryptoWallet
         let databaseEnabled: Bool
-        let shared: Bool
+        /// True when the wallet is explicitly hidden from agents (or its database's sharing record is unreadable).
+        let hidden: Bool
+        /// True when agents can see this wallet (database enabled and not hidden).
+        var visible: Bool { databaseEnabled && !hidden }
         let quickSignReady: Bool
     }
 
-    /// Every non-trashed crypto wallet across open databases, shared-and-active first.
+    /// Every non-trashed crypto wallet across open databases, visible-and-active first.
     func agentWallets() -> [AgentWalletItem] {
         guard !locked else { return [] }
         var items: [AgentWalletItem] = []
@@ -351,7 +354,7 @@ extension VaultSession: AgentVault {
             guard let wallet = try? CryptoWallet(entry: entry),
                   let path = listPaths[entry.id] else { continue }
             let dbEnabled = agentsMayUse(path)
-            let shared = dbEnabled && isSharedWithAgents(entry.id)
+            let hidden = isWalletHiddenFromAgents(entry.id)
             let quickSignReady = wallet.quickSign && !wallet.paused && (walletService?.quickSign?.available(
                 address: wallet.address,
                 keystore: entry.value(for: CryptoWallet.keystoreKey)
@@ -362,14 +365,14 @@ extension VaultSession: AgentVault {
                 entry: entry,
                 wallet: wallet,
                 databaseEnabled: dbEnabled,
-                shared: shared,
+                hidden: hidden,
                 quickSignReady: quickSignReady
             ))
         }
         return items.sorted { lhs, rhs in
             func rank(_ item: AgentWalletItem) -> Int {
-                if item.shared && !item.wallet.paused { return 0 }
-                if item.shared { return 1 }
+                if item.visible && !item.wallet.paused { return 0 }
+                if item.visible { return 1 }
                 if item.databaseEnabled { return 2 }
                 return 3
             }
@@ -380,10 +383,11 @@ extension VaultSession: AgentVault {
     }
 
     /// Deliberately separate from agentSharedItems: a wallet has no login, attachments or deliverable fields.
+    /// Wallets in open agent-enabled databases are visible by default unless explicitly hidden.
     func sharedWalletItems() -> [AgentItem] {
         agentFiles.flatMap { file in
             let sharing = AgentSharing(customData: file.vault.customData)
-            return file.vault.entries.filter(sharing.explicitlySharesWallet).map {
+            return file.vault.entries.filter(sharing.allowsWallet).map {
                 AgentItem(id: $0.id, database: file.url.path, folder: $0.groupPath, title: $0.title, fields: [], attachments: [], isWallet: true)
             }
         }
@@ -393,7 +397,7 @@ extension VaultSession: AgentVault {
         guard !locked, let file = agentFile(item.database) else { return nil }
         let live = file.vault.entries.filter { $0.id == item.id && !$0.trashed }
         guard live.count == 1, let entry = live.first, entry.title == item.title, entry.groupPath == item.folder,
-              AgentSharing(customData: file.vault.customData).explicitlySharesWallet(entry) else { return nil }
+              AgentSharing(customData: file.vault.customData).allowsWallet(entry) else { return nil }
         return entry
     }
 
@@ -489,39 +493,80 @@ extension VaultSession: AgentVault {
     /// switch is off).
     func canShareWithAgents(_ listID: UUID) -> Bool { agentStoredID(listID) != nil }
 
-    /// Shared on its own or through its folder, in the database that holds it.
+    /// Visible to agents on its own or through its folder (for wallets: visible unless hidden), in the database that holds it.
     func isSharedWithAgents(_ listID: UUID) -> Bool {
         guard let stored = agentStoredEntry(listID) else { return false }
         let sharing = agentSharing(in: stored.path)
-        return sharing.covers(stored.entry) || sharing.explicitlySharesWallet(stored.entry)
+        return sharing.covers(stored.entry) || sharing.allowsWallet(stored.entry)
     }
 
-    /// The shared folder an item is in, when that is why it is shared.
+    /// True when this wallet is explicitly hidden from agents (or its database's sharing record is unreadable).
+    func isWalletHiddenFromAgents(_ listID: UUID) -> Bool {
+        guard let path = listPaths[listID],
+              let file = openedFiles.first(where: { $0.url.path == path }) else { return true }
+        let storedID = listOrigins[listID] ?? listID
+        guard let entry = file.vault.entries.first(where: { $0.id == storedID }),
+              CryptoWallet.isWallet(entry) else { return true }
+        return AgentSharing(customData: file.vault.customData).isWalletHidden(entry)
+    }
+
+    /// Enrolls a wallet's address in this Mac's local signing ledger (e.g. for a wallet synced from another Mac).
+    @discardableResult
+    func enrollWallet(_ listID: UUID) -> Bool {
+        guard !locked, let entry = storedEntry(listID), CryptoWallet.isWallet(entry),
+              let wallet = try? CryptoWallet(entry: entry),
+              let service = walletService else { return false }
+        do {
+            try service.enroll(wallet.address)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Hides or shows a wallet for agents in the database that holds it.
+    func setWalletHiddenFromAgents(_ listID: UUID, _ hidden: Bool, then done: @escaping (Bool) -> Void = { _ in }) {
+        setSharedWithAgents(listID, !hidden, then: done)
+    }
+
+    /// The visible folder an item is in, when that is why it is visible to agents.
     func agentSharedFolder(of listID: UUID) -> [String]? {
         guard let stored = agentStoredEntry(listID) else { return nil }
         guard !CryptoWallet.isWallet(stored.entry) else { return nil }
         return agentSharing(in: stored.path).folderCovering(stored.entry.groupPath)
     }
 
-    /// Shares or unshares an item in the database that holds it: one write of that file, and of no other.
+    /// Marks an item visible or hidden for agents in the database that holds it: one write of that file, and of no other.
     func setSharedWithAgents(_ listID: UUID, _ shared: Bool, then done: @escaping (Bool) -> Void = { _ in }) {
         guard let stored = agentStoredID(listID) else { return done(false) }
-        var expectedWalletAddress: String?
-        if shared, let entry = storedEntry(listID), CryptoWallet.isWallet(entry) {
-            guard !agentSharing(in: stored.path).items.contains(stored.id),
-                  let wallet = try? CryptoWallet(entry: entry),
-                  let service = walletService else { return done(false) }
-            do { try service.enroll(wallet.address) }
-            catch { return done(false) }
-            expectedWalletAddress = wallet.address
+        if let entry = storedEntry(listID), CryptoWallet.isWallet(entry) {
+            var expectedWalletAddress: String?
+            if shared {
+                guard let wallet = try? CryptoWallet(entry: entry),
+                      let service = walletService else { return done(false) }
+                do { try service.enroll(wallet.address) }
+                catch { return done(false) }
+                expectedWalletAddress = wallet.address
+                let sharing = agentSharing(in: stored.path)
+                guard !sharing.unreadable else { return done(false) }
+                if !sharing.isWalletHidden(id: stored.id) {
+                    return done(true)
+                }
+            }
+            changeAgentSharing(in: stored.path, guardVault: { vault in
+                let live = vault.entries.filter { $0.id == stored.id && !$0.trashed }
+                guard live.count == 1, let entry = live.first, CryptoWallet.isWallet(entry) else { return false }
+                if let expectedWalletAddress {
+                    return (try? CryptoWallet(entry: entry).address) == expectedWalletAddress
+                }
+                return true
+            }, { $0.setWalletHidden(stored.id, hidden: !shared) }, then: done)
+            return
         }
         changeAgentSharing(in: stored.path, guardVault: { vault in
             guard shared else { return true }
             let live = vault.entries.filter { $0.id == stored.id && !$0.trashed }
             guard live.count == 1, let entry = live.first else { return false }
-            if let expectedWalletAddress {
-                return (try? CryptoWallet(entry: entry).address) == expectedWalletAddress
-            }
             return !CryptoWallet.isWallet(entry)
         }, { $0.set(item: stored.id, shared: shared) }, then: done)
     }
@@ -560,6 +605,7 @@ extension VaultSession: AgentVault {
             guard AgentDatabaseAccess(customData: vault.customData).enabled else { return false }
             if let guardVault, !guardVault(vault) { return false }
             var sharing = AgentSharing(customData: vault.customData)
+            guard !sharing.unreadable else { return false }
             let before = sharing
             change(&sharing)
             guard sharing != before else { return false }

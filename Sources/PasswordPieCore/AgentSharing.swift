@@ -1,26 +1,32 @@
 import Foundation
 
 #if PP_DIRECT
-/// What agents may ask for in one database: items, and folders (with what is in them now, later, and in their
-/// subfolders). Agents see nothing by default. Kept in the database's own custom data, under the master key and moving
-/// with the file, never in the app's preferences, so an agent that writes preferences (`defaults write`) cannot widen
-/// it. See docs/AGENTS.md, "Sharing".
+/// What agents may see and ask for in one database: items and folders (with what is in them now, later, and in their
+/// subfolders). Ordinary items are hidden by default; crypto wallets are visible by default unless explicitly hidden.
+/// Kept in the database's own custom data, under the master key and moving with the file, never in the app's
+/// preferences, so an agent that writes preferences (`defaults write`) cannot widen it. See docs/AGENTS.md.
 public struct AgentSharing: Equatable, Sendable {
     public static let customDataKey = AgentSharingRecord.customDataKey
 
-    /// Items by their KeePass UUID.
+    /// Items explicitly marked visible by their KeePass UUID.
     public private(set) var items: Set<UUID> = []
-    /// Folders by their group path below the root group.
+    /// Folders marked visible by their group path below the root group.
     public private(set) var folders: [[String]] = []
-    /// When each item and folder was shared or unshared. What was unshared stays here, so that merging an older copy of
-    /// the file from another Mac cannot share it again (`AgentSharingRecord.merged`).
+    /// True when `customData` contains a record this version cannot decode; fails closed for every item and wallet.
+    public private(set) var unreadable = false
+    /// When each item and folder was made visible or hidden. Hidden tombstones stay here so that merging an older
+    /// copy of the file from another Mac cannot expose an item or wallet again (`AgentSharingRecord.merged`).
     private var states: [AgentSharingRecord.Key: AgentSharingRecord.State] = [:]
 
     public init() {}
 
-    /// What `customData` says; nothing when it says nothing readable.
+    /// What `customData` says; fails closed when a present record cannot be decoded.
     public init(customData: [String: String]) {
-        guard let stored = AgentSharingRecord(text: customData[Self.customDataKey]) else { return }
+        guard let raw = customData[Self.customDataKey] else { return }
+        guard let stored = AgentSharingRecord(text: raw) else {
+            unreadable = true
+            return
+        }
         states = stored.states
         for (key, state) in states where state.shared {
             switch key {
@@ -31,11 +37,12 @@ public struct AgentSharing: Equatable, Sendable {
         folders.sort { $0.lexicographicallyPrecedes($1) }
     }
 
-    /// True when nothing is shared.
+    /// True when no ordinary item or folder is marked visible.
     public var isEmpty: Bool { items.isEmpty && folders.isEmpty }
 
-    /// Writes this into `customData`, or removes the key when nothing is shared and nothing was ever unshared.
+    /// Writes this into `customData`, or removes the key when no decisions exist. Never overwrites an unreadable record.
     public func write(into customData: inout [String: String]) {
+        guard !unreadable else { return }
         guard !states.isEmpty else {
             customData[Self.customDataKey] = nil
             return
@@ -43,32 +50,60 @@ public struct AgentSharing: Equatable, Sendable {
         customData[Self.customDataKey] = AgentSharingRecord(states: states).text
     }
 
-    /// True for an item an agent may ask for. The Recycle Bin never counts.
+    /// True for an ordinary item visible to agents. The Recycle Bin and wallets never count here.
     public func covers(_ entry: VaultEntry) -> Bool {
-        guard !entry.trashed, !CryptoWallet.isWallet(entry) else { return false }
+        guard !unreadable, !entry.trashed, !CryptoWallet.isWallet(entry) else { return false }
         return items.contains(entry.id) || folderCovering(entry.groupPath) != nil
     }
 
-    /// A wallet can only be shared individually, and only via the address and signing protocol.
-    public func explicitlySharesWallet(_ entry: VaultEntry) -> Bool {
-        !entry.trashed && items.contains(entry.id) && CryptoWallet.isWallet(entry)
+    /// True when a wallet is explicitly hidden from agents (or the record is unreadable).
+    public func isWalletHidden(id: UUID) -> Bool {
+        unreadable || states[.item(id)]?.shared == false
     }
 
-    /// The shared folder that `path` is in, or is.
+    /// True when a wallet entry is hidden from agents, trashed, or the record is unreadable.
+    public func isWalletHidden(_ entry: VaultEntry) -> Bool {
+        guard !entry.trashed, CryptoWallet.isWallet(entry) else { return true }
+        return isWalletHidden(id: entry.id)
+    }
+
+    /// Wallets in an agent-enabled database are visible to agents by default unless hidden (or the record is unreadable).
+    /// Folder visibility never applies to wallets, and wallets are only accessed via the wallet protocol.
+    public func allowsWallet(_ entry: VaultEntry) -> Bool {
+        !unreadable && !entry.trashed && CryptoWallet.isWallet(entry) && states[.item(entry.id)]?.shared != false
+    }
+
+    /// The visible folder that `path` is in, or is.
     public func folderCovering(_ path: [String]) -> [String]? {
-        folders.first { path.count >= $0.count && Array(path.prefix($0.count)) == $0 }
+        guard !unreadable else { return nil }
+        return folders.first { path.count >= $0.count && Array(path.prefix($0.count)) == $0 }
     }
 
-    public func isShared(folder path: [String]) -> Bool { folders.contains(path) }
+    public func isShared(folder path: [String]) -> Bool { !unreadable && folders.contains(path) }
 
     public mutating func set(item id: UUID, shared: Bool, at now: Date = Date()) {
-        guard items.contains(id) != shared else { return }
+        guard !unreadable, items.contains(id) != shared else { return }
         if shared { items.insert(id) } else { items.remove(id) }
         note(.item(id), shared: shared, at: now)
     }
 
+    /// Hides or shows a wallet for agents. Hiding always records a tombstone (`shared: false`), even when the wallet
+    /// has never been listed before, so multi-Mac merges keep it hidden.
+    public mutating func setWalletHidden(_ id: UUID, hidden: Bool, at now: Date = Date()) {
+        guard !unreadable else { return }
+        if hidden {
+            guard states[.item(id)]?.shared != false else { return }
+            items.remove(id)
+            note(.item(id), shared: false, at: now)
+        } else {
+            guard states[.item(id)]?.shared == false else { return }
+            items.insert(id)
+            note(.item(id), shared: true, at: now)
+        }
+    }
+
     public mutating func set(folder path: [String], shared: Bool, at now: Date = Date()) {
-        guard !path.isEmpty, folders.contains(path) != shared else { return }
+        guard !unreadable, !path.isEmpty, folders.contains(path) != shared else { return }
         folders.removeAll { $0 == path }
         if shared {
             folders.append(path)

@@ -60,7 +60,7 @@ final class AgentRequestDialogModel: ObservableObject {
     /// An item it asks for is missing here: only Reject.
     var itemMissing: Bool { review.rows == nil }
 
-    static let itemMissingLine = "A secret it asks for is not in this Mac's copy of the database, or is no longer shared with agents."
+    static let itemMissingLine = "A secret it asks for is not in this Mac's copy of the database, or is no longer visible to agents."
 
     /// "Allow Once", "Allow for 7 days".
     static func title(_ length: AgentRequestLength) -> String {

@@ -120,8 +120,25 @@ struct WalletDetails: View {
                 .popover(isPresented: $showLog) { log }
             }.padding(.top, 22)
             if records.isEmpty {
-                Text(today == nil ? "Signing unavailable. Check this Mac’s ledger or share the wallet again to set it up." : "No signatures on this Mac yet.")
-                    .foregroundStyle(secondary).font(.caption).padding(.top, 10)
+                if today == nil {
+                    HStack(spacing: 8) {
+                        Text("Signing unavailable on this Mac. Check this Mac’s ledger or set it up.")
+                            .foregroundStyle(secondary).font(.caption)
+                        if enabled, !session.isWalletHiddenFromAgents(id) {
+                            Spacer(minLength: 4)
+                            Button("Set up") {
+                                error = session.enrollWallet(id)
+                                    ? nil
+                                    : "Couldn’t open the local signing ledger. Check this Mac’s storage."
+                                refresh(wallet)
+                            }
+                            .controlSize(.small)
+                        }
+                    }.padding(.top, 10)
+                } else {
+                    Text("No signatures on this Mac yet.")
+                        .foregroundStyle(secondary).font(.caption).padding(.top, 10)
+                }
             }
             ForEach(Array(records.prefix(2).enumerated()), id: \.offset) { _, record in
                 HStack(spacing: 12) {
@@ -133,15 +150,16 @@ struct WalletDetails: View {
                 }.lineLimit(1).font(.system(size: 12)).padding(.top, 9)
             }
             Divider().padding(.vertical, 15)
+            let hidden = session.isWalletHiddenFromAgents(id)
             HStack {
-                Toggle("Share with Agents", isOn: Binding(get: { session.isSharedWithAgents(id) }, set: { shared in
+                Toggle("Hide from Agents", isOn: Binding(get: { hidden }, set: { shouldHide in
                     busy = true
-                    session.setSharedWithAgents(id, shared) { saved in
+                    session.setWalletHiddenFromAgents(id, shouldHide) { saved in
                         busy = false
                         refresh(wallet)
-                        error = saved ? nil : shared && today == nil
+                        error = saved ? nil : !shouldHide && today == nil
                             ? "Couldn’t open the local signing ledger. Check this Mac’s storage."
-                            : "Couldn’t update sharing."
+                            : "Couldn’t update agent visibility."
                     }
                 }))
                 .toggleStyle(.checkbox).tint(QuickPalette.selectionFill).disabled(!enabled || busy)
@@ -155,8 +173,9 @@ struct WalletDetails: View {
                 .controlSize(.small).disabled(busy)
             }
             Text(!enabled ? "Agent access is off for this database." :
+                    hidden ? "Hidden from agents · Agents cannot see this wallet or request payments" :
                     wallet.paused ? "Signing paused · Wallet password required to resume" :
-                    today == nil ? "Local signing ledger unavailable." : "Signing enabled · Approval required each time")
+                    today == nil ? "Local signing ledger not set up on this Mac." : "Visible to agents · Approval required each time")
                 .font(.system(size: 11)).foregroundStyle(secondary).padding(.top, 6)
             if let error { Text(error).font(.caption).foregroundStyle(Palette.error(dark: dark)) }
         }

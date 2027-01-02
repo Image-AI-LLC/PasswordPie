@@ -168,7 +168,7 @@ final class CommandLineToolTests: XCTestCase {
             XCTAssertEqual(absent.code, unshared.code)
             XCTAssertEqual(unshared.err, absent.err)
             XCTAssertTrue(unshared.err.contains("passwordpie wallet list"))
-            XCTAssertTrue(unshared.err.contains("Share with Agents"))
+            XCTAssertTrue(unshared.err.contains("not hidden from agents"))
             XCTAssertFalse(unshared.err.contains("passwordpie list"))
             XCTAssertFalse(unshared.err.contains("folder"))
             XCTAssertTrue(unshared.out.isEmpty && absent.out.isEmpty)
@@ -624,7 +624,7 @@ final class CommandLineToolTests: XCTestCase {
 
         """)
         XCTAssertTrue(differs.err.contains("Do not delete the files yet."), differs.err)
-        XCTAssertTrue(differs.err.contains("not imported, or not shared with agents"), differs.err)
+        XCTAssertTrue(differs.err.contains("not imported, or not visible to agents"), differs.err)
         let keys = folder.appendingPathComponent("keys").resolvingSymlinksInPath().path
         XCTAssertEqual(folders.asked, [keys, keys], "read for the window, and again once the owner allowed")
         XCTAssertEqual(approver.prompts.last?.kind, .check)
@@ -719,7 +719,7 @@ final class CommandLineToolTests: XCTestCase {
           GOOGLE_PROJECT=pp://google/work/GOOGLE_PROJECT
 
         """)
-        XCTAssertTrue(shown.err.contains("in no item shared with agents: UNSHARED_KEY."), shown.err)
+        XCTAssertTrue(shown.err.contains("in no item visible to agents: UNSHARED_KEY."), shown.err)
         XCTAssertTrue(shown.err.contains("not found in the code, so left out: STRIPE_ACCOUNT."), shown.err)
         XCTAssertTrue(shown.err.contains("nothing was written. Run it again with --write to write .env.work.pp."), shown.err)
         XCTAssertFalse(FileManager.default.fileExists(atPath: written.path), "shown before it is written")
