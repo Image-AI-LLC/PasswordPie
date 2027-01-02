@@ -45,6 +45,7 @@ final class AgentRequestInboxTests: XCTestCase {
         id: UUID = UUID(),
         agent: String = "Claude Code",
         signature: String = "Signed by Anthropic PBC",
+        isVerified: Bool = true,
         title: String = "Stripe Production API Key",
         envVar: String = "STRIPE_SECRET_KEY",
         reason: String? = "Run the billing integration tests against staging.",
@@ -76,7 +77,8 @@ final class AgentRequestInboxTests: XCTestCase {
             reason: reason,
             rows: [row],
             lasting: raw ? .notOffered : .offered,
-            via: "MCP server"
+            via: "MCP server",
+            isVerified: isVerified
         )
         let lasting = AgentLastingOptions(
             hasPremium: { true },
@@ -323,13 +325,23 @@ final class AgentRequestInboxTests: XCTestCase {
         XCTAssertFalse(coalescedJoined.contains("USDC"))
         XCTAssertFalse(coalescedJoined.contains("0x71C9"))
 
-        // Untrusted unsigned unknown caller falls back to "Local agent".
+        // Untrusted unsigned callers (including path-substring spoofs and unsigned binaries named "Claude Code")
+        // must always fall back to "Local agent" in system notifications.
         inbox.remove(secret.id)
         inbox.remove(wallet.prompt.id)
         XCTAssertTrue(mock.removedIdentifiers.contains(AgentNotificationPayload.liveIdentifier))
 
-        let untrusted = Self.makeSecretModel(agent: "MaliciousBinary --steal", signature: "not signed")
-        inbox.enqueueSecret(untrusted, deadline: now.addingTimeInterval(120))
+        let spoofedPath = Self.makeSecretModel(
+            agent: "Claude Code",
+            signature: "runs on python3: /tmp/signed by Anthropic/evil.py",
+            isVerified: false
+        )
+        inbox.enqueueSecret(spoofedPath, deadline: now.addingTimeInterval(120))
+        XCTAssertEqual(mock.delivered.last?.subtitle, "Local agent")
+
+        let unsignedWallet = try Self.makeWalletModel(agent: "Codex", signed: false)
+        inbox.remove(spoofedPath.id)
+        inbox.enqueueWallet(unsignedWallet, deadline: now.addingTimeInterval(120))
         XCTAssertEqual(mock.delivered.last?.subtitle, "Local agent")
     }
 
@@ -361,6 +373,44 @@ final class AgentRequestInboxTests: XCTestCase {
         XCTAssertNil(inbox.selectedID)
         XCTAssertEqual(inbox.expiredNotice, "This request has expired.")
         XCTAssertTrue(inbox.panelVisible)
+
+        // A newly arriving third request must NOT silently overwrite the active expiration notice under the user's cursor.
+        let third = Self.makeSecretModel()
+        inbox.enqueueSecret(third, deadline: now.addingTimeInterval(120))
+        XCTAssertNil(inbox.selectedID)
+        XCTAssertEqual(inbox.expiredNotice, "This request has expired.")
+
+        // Vault lock clears the expiration notice and closes the panel.
+        inbox.clearForVaultLock()
+        XCTAssertNil(inbox.expiredNotice)
+        XCTAssertFalse(inbox.panelVisible)
+    }
+
+    func testExternalWalletTouchIDBlocksSelectionCollapseAndNotificationPivot() throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let inbox = AgentRequestInbox(notifications: MockNotificationCenter(), mode: { .systemNotification }, clock: { now })
+        let first = Self.makeSecretModel()
+        let second = try Self.makeWalletModel()
+        inbox.enqueueSecret(first, deadline: now.addingTimeInterval(100))
+        inbox.enqueueWallet(second, deadline: now.addingTimeInterval(120))
+        inbox.openFromBadge()
+
+        let walletID = second.prompt.id
+        inbox.setExternalAuthenticating(walletID, active: true)
+        XCTAssertTrue(inbox.isAuthenticating)
+
+        // Notification clicks, tab switches, and collapse must all be blocked while wallet Touch ID is active.
+        inbox.openFromNotification(requestID: second.prompt.id)
+        XCTAssertEqual(inbox.selectedID, first.id)
+        inbox.select(second.prompt.id)
+        XCTAssertEqual(inbox.selectedID, first.id)
+        inbox.collapse()
+        XCTAssertTrue(inbox.panelVisible)
+
+        inbox.setExternalAuthenticating(walletID, active: false)
+        XCTAssertFalse(inbox.isAuthenticating)
+        inbox.collapse()
+        XCTAssertFalse(inbox.panelVisible)
     }
 
     // MARK: - 9. Vault Locked Unlock-Waiting State
@@ -374,12 +424,17 @@ final class AgentRequestInboxTests: XCTestCase {
         inbox.onAutoPopUp = { autoPopUps += 1 }
 
         let unlockDeadline = now.addingTimeInterval(48)
-        inbox.updateUnlockWaiting([AgentWaiting(agent: "Claude Code", count: 2, deadline: unlockDeadline)])
+        inbox.updateUnlockWaiting([AgentWaiting(agent: "Fake Lock Prompt", count: 2, deadline: unlockDeadline, isVerified: false)])
         XCTAssertEqual(inbox.liveCount, 1)
         XCTAssertEqual(inbox.unlockWaiting?.deadline, unlockDeadline)
         XCTAssertEqual(AgentRequestInbox.countdownString(until: unlockDeadline, now: now), "0:48")
         XCTAssertEqual(mock.delivered.last?.title, "Unlock to review a request")
+        XCTAssertEqual(mock.delivered.last?.subtitle, "Local agent", "Unverified waiting callers must never inject notification text")
         XCTAssertEqual(autoPopUps, 0)
+
+        // Verified waiting caller shows its trusted name cleanly.
+        inbox.updateUnlockWaiting([AgentWaiting(agent: "Claude Code", count: 1, deadline: unlockDeadline, isVerified: true)])
+        XCTAssertEqual(mock.delivered.last?.subtitle, "Claude Code")
 
         // Clearing waiting removes delivered notification.
         inbox.updateUnlockWaiting([])

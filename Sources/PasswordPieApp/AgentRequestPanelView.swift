@@ -26,7 +26,8 @@ final class AgentReviewNSPanel: NSPanel {
             defer: false
         )
         isFloatingPanel = true
-        level = .statusBar
+        // Sit above normal and pinned windows while keeping Premium Paywall (.modalPanel) and Touch ID in front.
+        level = NSWindow.Level(rawValue: NSWindow.Level.modalPanel.rawValue - 1)
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         isOpaque = false
@@ -63,8 +64,10 @@ final class AgentRequestPanelController: NSObject, NSWindowDelegate {
     private var panel: AgentReviewNSPanel?
     private var host: NSHostingController<AgentRequestPanelRootView>?
     private var presentation: AgentReviewPresentation = .anchored
+    private var pinnedTopY: CGFloat?
+    private var adjustingFrame = false
     private var globalClickMonitor: Any?
-    private var localKeyMonitor: Any?
+    private var localClickMonitor: Any?
     private var cancellables: Set<AnyCancellable> = []
 
     init(
@@ -97,7 +100,7 @@ final class AgentRequestPanelController: NSObject, NSWindowDelegate {
 
     deinit {
         if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor) }
-        if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
+        if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
     }
 
     var isVisible: Bool { panel?.isVisible == true }
@@ -108,6 +111,11 @@ final class AgentRequestPanelController: NSObject, NSWindowDelegate {
     }
 
     func showFloatingPopUp() {
+        // Never teleport an already-open anchored or authenticating panel when a second request arrives.
+        if isVisible && (presentation == .anchored || inbox.isAuthenticating) {
+            repositionIfVisible()
+            return
+        }
         presentation = .floatingPopUp
         // Never activate or steal focus when popping up automatically!
         present(activateApp: false)
@@ -118,14 +126,14 @@ final class AgentRequestPanelController: NSObject, NSWindowDelegate {
             collapse()
         } else {
             inbox.openFromBadge()
-            showAnchored()
         }
     }
 
     func collapse() {
         guard !inbox.isAuthenticating else { return }
-        inbox.collapse()
+        // Hide the window BEFORE updating inbox state so `onBadgeChanged` sees `isVisible == false`.
         hidePanelWindow()
+        inbox.collapse()
     }
 
     private func present(activateApp: Bool) {
@@ -180,19 +188,6 @@ final class AgentRequestPanelController: NSObject, NSWindowDelegate {
             hidePanelWindow()
             return
         }
-        host?.rootView = AgentRequestPanelRootView(
-            inbox: inbox,
-            presentation: presentation,
-            onUnlock: { [weak self] in
-                self?.collapse()
-                self?.onUnlockRequested()
-            },
-            onOpenAsync: { [weak self] in
-                self?.collapse()
-                self?.onOpenOtherMacs()
-            },
-            onClose: { [weak self] in self?.collapse() }
-        )
         DispatchQueue.main.async { [weak self] in
             guard let self, let panel = self.panel, panel.isVisible else { return }
             self.layout(panel: panel)
@@ -212,7 +207,25 @@ final class AgentRequestPanelController: NSObject, NSWindowDelegate {
             statusItemRect: statusItemRect(),
             visibleFrame: visible
         )
+        pinnedTopY = frame.maxY
+        adjustingFrame = true
         panel.setFrame(frame, display: true)
+        adjustingFrame = false
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard !adjustingFrame, let panel, panel.isVisible, let topY = pinnedTopY else { return }
+        let visible = targetScreen()?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var frame = panel.frame
+        let clampedHeight = min(frame.height, max(240, visible.height - 24))
+        let y = max(visible.minY + 8, (topY - clampedHeight).rounded())
+        let x = min(max(frame.origin.x, visible.minX + 8), visible.maxX - frame.width - 8)
+        frame = NSRect(x: x.rounded(), y: y, width: frame.width, height: clampedHeight)
+        if frame != panel.frame {
+            adjustingFrame = true
+            panel.setFrame(frame, display: true)
+            adjustingFrame = false
+        }
     }
 
     static func panelFrame(
@@ -252,6 +265,7 @@ final class AgentRequestPanelController: NSObject, NSWindowDelegate {
 
     private func hidePanelWindow() {
         removeMonitors()
+        pinnedTopY = nil
         panel?.orderOut(nil)
     }
 
@@ -267,13 +281,15 @@ final class AgentRequestPanelController: NSObject, NSWindowDelegate {
                 }
             }
         }
-        if localKeyMonitor == nil {
-            localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, self.isVisible, event.keyCode == 53 else { return event }
-                if !self.inbox.isAuthenticating {
-                    self.collapse()
-                    return nil
-                }
+        if localClickMonitor == nil {
+            localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, self.isVisible, !self.inbox.isAuthenticating else { return event }
+                guard let clickedWindow = event.window else { return event }
+                if clickedWindow === self.panel { return event }
+                if clickedWindow.level.rawValue >= NSWindow.Level.popUpMenu.rawValue { return event }
+                let mouse = NSEvent.mouseLocation
+                if let anchor = self.statusItemRect(), anchor.contains(mouse) { return event }
+                self.collapse()
                 return event
             }
         }
@@ -284,17 +300,10 @@ final class AgentRequestPanelController: NSObject, NSWindowDelegate {
             NSEvent.removeMonitor(globalClickMonitor)
             self.globalClickMonitor = nil
         }
-        if let localKeyMonitor {
-            NSEvent.removeMonitor(localKeyMonitor)
-            self.localKeyMonitor = nil
+        if let localClickMonitor {
+            NSEvent.removeMonitor(localClickMonitor)
+            self.localClickMonitor = nil
         }
-    }
-
-    func windowDidResignKey(_ notification: Notification) {
-        // Never collapse during Touch ID / wallet password verification, or in floating Pop Up mode where focus was not held.
-        guard presentation == .anchored, !inbox.isAuthenticating else { return }
-        // Keep open if user clicked inside a system menu/popover belonging to this window.
-        if NSApp.keyWindow?.parent === panel { return }
     }
 }
 
@@ -326,38 +335,52 @@ struct AgentRequestPanelRootView: View {
         )
     }
 
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            VStack(alignment: .leading, spacing: 0) {
-                if let expired = inbox.expiredNotice {
-                    expiredBanner(expired)
-                } else if !inbox.items.isEmpty {
-                    if inbox.items.count >= 2 {
-                        queueSection(now: context.date)
-                        divider
-                    }
-                    if let active = inbox.selectedItem ?? inbox.items.first {
-                        activeCard(active, showStandaloneHeader: inbox.items.count == 1, now: context.date)
-                    }
-                } else if let waiting = inbox.unlockWaiting {
-                    lockedCard(waiting, now: context.date)
-                }
+    private var needsLiveClock: Bool {
+        inbox.panelVisible && (!inbox.items.isEmpty || inbox.unlockWaiting != nil)
+    }
 
-                if inbox.asyncCount > 0 && inbox.expiredNotice == nil && !inbox.items.isEmpty {
-                    divider
-                    asyncFooter
+    var body: some View {
+        Group {
+            if needsLiveClock {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    panelContent(now: context.date)
                 }
+            } else {
+                panelContent(now: Date())
             }
-            .frame(width: panelWidth, alignment: .leading)
-            .background(Palette.windowSurface(dark: dark), in: shape)
-            .overlay(
-                shape.strokeBorder(
-                    dark ? Color(hex: 0xFFF6E7, opacity: 0.14) : Color(hex: 0x302A24, opacity: 0.13),
-                    lineWidth: 1
-                )
-            )
-            .clipShape(shape)
         }
+    }
+
+    private func panelContent(now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let expired = inbox.expiredNotice {
+                expiredBanner(expired)
+            } else if !inbox.items.isEmpty {
+                if inbox.items.count >= 2 {
+                    queueSection(now: now)
+                    divider
+                }
+                if let active = inbox.selectedItem ?? inbox.items.first {
+                    activeCard(active, showStandaloneHeader: inbox.items.count == 1, now: now)
+                }
+            } else if let waiting = inbox.unlockWaiting {
+                lockedCard(waiting, now: now)
+            }
+
+            if inbox.asyncCount > 0 && inbox.expiredNotice == nil && !inbox.items.isEmpty {
+                divider
+                asyncFooter
+            }
+        }
+        .frame(width: panelWidth, alignment: .leading)
+        .background(Palette.windowSurface(dark: dark), in: shape)
+        .overlay(
+            shape.strokeBorder(
+                dark ? Color(hex: 0xFFF6E7, opacity: 0.14) : Color(hex: 0x302A24, opacity: 0.13),
+                lineWidth: 1
+            )
+        )
+        .clipShape(shape)
     }
 
     private var divider: some View {
@@ -620,10 +643,7 @@ struct AgentSecretReviewCard: View {
     private var secondary: Color { Palette.secondaryText(dark: dark) }
     private var risk: Color { Palette.error(dark: dark) }
 
-    private var isVerifiedAgent: Bool {
-        let sig = model.prompt.signature.lowercased()
-        return sig.contains("signed by") && !sig.contains("not signed")
-    }
+    private var isVerifiedAgent: Bool { model.prompt.isVerified }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -647,6 +667,10 @@ struct AgentSecretReviewCard: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if model.isCommandSave {
+                commandSaveCard
             }
 
             if let reason = model.prompt.reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -675,9 +699,63 @@ struct AgentSecretReviewCard: View {
             }
 
             actionBar
+
+            if let why = model.lastingUnavailable {
+                Text("No standing permission for this one: \(why)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let scope = model.lastingScope {
+                Text(scope)
+                    .font(.system(size: 11))
+                    .foregroundStyle(secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("agents.lastingScope")
+            }
         }
         .padding(18)
         .foregroundStyle(ink)
+    }
+
+    private var commandSaveCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let cmd = model.prompt.command {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Command")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(secondary)
+                    Text(verbatim: cmd)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let prog = model.programRow {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Program")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(secondary)
+                    Text(verbatim: abbreviated(prog))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let folder = model.prompt.folder {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Folder")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(secondary)
+                    Text(verbatim: abbreviated(folder))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.card(dark: dark), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ink.opacity(0.11), lineWidth: 0.8))
     }
 
     private var headerRow: some View {
@@ -753,12 +831,24 @@ struct AgentSecretReviewCard: View {
                             Capsule().fill(ink.opacity(dark ? 0.09 : 0.06))
                         )
                 }
+                if let database = row.database {
+                    Text("in \(database)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(secondary)
+                }
             }
             Text(deliverySummary(row))
                 .font(.system(size: 11.5, design: .monospaced))
                 .foregroundStyle(secondary)
                 .lineLimit(2)
                 .padding(.leading, 18)
+            if let note = row.note {
+                Text(note)
+                    .font(.system(size: 11))
+                    .foregroundStyle(secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 18)
+            }
             if row.tooShortToMask {
                 Text("Shorter than 6 characters: not hidden in command output.")
                     .font(.system(size: 11))
@@ -789,8 +879,20 @@ struct AgentSecretReviewCard: View {
                                 if !row.folder.isEmpty {
                                     Text("(\(row.folder))").font(.system(size: 11)).foregroundStyle(secondary)
                                 }
+                                if let database = row.database {
+                                    Text("in \(database)").font(.system(size: 11)).foregroundStyle(secondary)
+                                }
                             }
                             Text(model.rowLine(row)).font(.system(size: 11)).foregroundStyle(secondary)
+                            if let note = row.note {
+                                Text(note).font(.system(size: 11)).foregroundStyle(secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if row.tooShortToMask {
+                                Text("Shorter than 6 characters: not hidden in command output.")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(risk)
+                            }
                         }
                     }
                 }
@@ -855,22 +957,14 @@ struct AgentSecretReviewCard: View {
                         if let page = model.prompt.page { detailRow("Page", page) }
                         if let browser = model.prompt.browser { detailRow("Browser", browser) }
                     }
-                    if let cmd = model.prompt.command { detailRow("Command", cmd, mono: true) }
-                    if let prog = model.programRow { detailRow("Program", abbreviated(prog), mono: true) }
+                    if let cmd = model.prompt.command { detailRow("Command", cmd, mono: true, lineLimit: model.commandLineLimit) }
+                    if let prog = model.programRow { detailRow("Program", abbreviated(prog), mono: true, lineLimit: 2) }
                     if let folder = model.prompt.folder { detailRow("Folder", abbreviated(folder), mono: true) }
                     if !model.isLogin { detailRow("Project", abbreviated(model.prompt.project), mono: true) }
                     detailRow("Agent", model.agentLine)
                     if let via = model.prompt.via { detailRow("Via", via) }
                 }
                 .padding(.leading, 15)
-
-                if let scope = model.lastingScope {
-                    Text(scope)
-                        .font(.system(size: 11))
-                        .foregroundStyle(secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 15)
-                }
             }
         }
     }
@@ -884,7 +978,7 @@ struct AgentSecretReviewCard: View {
         return parts.joined(separator: " \u{00B7} ")
     }
 
-    private func detailRow(_ label: String, _ value: String, mono: Bool = false) -> some View {
+    private func detailRow(_ label: String, _ value: String, mono: Bool = false, lineLimit: Int? = 3) -> some View {
         GridRow {
             Text(label)
                 .font(.system(size: 11))
@@ -892,8 +986,9 @@ struct AgentSecretReviewCard: View {
             Text(value)
                 .font(.system(size: 11.5, design: mono ? .monospaced : .default))
                 .foregroundStyle(ink)
-                .lineLimit(3)
+                .lineLimit(lineLimit)
                 .truncationMode(.middle)
+                .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -1109,104 +1204,138 @@ struct AgentWalletReviewCard: View {
     }
 
     private var transactionCard: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(heroAmount)
-                    .font(.system(size: 21, weight: .semibold))
-                    .monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Text(shortChainName)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule().fill(dark ? Color(hex: 0xFFF6E7, opacity: 0.08) : Color(hex: 0xF3EAE0))
-                    )
-            }
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(heroAmount)
+                        .font(.system(size: 21, weight: .semibold))
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Text(shortChainName)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(dark ? Color(hex: 0xFFF6E7, opacity: 0.08) : Color(hex: 0xF3EAE0))
+                        )
+                }
 
-            Rectangle()
-                .fill(ink.opacity(0.09))
-                .frame(height: 0.7)
+                Rectangle()
+                    .fill(ink.opacity(0.09))
+                    .frame(height: 0.7)
 
-            VStack(alignment: .leading, spacing: 9) {
-                if let recipient = model.prompt.request.recipient {
-                    let label = (model.prompt.request.action == .erc20Approve || model.prompt.request.action == .unverifiedApprove) ? "Spender" : "To"
-                    HStack(alignment: .top, spacing: 12) {
-                        Text(label)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(secondary)
-                            .frame(width: 58, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(AgentRequestInbox.groupedAddressLines(recipient), id: \.self) { line in
-                                Text(verbatim: line)
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                    .textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 9) {
+                    if let recipient = model.prompt.request.recipient {
+                        let label = (model.prompt.request.action == .erc20Approve || model.prompt.request.action == .unverifiedApprove) ? "Spender" : "To"
+                        HStack(alignment: .top, spacing: 12) {
+                            Text(label)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(secondary)
+                                .frame(width: 58, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(AgentRequestInbox.groupedAddressLines(recipient), id: \.self) { line in
+                                    Text(verbatim: line)
+                                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            if isUnverifiedSpender {
+                                Text("Unverified")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(risk)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(risk.opacity(0.11)))
                             }
                         }
-                        Spacer(minLength: 4)
-                        if isUnverifiedSpender {
-                            Text("Unverified")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(risk)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(risk.opacity(0.11)))
-                        }
                     }
-                }
 
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("From")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(secondary)
-                        .frame(width: 58, alignment: .leading)
-                    HStack(spacing: 5) {
-                        Text(WalletSignApprovalModel.singleLine(model.prompt.item.title))
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("\u{00B7}")
-                            .foregroundStyle(secondary)
-                        Text(AgentRequestInbox.shortAddress(model.prompt.wallet.address))
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(secondary)
+                    if let rawArg = model.prompt.request.rawApprovalArgument {
+                        securityFieldBlock("Raw uint256 argument", rawArg)
                     }
-                }
 
-                if model.prompt.request.transaction != nil {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text("Max fee")
+                        Text("From")
                             .font(.system(size: 11.5))
                             .foregroundStyle(secondary)
                             .frame(width: 58, alignment: .leading)
                         HStack(spacing: 5) {
-                            Text(model.fee)
-                                .font(.system(size: 12, design: .monospaced))
-                            if CryptoWalletPolicy.hasUnboundedL1DataFee(chainID: model.prompt.request.chainID) {
-                                Text("(+ L1 data)")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(secondary)
-                            }
+                            Text(WalletSignApprovalModel.singleLine(model.prompt.item.title))
+                                .font(.system(size: 12.5, weight: .medium))
+                            Text("\u{00B7}")
+                                .foregroundStyle(secondary)
+                            Text(AgentRequestInbox.shortAddress(model.prompt.wallet.address))
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(secondary)
                         }
                     }
-                }
 
-                if let typed = model.prompt.request.typedData {
-                    HStack(alignment: .top, spacing: 12) {
-                        Text("Type")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(secondary)
-                            .frame(width: 58, alignment: .leading)
-                        Text(typed.primaryType)
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    if let tx = model.prompt.request.transaction {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text("Max fee")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(secondary)
+                                .frame(width: 58, alignment: .leading)
+                            HStack(spacing: 5) {
+                                Text(model.fee)
+                                    .font(.system(size: 12, design: .monospaced))
+                                if CryptoWalletPolicy.hasUnboundedL1DataFee(chainID: model.prompt.request.chainID) {
+                                    Text("(+ L1 data)")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(secondary)
+                                }
+                            }
+                        }
+                        if model.prompt.request.action == .contractCall {
+                            securityFieldBlock("Call data \u{00B7} \(tx.calldata.count) bytes", "0x" + tx.calldata.ethereumHex)
+                        }
+                        forEachAccessList(tx.accessList)
+                    }
+
+                    if let typed = model.prompt.request.typedData {
+                        securityFieldBlock("Domain", typed.domain)
+                        securityFieldBlock("Primary type", typed.primaryType)
+                        securityFieldBlock("Message", typed.message)
+                        securityFieldBlock("Type definition", typed.encodedType)
                     }
                 }
             }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .scrollIndicators(.visible)
+        .frame(maxHeight: 260)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Palette.card(dark: dark), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(ink.opacity(0.11), lineWidth: 0.8))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func securityFieldBlock(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(secondary)
+            Text(verbatim: value)
+                .font(.system(size: 11.5, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func forEachAccessList(_ list: [EthereumTransaction.Access]) -> some View {
+        if !list.isEmpty {
+            ForEach(Array(list.enumerated()), id: \.offset) { _, entry in
+                securityFieldBlock(
+                    "Access list \u{00B7} address and storage keys",
+                    ([entry.address] + entry.storageKeys).joined(separator: "\n")
+                )
+            }
+        }
     }
 
     @ViewBuilder
@@ -1295,6 +1424,12 @@ struct AgentWalletReviewCard: View {
                         .foregroundStyle(risk)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let math = model.dailyMath {
+                    Text(math)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -1331,6 +1466,9 @@ struct AgentWalletReviewCard: View {
                     .font(.system(size: 11))
                     .foregroundStyle(risk)
             }
+        }
+        .onChange(of: model.error) { _, error in
+            if error != nil { passwordFocused = true }
         }
     }
 
@@ -1376,6 +1514,9 @@ struct AgentWalletReviewCard: View {
                         if let typed = model.prompt.request.typedData {
                             txDetail("Domain", typed.domain)
                             txDetail("Message", typed.message)
+                        }
+                        if let via = model.prompt.via {
+                            txDetail("Via", WalletSignApprovalModel.singleLine(via))
                         }
                         if let note = model.note, !note.isEmpty {
                             txDetail("Agent note (unverified)", "\u{201C}\(note)\u{201D}")

@@ -294,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// for an unlock, and no alert or file chooser is up and no Touch ID prompt is showing.
     private var isIdleForUpdate: Bool {
         guard session.locked, !session.unlocking, !panelController.isVisible, !otpScan.isWaiting, pinnedAccounts.isEmpty,
+              agentRequestPanelController?.isVisible != true,
               NSApp.modalWindow == nil, !session.touchIDBusy, !NSApp.isHidden else { return false }
         let windows = [editorWindow, preferencesWindow, aboutWindow, chromeReviewWindow, changedOnBothWindow, moveWindow, paywallWindow, scanWindow, passwordChangeWindow, largeTypeWindow]
         return !windows.contains { $0?.isVisible == true }
@@ -350,6 +351,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             .sink { [weak self] _ in
                 self?.updateStatusDot()
                 self?.panelController.noticeRowChanged()
+            }
+            .store(in: &cancellables)
+        agentAccess.$waitingSaves
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateStatusDot()
             }
             .store(in: &cancellables)
         // Low-interruption inbox + unified anchored/floating review panel for live agent requests.
@@ -1457,7 +1465,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // behind. With several windows open, the summary and the window number are each of one of them.
         state["agentAccess"] = agentAccess.enabled
         state["agentApproval"] = agentAccess.approver.open.values.first.map { $0.model.debugSummary } ?? NSNull()
-        state["agentApprovalWindow"] = NSApp.windows.first { $0.isVisible && $0.contentViewController is NSHostingController<AgentApprovalView> }?.windowNumber ?? NSNull()
+        state["agentApprovalWindow"] = NSApp.windows.first {
+            $0.isVisible && (
+                $0.contentViewController is NSHostingController<AgentApprovalView> ||
+                $0.contentViewController is NSHostingController<AgentRequestPanelRootView>
+            )
+        }?.windowNumber ?? NSNull()
         state["agentStanding"] = agentAccess.standing.map { "\($0.agentName): \($0.description)" }
         state["agentActivity"] = agentAccess.activity.count
         state["agentSilentUseDot"] = silentUseDotEnds != nil

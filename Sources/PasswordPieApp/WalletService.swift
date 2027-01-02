@@ -48,6 +48,7 @@ final class WalletService: WalletSigningBroker {
     var quickSign: WalletQuickSignBinding?
     var openKey: @MainActor (String, String, String) async throws -> WalletKeyBuffer = WalletKeyBuffer.open
     var makeConfirmation: () -> OwnerConfirmation = { SystemOwnerConfirmation() }
+    var onConfirmationStateChanged: ((UUID, Bool) -> Void)?
     private var pending: [UUID: (item: AgentItem, entry: VaultEntry)] = [:]
     private var confirming: [UUID: OwnerConfirmation] = [:]
 
@@ -197,6 +198,7 @@ final class WalletService: WalletSigningBroker {
                                         request: request, caller: intent.caller, reason: intent.reason, via: intent.via,
                                         verifyPassword: verify, needsReconfirmation: renewed)
             let answer = await approver.present(prompt)
+            defer { onConfirmationStateChanged?(id, false) }
             accepting = false
             try check()
             let authorized: WalletAuthorization
@@ -207,8 +209,9 @@ final class WalletService: WalletSigningBroker {
                 guard review.decision == .touchID, let quickSign else { throw AgentErrorCode.appUnavailable }
                 let confirmation = makeConfirmation()
                 confirming[id] = confirmation
+                onConfirmationStateChanged?(id, true)
+                defer { confirming[id] = nil }
                 let confirmed = await confirmation.confirm(reason: "sign \(request.summary) from \(wallet.address)")
-                confirming[id] = nil
                 try check()
                 guard confirmed else { throw AgentErrorCode.appUnavailable }
                 do { key = try quickSign.privateKey(address: wallet.address, keystore: keystore) }

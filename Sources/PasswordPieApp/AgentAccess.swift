@@ -115,7 +115,7 @@ final class AgentAccess: ObservableObject {
         notificationMode = AgentRequestNotificationMode.load(from: defaults)
         let log = AgentActivityLog(url: logURL)
         self.log = log
-        let inbox = AgentRequestInbox(mode: { AgentRequestNotificationMode.load(from: defaults) })
+        let inbox = AgentRequestInbox()
         self.inbox = inbox
         let resolvedApprover: AgentApprovalController = approver ?? Self.debugApprover() ?? AgentApprovalController(show: { [weak inbox] model in
             inbox?.enqueueSecret(model)
@@ -185,12 +185,19 @@ final class AgentAccess: ObservableObject {
             session?.agentWaitingLine = AgentWaiting.lockScreenLine(waiting)
             inbox?.updateUnlockWaiting(waiting)
         }
-        inbox.setModeProvider { [weak self] in self?.notificationMode ?? .defaultMode }
+        inbox.modeProvider = { [weak self] in self?.notificationMode ?? .defaultMode }
+        walletService.onConfirmationStateChanged = { [weak inbox] id, active in
+            inbox?.setExternalAuthenticating(id, active: active)
+        }
         self.approver.onDecision = { [weak self, weak inbox] id, decision in
             let expired = decision == .dismissed && (self?.enabled == true) && (self?.session.locked == false)
             inbox?.remove(id, expired: expired)
         }
         self.walletApprover.onDecision = { [weak self, weak inbox] id, decision in
+            if decision == .touchID {
+                // Keep authentication guard active immediately across the async hop into WalletService Touch ID.
+                inbox?.setExternalAuthenticating(id, active: true)
+            }
             let expired = decision == .dismissed && (self?.enabled == true) && (self?.session.locked == false)
             inbox?.remove(id, expired: expired)
         }
@@ -256,7 +263,12 @@ final class AgentAccess: ObservableObject {
 
     /// At launch: open the socket when the switch is on.
     func start() {
-        if enabled { openSocket() }
+        if enabled {
+            openSocket()
+            if notificationMode == .systemNotification {
+                Task { await inbox.requestNotificationAuthorizationIfNeeded() }
+            }
+        }
     }
 
     /// The switch in Preferences > Agents. Off closes the socket at once.
@@ -300,6 +312,7 @@ final class AgentAccess: ObservableObject {
         if locked {
             approver.withdrawAll()
             walletApprover.withdrawAll()
+            inbox.clearForVaultLock()
         } else {
             grants.unlocked()
         }
@@ -516,6 +529,7 @@ final class AgentAccess: ObservableObject {
         }
         let ids = Set(waiting.map(\.id))
         if saveProblems.keys.contains(where: { !ids.contains($0) }) { saveProblems = saveProblems.filter { ids.contains($0.key) } }
+        inbox.updateAsyncCounts(otherMacs: unannouncedRequests, waitingSaves: waitingSaves.count)
     }
 
     /// The database that keeps a waiting save, for the pane.

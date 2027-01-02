@@ -99,7 +99,7 @@ let package = Package(
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("LocalAuthentication"),
                 .linkedFramework("SafariServices"),
-                .linkedFramework("UserNotifications"),
+            ] + (storeBuild ? [] : [.linkedFramework("UserNotifications")]) + [
                 .unsafeFlags([
                     "-Xlinker", "-sectcreate",
                     "-Xlinker", "__TEXT",

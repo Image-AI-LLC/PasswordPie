@@ -181,9 +181,8 @@ final class AgentRequestInbox: ObservableObject {
 
     struct UnlockWaitingState: Equatable {
         let requestCount: Int
-        let agentNames: [String]
+        let trustedAgentNames: [String]
         let deadline: Date
-        let line: String?
     }
 
     @Published private(set) var items: [PendingItem] = []
@@ -194,13 +193,14 @@ final class AgentRequestInbox: ObservableObject {
     @Published private(set) var waitingSavesCount: Int = 0
     @Published var panelVisible: Bool = false
     @Published private(set) var notificationAuthorization: AgentNotificationAuthorization = .notDetermined
+    @Published private(set) var externalAuthenticatingIDs: Set<UUID> = []
 
     /// Requests the user collapsed back to the menu bar in Pop Up Window mode; they won't re-popup automatically.
     private(set) var collapsedIDs: Set<UUID> = []
     private var unlockNotificationCollapsed = false
     private let clock: () -> Date
     let notifications: AgentNotificationDelivering
-    private var modeProvider: () -> AgentRequestNotificationMode
+    var modeProvider: () -> AgentRequestNotificationMode
 
     /// Called when an item arrives and Pop Up Window mode should present the floating panel (non-activating).
     var onAutoPopUp: (() -> Void)?
@@ -222,10 +222,6 @@ final class AgentRequestInbox: ObservableObject {
         }
     }
 
-    func setModeProvider(_ provider: @escaping () -> AgentRequestNotificationMode) {
-        modeProvider = provider
-    }
-
     var mode: AgentRequestNotificationMode { modeProvider() }
 
     /// Live count shown on the red menu bar badge. Async items (other Macs / Decide Later) are never included here.
@@ -242,14 +238,32 @@ final class AgentRequestInbox: ObservableObject {
         return items.first { $0.id == selectedID }
     }
 
-    /// True while Touch ID or wallet master password verification is active; pauses click-outside collapse and tab switches.
+    /// True while Touch ID (secret or wallet) or wallet master password verification is active; pauses collapse and tab switches.
     var isAuthenticating: Bool {
-        items.contains { item in
+        if !externalAuthenticatingIDs.isEmpty { return true }
+        return items.contains { item in
             switch item.kind {
             case .secret(let model): return model.confirming
             case .wallet(let model): return model.busy
             }
         }
+    }
+
+    func setExternalAuthenticating(_ id: UUID, active: Bool) {
+        if active {
+            externalAuthenticatingIDs.insert(id)
+        } else {
+            externalAuthenticatingIDs.remove(id)
+        }
+    }
+
+    /// Clears stale notices and closes the panel when the vault locks.
+    func clearForVaultLock() {
+        for item in items { clearWalletPassword(in: item) }
+        expiredNotice = nil
+        panelVisible = false
+        notifications.removeDelivered(identifier: AgentNotificationPayload.liveIdentifier)
+        onBadgeChanged?()
     }
 
     var hasActiveContent: Bool {
@@ -262,7 +276,7 @@ final class AgentRequestInbox: ObservableObject {
         let now = clock()
         let end = deadline ?? now.addingTimeInterval(AgentConstants.approvalSeconds)
         let summary = Self.secretSummary(model)
-        let trusted = Self.trustedCallerName(model.prompt.agent, signature: model.prompt.signature)
+        let trusted = model.prompt.isVerified ? Self.trustedFallbackName(model.prompt.agent) : "Local agent"
         let item = PendingItem(
             id: model.id,
             kind: .secret(model),
@@ -280,9 +294,7 @@ final class AgentRequestInbox: ObservableObject {
         let now = clock()
         let end = deadline ?? now.addingTimeInterval(AgentConstants.approvalSeconds)
         let agentName = WalletSignApprovalModel.singleLine(model.prompt.caller.agentName)
-        let trusted = model.verified
-            ? Self.trustedFallbackName(agentName)
-            : Self.trustedCallerName(agentName, signature: model.prompt.caller.signatureText)
+        let trusted = model.verified ? Self.trustedFallbackName(agentName) : "Local agent"
         let summary = Self.walletSummary(model)
         let item = PendingItem(
             id: model.prompt.id,
@@ -300,10 +312,15 @@ final class AgentRequestInbox: ObservableObject {
     private func enqueue(_ item: PendingItem) {
         items.removeAll { $0.id == item.id }
         items.append(item)
-        expiredNotice = nil
-        // Select earliest-expiring item if nothing is currently selected; never steal selection from an active review.
-        if selectedID == nil || !items.contains(where: { $0.id == selectedID }) {
-            selectedID = earliestExpiringID()
+        // Preserve an active expiration notice until the user explicitly dismisses it so a newly arrived request
+        // never silently jumps under the user's cursor.
+        let holdingExpiredNotice = panelVisible && expiredNotice != nil
+        if !holdingExpiredNotice {
+            expiredNotice = nil
+            // Select earliest-expiring item if nothing is currently selected; never steal selection from an active review.
+            if selectedID == nil || !items.contains(where: { $0.id == selectedID }) {
+                selectedID = earliestExpiringID()
+            }
         }
         onBadgeChanged?()
         dispatchAlertForNewItem(id: item.id)
@@ -349,16 +366,22 @@ final class AgentRequestInbox: ObservableObject {
         }
         let now = clock()
         let fallback = now.addingTimeInterval(Double(AgentConstants.defaultWaitSeconds))
-        let earliest = waiting.compactMap(\.deadline).min() ?? fallback
-        var names: [String] = []
-        for entry in waiting where !names.contains(entry.agent) {
-            names.append(entry.agent)
+        let sorted = waiting.sorted { lhs, rhs in
+            let lDate = lhs.deadline ?? fallback
+            let rDate = rhs.deadline ?? fallback
+            if lDate != rDate { return lDate < rDate }
+            return lhs.agent < rhs.agent
+        }
+        let earliest = sorted.compactMap(\.deadline).min() ?? fallback
+        var trustedNames: [String] = []
+        for entry in sorted {
+            let name = entry.isVerified ? Self.trustedFallbackName(entry.agent) : "Local agent"
+            if !trustedNames.contains(name) { trustedNames.append(name) }
         }
         unlockWaiting = UnlockWaitingState(
             requestCount: waiting.count,
-            agentNames: names,
-            deadline: earliest,
-            line: AgentWaiting.lockScreenLine(waiting)
+            trustedAgentNames: trustedNames,
+            deadline: earliest
         )
         onBadgeChanged?()
         if !hadWaiting && items.isEmpty {
@@ -408,6 +431,7 @@ final class AgentRequestInbox: ObservableObject {
     }
 
     func openFromNotification(requestID: UUID?) {
+        guard !isAuthenticating else { return }
         if let requestID {
             if items.contains(where: { $0.id == requestID }) {
                 expiredNotice = nil
@@ -480,6 +504,9 @@ final class AgentRequestInbox: ObservableObject {
         case .menuBarOnly:
             notifications.removeDelivered(identifier: AgentNotificationPayload.liveIdentifier)
         case .systemNotification:
+            if notificationAuthorization == .notDetermined {
+                Task { await requestNotificationAuthorizationIfNeeded() }
+            }
             if let payload = Self.notificationPayload(items: items, unlockWaiting: unlockWaiting) {
                 notifications.deliver(payload)
             }
@@ -547,7 +574,7 @@ final class AgentRequestInbox: ObservableObject {
             )
         }
         if let unlockWaiting {
-            let subtitle = unlockWaiting.agentNames.first.map(Self.trustedFallbackName) ?? "Local agent"
+            let subtitle = unlockWaiting.trustedAgentNames.first ?? "Local agent"
             return AgentNotificationPayload(
                 identifier: AgentNotificationPayload.liveIdentifier,
                 title: "Unlock to review a request",
@@ -635,16 +662,6 @@ final class AgentRequestInbox: ObservableObject {
     private static func walletSummary(_ model: WalletSignApprovalModel) -> String {
         let chainName = model.prompt.request.chainID.map(WalletChain.name) ?? "EVM"
         return "\(model.amount) \u{00B7} \(chainName)"
-    }
-
-    private static func trustedCallerName(_ rawName: String, signature: String) -> String {
-        let lower = signature.lowercased()
-        let isSigned = lower.contains("signed by") && !lower.contains("not signed")
-        let cleaned = trustedFallbackName(rawName)
-        if isSigned { return cleaned }
-        let known = ["Claude Code", "Codex", "Cursor", "Windsurf", "Aider", "OpenCode", "Antigravity"]
-        if known.contains(cleaned) { return cleaned }
-        return "Local agent"
     }
 
     private static func trustedFallbackName(_ rawName: String) -> String {

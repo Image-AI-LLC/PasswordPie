@@ -190,6 +190,8 @@ public struct AgentApprovalPrompt: Equatable, Sendable {
     public var via: String? = nil
     /// `check`: the folder whose files the secrets are compared with, as the tool named it.
     public var folder: String? = nil
+    /// Kernel-derived verification: true only when the calling agent process is developer-signed and not an interpreter.
+    public var isVerified: Bool = false
 }
 
 public enum AgentApprovalDecision: Equatable, Sendable {
@@ -218,11 +220,13 @@ public struct AgentWaiting: Equatable, Sendable {
     public var agent: String
     public var count: Int
     public var deadline: Date?
+    public var isVerified: Bool
 
-    public init(agent: String, count: Int, deadline: Date? = nil) {
+    public init(agent: String, count: Int, deadline: Date? = nil, isVerified: Bool = false) {
         self.agent = agent
         self.count = count
         self.deadline = deadline
+        self.isVerified = isVerified
     }
 
     /// "Claude Code is waiting for 2 secrets."
@@ -696,8 +700,14 @@ public final class VaultBroker {
             project: caller.project,
             reason: request.reason.flatMap { $0.isEmpty ? nil : $0 },
             rows: naming(rows, resolved.map(\.item.database)),
-            via: Self.viaText(request)
+            via: Self.viaText(request),
+            isVerified: Self.isVerifiedCaller(caller)
         )
+    }
+
+    static func isVerifiedCaller(_ caller: AgentCaller) -> Bool {
+        guard let agent = caller.agent else { return false }
+        return agent.isSigned && agent.interpreter == nil
     }
 
     /// The terminal or app the agent runs in, when the chain shows one.
@@ -772,7 +782,12 @@ public final class VaultBroker {
         let seconds = Double(min(max(request.wait ?? AgentConstants.defaultWaitSeconds, 0), AgentConstants.maxWaitSeconds))
         let deadline = clock().addingTimeInterval(seconds)
         let token = UUID()
-        waiting[token] = AgentWaiting(agent: caller.agentName, count: max(count, 1), deadline: deadline)
+        waiting[token] = AgentWaiting(
+            agent: caller.agentName,
+            count: max(count, 1),
+            deadline: deadline,
+            isVerified: Self.isVerifiedCaller(caller)
+        )
         defer { waiting[token] = nil }
         onNeedsUnlock?()
         while pending() {

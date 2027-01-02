@@ -128,7 +128,7 @@ extension VaultBroker {
                 note: Self.changeText(change), item: place.item
             )],
             // A save is never a standing permission's start, and none covers one.
-            lasting: .notOffered, via: Self.viaText(request)
+            lasting: .notOffered, via: Self.viaText(request), isVerified: Self.isVerifiedCaller(caller)
         )
         // The folder the command runs in, as the kernel gives the tool's: it may be a folder inside the project.
         if command { prompt.folder = Self.spelledOut(caller.cwd) }
