@@ -38,10 +38,89 @@ extension VaultBroker {
         }
         if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, outcome: .tooManyRequests, items: [typed]) }
 
-        // Which shared items: the one named, or every one with a website on the page's site. A named one that is not found
-        // waits while a database that may hold it is closed; the site's items are looked for in what is open.
+        // Where it would go. Nothing is asked when no extension can fill there, or when the site or the tab in front is
+        // already known not to match. Such an answer carries no overview (the username and websites come only with an
+        // approval) and never names the site of the owner's tab: without a prompt it must not become a way to watch
+        // what the owner browses. `site` is only ever the one the agent itself asked for.
+        func early(_ outcome: AgentLoginOutcome, site: String?, browser: String?, items: [String], detail: String? = nil) -> AgentResponse {
+            log(request, caller: caller, outcome: outcome.activityOutcome, items: items, delivery: [])
+            return loginAnswer(request, AgentLoginAnswer(
+                outcome: outcome,
+                item: nil,
+                site: site,
+                browser: browser,
+                code: nil,
+                detail: detail
+            ))
+        }
+        let pageNotAWebsite = "The tab in front is not a website."
+        let pageElsewhere = "The tab in front is on another site."
+
+        // Which items: the one explicitly named, or every item matching the website domain across open agent-enabled
+        // databases (even if not listed by `list`). Website domain lookups are rate-limited AND checked against the
+        // front browser tab BEFORE querying the vault, preventing zero-prompt existence probing.
         var candidates: [AgentItem]
-        if let reference {
+        var siteLookupDomain: String?
+        var effectiveURL = url
+        var resolvedTarget: AgentLoginTarget?
+
+        let isDomainLookup: Bool
+        if let reference, case .site(let domain, let field) = reference.target {
+            guard field == .password else {
+                return usage("login takes an item or website domain, not one of its fields: pp://site/\(domain).")
+            }
+            guard logins.loginSite(effectiveURL ?? domain) != nil else {
+                return usage("\(domain) is not a web address.")
+            }
+            if let existingURL = effectiveURL, logins.loginSite(existingURL) != logins.loginSite(domain) {
+                return usage("--url \(existingURL) does not match site \(domain).")
+            }
+            effectiveURL = effectiveURL ?? "https://\(domain)"
+            isDomainLookup = true
+        } else {
+            isDomainLookup = (reference == nil)
+        }
+
+        if isDomainLookup {
+            guard await waitForUnlock(request, caller: caller, count: 1) else {
+                return refuse(.locked, outcome: .locked, items: [typed])
+            }
+            let lookupSite = effectiveURL.flatMap(logins.loginSite) ?? ""
+            if !lookupSite.isEmpty, let blocked = await gateDomainLookup(domains: [lookupSite], request: request, caller: caller) {
+                return blocked
+            }
+            // Check extension & front tab BEFORE querying the vault so missing-extension / wrong-tab never becomes
+            // an existence oracle for unlisted website accounts.
+            guard let target = await logins.loginTarget(browser) else {
+                return early(.noMatchingTab, site: effectiveURL.flatMap(logins.loginSite), browser: browser?.displayName,
+                             items: [typed], detail: AgentLoginAnswer.noExtension(in: browser?.displayName))
+            }
+            if let effectiveURL {
+                switch target.page {
+                case .unknown:
+                    break
+                case .notAWebsite:
+                    return early(.noMatchingTab, site: logins.loginSite(effectiveURL), browser: target.browser.displayName,
+                                 items: [typed], detail: pageNotAWebsite)
+                case .url(let page):
+                    // Compare registrable site key (not scheme) before querying the vault so an http:// item can still
+                    // match an http:// tab when the agent passed https://; per-item scheme rules run right below.
+                    if logins.loginSite(page) != lookupSite {
+                        return early(.noMatchingTab, site: logins.loginSite(effectiveURL), browser: target.browser.displayName,
+                                     items: [typed], detail: pageElsewhere)
+                    }
+                }
+            }
+            resolvedTarget = target
+            siteLookupDomain = lookupSite
+            let pool = loginSitePool(for: lookupSite)
+            candidates = pool.filter { !$0.isWallet && logins.loginWebsite(of: $0, for: effectiveURL) != nil }
+            guard !candidates.isEmpty else { return refuse(.notAvailable, outcome: .notAvailable, items: [typed]) }
+            // One of them is an item two databases hold: which copy would be filled is unclear.
+            if candidates.contains(where: { AgentResolver.isDuplicate($0, in: pool) }) {
+                return refuse(.duplicate, outcome: .duplicate, items: [typed])
+            }
+        } else if let reference {
             func missing() -> Bool { AgentResolver.resolve(reference, in: vault.agentSharedItems()) == .notAvailable }
             if missing() { await waitForDatabases(request, caller: caller, count: 1) { missing() } }
             switch AgentResolver.resolve(reference, in: vault.agentSharedItems()) {
@@ -58,48 +137,31 @@ extension VaultBroker {
                 return refuse(.duplicate, outcome: .duplicate, items: [typed])
             }
         } else {
-            guard await waitForUnlock(request, caller: caller, count: 1) else { return refuse(.locked, outcome: .locked, items: [typed]) }
-            let shared = vault.agentSharedItems()
-            candidates = shared.filter { !$0.isWallet && logins.loginWebsite(of: $0, for: url) != nil }
-            guard !candidates.isEmpty else { return refuse(.notAvailable, outcome: .notAvailable, items: [typed]) }
-            // One of them is an item two databases hold: which copy would be filled is unclear.
-            if candidates.contains(where: { AgentResolver.isDuplicate($0, in: shared) }) {
-                return refuse(.duplicate, outcome: .duplicate, items: [typed])
-            }
+            return usage("login needs an item reference, or --url to be offered the items for a site.")
         }
+        let sharedKeys = Set(vault.agentSharedItems().map { "\($0.database)\u{0}\($0.id.uuidString)" })
+        let allCandidatesListed = candidates.allSatisfy { sharedKeys.contains("\($0.database)\u{0}\($0.id.uuidString)") }
         let labels = candidates.map { Self.loginLabel($0) }
 
-        // Where it would go. Nothing is asked when no extension can fill there, or when the site or the tab in front is
-        // already known not to match. Such an answer carries no overview (the username and websites come only with an
-        // approval) and never names the site of the owner's tab: without a prompt it must not become a way to watch
-        // what the owner browses. `site` is only ever the one the agent itself asked for.
-        func early(_ outcome: AgentLoginOutcome, site: String?, browser: String?, detail: String? = nil) -> AgentResponse {
-            log(request, caller: caller, outcome: outcome.activityOutcome, items: labels, delivery: [])
-            return loginAnswer(request, AgentLoginAnswer(
-                outcome: outcome,
-                item: nil,
-                site: site,
-                browser: browser,
-                code: nil,
-                detail: detail
-            ))
-        }
         // A site the item does not list needs no browser to refuse, so no extension is poked for it.
-        if let url, candidates.contains(where: { logins.loginWebsite(of: $0, for: url) == nil }) {
-            return early(.siteMismatch, site: logins.loginSite(url), browser: browser?.displayName)
+        if let effectiveURL, candidates.contains(where: { logins.loginWebsite(of: $0, for: effectiveURL) == nil }) {
+            return early(.siteMismatch, site: logins.loginSite(effectiveURL), browser: browser?.displayName, items: labels)
         }
-        guard let target = await logins.loginTarget(browser) else {
-            return early(.noMatchingTab, site: url.flatMap(logins.loginSite), browser: browser?.displayName,
-                         detail: AgentLoginAnswer.noExtension(in: browser?.displayName))
+        let target: AgentLoginTarget
+        if let resolvedTarget {
+            target = resolvedTarget
+        } else if let fetched = await logins.loginTarget(browser) {
+            target = fetched
+        } else {
+            return early(.noMatchingTab, site: effectiveURL.flatMap(logins.loginSite), browser: browser?.displayName,
+                         items: labels, detail: AgentLoginAnswer.noExtension(in: browser?.displayName))
         }
-        if let code = unreachable(candidates) { return refuse(code, outcome: Self.outcome(code), items: labels) }
-        let pageNotAWebsite = "The tab in front is not a website."
-        let pageElsewhere = "The tab in front is on another site."
+        if let code = unreachableLogin(candidates, siteDomain: siteLookupDomain) { return refuse(code, outcome: Self.outcome(code), items: labels) }
         var websites: [String] = []
-        if let url {
+        if let effectiveURL {
             for candidate in candidates {
-                guard let website = logins.loginWebsite(of: candidate, for: url) else {
-                    return early(.siteMismatch, site: logins.loginSite(url), browser: target.browser.displayName)
+                guard let website = logins.loginWebsite(of: candidate, for: effectiveURL) else {
+                    return early(.siteMismatch, site: logins.loginSite(effectiveURL), browser: target.browser.displayName, items: labels)
                 }
                 websites.append(website)
             }
@@ -107,10 +169,10 @@ extension VaultBroker {
             case .unknown:
                 break
             case .notAWebsite:
-                return early(.noMatchingTab, site: logins.loginSite(url), browser: target.browser.displayName, detail: pageNotAWebsite)
+                return early(.noMatchingTab, site: logins.loginSite(effectiveURL), browser: target.browser.displayName, items: labels, detail: pageNotAWebsite)
             case .url(let page):
                 if !websites.contains(where: { logins.loginAllows(website: $0, on: page) }) {
-                    return early(.noMatchingTab, site: logins.loginSite(url), browser: target.browser.displayName, detail: pageElsewhere)
+                    return early(.noMatchingTab, site: logins.loginSite(effectiveURL), browser: target.browser.displayName, items: labels, detail: pageElsewhere)
                 }
             }
         } else {
@@ -118,14 +180,14 @@ extension VaultBroker {
             switch target.page {
             case .unknown:
                 guard let website = logins.loginWebsite(of: item, for: nil) else {
-                    return early(.siteMismatch, site: nil, browser: target.browser.displayName, detail: "The item lists no website.")
+                    return early(.siteMismatch, site: nil, browser: target.browser.displayName, items: labels, detail: "The item lists no website.")
                 }
                 websites = [website]
             case .notAWebsite:
-                return early(.noMatchingTab, site: nil, browser: target.browser.displayName, detail: pageNotAWebsite)
+                return early(.noMatchingTab, site: nil, browser: target.browser.displayName, items: labels, detail: pageNotAWebsite)
             case .url(let page):
                 guard let website = logins.loginWebsite(of: item, for: page) else {
-                    return early(.siteMismatch, site: nil, browser: target.browser.displayName, detail: pageElsewhere)
+                    return early(.siteMismatch, site: nil, browser: target.browser.displayName, items: labels, detail: pageElsewhere)
                 }
                 websites = [website]
             }
@@ -153,9 +215,10 @@ extension VaultBroker {
         /// under a standing permission (`grant`).
         func fill(_ index: Int, grant: String? = nil, record: () -> String? = { nil }) async -> Filled {
             let item = candidates[index]
-            if let code = unreachable([item]) { return .answered(refuse(code, outcome: Self.outcome(code), items: [labels[index]])) }
-            // Still shared, and still listing that website, after the wait.
-            guard vault.agentSharedItems().contains(where: { $0.id == item.id && $0.database == item.database }), logins.loginWebsite(of: item, for: websites[index]) != nil else {
+            if let code = unreachableLogin([item], siteDomain: siteLookupDomain) { return .answered(refuse(code, outcome: Self.outcome(code), items: [labels[index]])) }
+            // Still available (visible or matching the site in an open agent-enabled database), and still listing that website, after the wait.
+            let livePool = siteLookupDomain.map(loginSitePool(for:)) ?? vault.agentSharedItems()
+            guard livePool.contains(where: { $0.id == item.id && $0.database == item.database }), logins.loginWebsite(of: item, for: websites[index]) != nil else {
                 return .answered(refuse(.notAvailable, outcome: .notAvailable, items: [labels[index]]))
             }
             // Agent access turned off while the window was up: nothing is filled.
@@ -196,10 +259,10 @@ extension VaultBroker {
             }
         }
 
-        // A standing permission for this item, site and agent: no window. Only for one item; a choice among several is
-        // always the owner's. The page is checked first; one that is not a sign-in for this account asks the owner.
+        // A standing permission for this item, site and agent: no window. Only for one listed item; an unlisted
+        // domain-matched item or a choice among several always asks the owner.
         var recheck: AgentLoginRecheck?
-        if candidates.count == 1, let grant = grants.grant(covering: query) {
+        if candidates.count == 1, allCandidatesListed, let grant = grants.grant(covering: query) {
             if limiter.isBlocked(caller.sessionKey, now: clock()) { return refuse(.tooManyRequests, outcome: .tooManyRequests, items: labels) }
             switch await fill(0, grant: grant) {
             case .answered(let answer): return answer
@@ -212,7 +275,7 @@ extension VaultBroker {
         defer { release(caller.sessionKey) }
         if Task.isCancelled { return refuse(.timeout, outcome: .timedOut, items: labels) }
         if limiter.blocksPrompt(for: caller, now: clock()) { return refuse(.tooManyRequests, outcome: .tooManyRequests, items: labels) }
-        if let code = unreachable(candidates) { return refuse(code, outcome: Self.outcome(code), items: labels) }
+        if let code = unreachableLogin(candidates, siteDomain: siteLookupDomain) { return refuse(code, outcome: Self.outcome(code), items: labels) }
         let rows = candidates.indices.map { index in
             AgentApprovalRow(
                 title: candidates[index].title,
@@ -248,7 +311,7 @@ extension VaultBroker {
             // No lasting choice: a standing permission already covers this, and could never cover a page like this one.
             prompt.page = recheck.path
             prompt.pageNote = recheck.reason.note
-        } else {
+        } else if allCandidatesListed {
             prompt.lasting = grants.lastingChoice(for: query)
         }
         let decision = await ask(prompt)
@@ -262,19 +325,42 @@ extension VaultBroker {
             log(request, caller: caller, outcome: .denied, items: labels, delivery: delivery)
             return .error(.denied, id: request.id)
         case .dismissed, .later:
-            let code = unreachable(candidates) ?? (vault.agentVaultLocked ? .locked : .timeout)
+            let code = unreachableLogin(candidates, siteDomain: siteLookupDomain) ?? (vault.agentVaultLocked ? .locked : .timeout)
             log(request, caller: caller, outcome: Self.outcome(code), items: labels, delivery: delivery)
             var answer = AgentResponse.error(code, id: request.id)
             if code == .timeout { answer.detail = notPassedNote }
             return answer
         }
-        // A lasting choice is recorded only once what it covers is known to still be there, and never from a window
-        // that offered none.
-        let filled = await fill(chosen) { recheck == nil ? self.grants.approved(query, decision: decision) : nil }
+        // A lasting choice is recorded only if the chosen item is STILL listed right now (prevents TOCTOU if
+        // visibility was turned off while the approval prompt was open), and never from a window that offered none.
+        let filled = await fill(chosen) {
+            guard recheck == nil, allCandidatesListed else { return nil }
+            let chosenItem = candidates[chosen]
+            let stillListed = self.vault.agentSharedItems().contains { $0.id == chosenItem.id && $0.database == chosenItem.database }
+            guard stillListed else { return nil }
+            return self.grants.approved(query, decision: decision)
+        }
         switch filled {
         case .answered(let answer): return answer
         case .askOwner: return refuse(.timeout, outcome: .timedOut, items: labels)  // not reached: only a standing fill asks
         }
+    }
+
+    private func loginSitePool(for site: String) -> [AgentItem] {
+        var pool = vault.agentItems(matchingSite: site)
+        var seen = Set(pool.map { "\($0.database)\u{0}\($0.id.uuidString)" })
+        for item in vault.agentSharedItems() where !item.isWallet {
+            let key = "\(item.database)\u{0}\(item.id.uuidString)"
+            if seen.insert(key).inserted { pool.append(item) }
+        }
+        return pool
+    }
+
+    private func unreachableLogin(_ items: [AgentItem], siteDomain: String?) -> AgentErrorCode? {
+        if let code = unreachable(items) { return code }
+        guard let siteDomain else { return nil }
+        let pool = loginSitePool(for: siteDomain)
+        return items.contains(where: { AgentResolver.isDuplicate($0, in: pool) }) ? .duplicate : nil
     }
 
     private func loginAnswer(_ request: AgentRequest, _ login: AgentLoginAnswer) -> AgentResponse {

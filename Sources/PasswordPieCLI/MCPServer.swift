@@ -550,7 +550,10 @@ final class MCPServer: @unchecked Sendable {
     static let instructions = """
     PasswordPie keeps the owner's passwords and keys on this Mac. Use passwordpie_run to run a command with secrets: \
     PasswordPie gives the values to the command, not to you, and conceals them in its output. passwordpie_list shows \
-    what the owner made visible to agents. To sign in on a website in the owner's browser, open its sign-in page and use \
+    what the owner explicitly made visible to agents; for a website account not listed there, you may still request \
+    it by domain using pp://site/<domain>[/<field>] (in passwordpie_run or passwordpie_read) or passwordpie_login \
+    with url. Domain lookups are rate-limited to prevent account scanning, and every match still requires owner \
+    approval. To sign in on a website in the owner's browser, open its sign-in page and use \
     passwordpie_login: PasswordPie fills the form, and you never see the password. When you create a key or token, \
     save it with passwordpie_save, which runs the command that prints it and hands the output to PasswordPie, rather \
     than printing it or writing it to a file: the owner is shown the command and where its output goes, and approves \
@@ -561,7 +564,7 @@ final class MCPServer: @unchecked Sendable {
     """
 
     static var tools: [[String: Any]] {
-        let reference = "A reference: pp://<folder>/<item>[/<field>] or pp://id/<UUID>[/<field>]; the field is password (the default), username, url, notes, a custom field's name, or attachment/<name>."
+        let reference = "A reference: pp://<folder>/<item>[/<field>], pp://id/<UUID>[/<field>], or pp://site/<domain>[/<field>]; the field is password (the default), username, url, notes, a custom field's name, or attachment/<name>."
         let guidance = " " + AgentConstants.mcpGuidance
         return [
             [
@@ -648,8 +651,8 @@ final class MCPServer: @unchecked Sendable {
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "ref": ["type": "string", "description": "The item to log in with: pp://<folder>/<item> or pp://id/<UUID> (no field). Leave out to be offered the visible items for url's site."],
-                        "url": ["type": "string", "description": "The sign-in page's address. Without ref, the owner picks among the visible items for its site."],
+                        "ref": ["type": "string", "description": "The item to log in with: pp://<folder>/<item>, pp://id/<UUID>, or pp://site/<domain> (no field). Leave out to look up matching accounts for url's website."],
+                        "url": ["type": "string", "description": "The sign-in page's address. Without ref, looks up matching accounts for its website across open agent-enabled databases and asks the owner."],
                         "submit": ["type": "boolean", "description": "Also press the form's own button after filling it. Default false."],
                         "browser": ["type": "string", "enum": ["chrome", "safari"], "description": "Which browser. Leave out for the one whose PasswordPie extension is connected."],
                         "reason": ["type": "string", "description": "Why, in a few words, for the owner's approval window."],

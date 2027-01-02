@@ -420,17 +420,42 @@ extension VaultSession: AgentVault {
         }
     }
 
-    /// The entry behind a shared item, read now from its own database: open, its switch on, the item still there, outside
-    /// the Recycle Bin and still shared. The request may have been resolved minutes ago.
-    private func agentSharedEntry(_ item: AgentItem) -> (file: OpenedFile, entry: VaultEntry)? {
+    /// Non-trashed, non-wallet entries matching `site` across open agent-enabled databases (including items not
+    /// explicitly marked Visible to Agents). Never includes wallets, the Recycle Bin, or databases whose switch is off.
+    func agentItems(matchingSite site: String) -> [AgentItem] {
+        let normalizedURL = site.contains("://") ? site : "https://\(site)"
+        guard BrowserSite(url: normalizedURL) != nil else { return [] }
+        return agentFiles.flatMap { file -> [AgentItem] in
+            let matched = SiteSuggestions.entries(
+                file.vault.entries.filter { !$0.trashed && !CryptoWallet.isWallet($0) },
+                pageURL: normalizedURL
+            )
+            guard !matched.isEmpty else { return [] }
+            let attachments = file.vault.attachmentNames(of: Set(matched.map(\.id)))
+            return matched.map { entry in
+                AgentItem(
+                    id: entry.id,
+                    database: file.url.path,
+                    folder: entry.groupPath,
+                    title: entry.title,
+                    fields: Self.agentFieldNames(entry),
+                    attachments: attachments[entry.id] ?? []
+                )
+            }
+        }
+    }
+
+    /// An entry in an open agent-enabled database, outside the Recycle Bin and not a wallet (whether or not it is
+    /// explicitly listed). Used only after on-demand website domain lookup and owner approval.
+    private func agentOpenEntry(_ item: AgentItem) -> (file: OpenedFile, entry: VaultEntry)? {
         guard !locked, !item.isWallet, let file = agentFile(item.database),
               let entry = file.vault.entries.first(where: { $0.id == item.id && !$0.trashed }),
-              AgentSharing(customData: file.vault.customData).covers(entry) else { return nil }
+              !CryptoWallet.isWallet(entry) else { return nil }
         return (file, entry)
     }
 
-    func agentSecret(_ item: AgentItem, field: AgentField) -> Data? {
-        guard !field.isWalletMaterial, let found = agentSharedEntry(item) else { return nil }
+    private func readSecret(from found: (file: OpenedFile, entry: VaultEntry), field: AgentField) -> Data? {
+        guard !field.isWalletMaterial else { return nil }
         let (file, entry) = (found.file, found.entry)
         switch field {
         case .attachment(let name):
@@ -442,6 +467,42 @@ extension VaultSession: AgentVault {
             if case .custom = field, !Self.agentFieldNames(entry).contains(key) { return nil }
             return Data(entry.value(for: key).utf8)
         }
+    }
+
+    func agentSiteSecret(_ item: AgentItem, field: AgentField) -> Data? {
+        guard let found = agentOpenEntry(item) else { return nil }
+        return readSecret(from: found, field: field)
+    }
+
+    func agentUsername(_ item: AgentItem) -> String? {
+        guard let username = agentOpenEntry(item)?.entry.username, !username.isEmpty else { return nil }
+        return username
+    }
+
+    /// Entry in an open agent-enabled database for browser login (covers both listed items and on-demand domain matches).
+    func agentSiteEntry(_ item: AgentItem) -> VaultEntry? {
+        agentOpenEntry(item)?.entry
+    }
+
+    /// List ID for browser login (covers both listed items and on-demand domain matches).
+    func agentSiteListID(_ item: AgentItem) -> UUID? {
+        guard agentSiteEntry(item) != nil else { return nil }
+        return listOrigins.first { $0.value == item.id && listPaths[$0.key] == item.database }?.key
+            ?? (listPaths[item.id] == item.database ? item.id : nil)
+    }
+
+    /// The entry behind a shared item, read now from its own database: open, its switch on, the item still there, outside
+    /// the Recycle Bin and still shared. The request may have been resolved minutes ago.
+    private func agentSharedEntry(_ item: AgentItem) -> (file: OpenedFile, entry: VaultEntry)? {
+        guard !locked, !item.isWallet, let file = agentFile(item.database),
+              let entry = file.vault.entries.first(where: { $0.id == item.id && !$0.trashed }),
+              AgentSharing(customData: file.vault.customData).covers(entry) else { return nil }
+        return (file, entry)
+    }
+
+    func agentSecret(_ item: AgentItem, field: AgentField) -> Data? {
+        guard let found = agentSharedEntry(item) else { return nil }
+        return readSecret(from: found, field: field)
     }
 
     /// A shared item's entry in its own database, for a login. Nil when it is no longer there, no longer shared, or its

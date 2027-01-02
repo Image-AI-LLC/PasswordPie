@@ -357,8 +357,10 @@ enum Arguments {
       passwordpie check-import FOLDER [--inside FOLDER] [--reason TEXT] [--wait SECONDS] [--json]
       passwordpie mcp
 
-    REF is pp://<folder>/<item>[/<field>] or pp://id/<UUID>[/<field>]; the field is password (the default), username,
-    url, notes, a custom field's name, or attachment/<name>. `passwordpie list` shows what is visible to agents.
+    REF is pp://<folder>/<item>[/<field>], pp://id/<UUID>[/<field>], or pp://site/<domain>[/<field>]; the field is
+    password (the default), username, url, notes, a custom field's name, or attachment/<name>. `passwordpie list`
+    shows what is explicitly visible to agents; `pp://site/<domain>` (and `login --url`) can also request matching
+    accounts by website domain from open agent-enabled databases, subject to owner approval and rate limiting.
 
     run starts COMMAND with the values in its environment (--env), in short-lived files whose paths are in the
     environment (--file), or on its standard input (--stdin), and replaces every value in its output with
@@ -378,7 +380,8 @@ enum Arguments {
 
     login fills REF's username and password into the sign-in form of the tab in front of the owner's browser, through
     PasswordPie's extension, after the owner approves; --submit also presses the form's button. Open the sign-in page
-    first. Without REF, --url offers the owner the visible items for that site. You get the outcome and the item's
+    first. Without REF, --url (or pp://site/<domain>) looks up matching accounts for that website across open
+    agent-enabled databases and asks the owner to approve. You get the outcome and the item's
     title, username and websites, never the password.
 
     wallet prints JSON. Use a wallet REF from wallet list (no field). address shows its public details and log shows

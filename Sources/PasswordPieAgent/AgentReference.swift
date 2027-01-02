@@ -78,9 +78,41 @@ public enum AgentField: Equatable, Hashable, Sendable {
     }
 }
 
-/// `pp://<folder path>/<item title>[/<field>]` or `pp://id/<item UUID>[/<field>]`. See docs/AGENTS.md, "References".
+/// Validates and normalizes website domain targets for `pp://site/<domain>` references.
+public enum AgentSite {
+    /// Normalizes a bare host (with optional `:port`), returning nil for non-domain titles (such as `"MyToken"`),
+    /// full URLs containing paths/queries, or invalid hosts.
+    public static func normalizeHost(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "?" || $0 == "#" || $0 == "@" }),
+              !trimmed.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+            return nil
+        }
+        guard let url = URL(string: "https://\(trimmed)"),
+              url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil, url.fragment == nil,
+              var host = url.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        while host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty else { return nil }
+        let isLocalhost = host == "localhost"
+        let isIPv6 = host.contains(":")
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        let isDomainOrIPv4 = labels.count >= 2 && labels.allSatisfy { !$0.isEmpty }
+        guard isLocalhost || isIPv6 || isDomainOrIPv4 else { return nil }
+        let shownHost = isIPv6 ? "[\(host)]" : host
+        if let port = url.port, port != 443, port != 80 {
+            return "\(shownHost):\(port)"
+        }
+        return shownHost
+    }
+}
+
+/// `pp://<folder path>/<item title>[/<field>]`, `pp://id/<item UUID>[/<field>]`, or `pp://site/<domain>[/<field>]`.
+/// See docs/AGENTS.md, "References".
 /// A path reference can be read more than one way (is the last part a field, or the title?), so it keeps every reading
-/// and the resolver tries them all against the shared items.
+/// and the resolver tries them all against the visible items.
 public struct AgentReference: Equatable, Sendable {
     public struct Reading: Equatable, Sendable {
         public var folder: [String]
@@ -90,6 +122,7 @@ public struct AgentReference: Equatable, Sendable {
 
     public enum Target: Equatable, Sendable {
         case id(UUID, AgentField)
+        case site(String, AgentField)
         case path([Reading])
     }
 
@@ -126,6 +159,16 @@ public struct AgentReference: Equatable, Sendable {
             }
             return
         }
+        if segments.count >= 2, segments[0] == "site", let domain = AgentSite.normalizeHost(segments[1]) {
+            let rest = Array(segments.dropFirst(2))
+            switch rest.count {
+            case 0: target = .site(domain, .password)
+            case 1: target = .site(domain, AgentField(name: rest[0]))
+            case 2 where rest[0] == "attachment": target = .site(domain, .attachment(rest[1]))
+            default: throw ParseError.empty
+            }
+            return
+        }
         var readings = [Reading(folder: Array(segments.dropLast()), title: segments[segments.count - 1], field: .password)]
         if segments.count >= 2 {
             readings.append(Reading(folder: Array(segments.dropLast(2)), title: segments[segments.count - 2], field: AgentField(name: segments[segments.count - 1])))
@@ -156,6 +199,16 @@ public struct AgentReference: Equatable, Sendable {
 
     public static func id(_ id: UUID, field: AgentField? = nil) -> String {
         scheme + (["id", id.uuidString] + (field?.referenceSuffix ?? []).map(encode)).joined(separator: "/")
+    }
+
+    public static func site(_ domain: String, field: AgentField? = nil) -> String {
+        scheme + (["site", encode(domain)] + (field?.referenceSuffix ?? []).map(encode)).joined(separator: "/")
+    }
+
+    /// The website domain when this reference targets `pp://site/<domain>[/<field>]`, else nil.
+    public var siteDomain: String? {
+        if case .site(let domain, _) = target { return domain }
+        return nil
     }
 }
 
@@ -230,6 +283,8 @@ public enum AgentResolver {
         switch reference.target {
         case .id(let id, let field):
             matches = shared.filter { $0.id == id && $0.has(field) }.map { ($0, field) }
+        case .site:
+            return .notAvailable
         case .path(let readings):
             for reading in readings {
                 for item in shared where item.folder == reading.folder && item.title == reading.title && item.has(reading.field) {

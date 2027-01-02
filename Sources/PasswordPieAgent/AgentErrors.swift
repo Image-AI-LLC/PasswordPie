@@ -85,6 +85,12 @@ public enum AgentRefusal {
         case .notAvailable:
             // Wallet references use a separate list and cannot inherit folder visibility.
             if let detail { return detail }
+            if let ref, let parsed = try? AgentReference(ref), let domain = parsed.siteDomain {
+                return "No account matching \(domain) was found in open agent-enabled databases."
+            }
+            if let ref, !ref.hasPrefix(AgentReference.scheme), !ref.isEmpty {
+                return "No account matching \(ref) was found in open agent-enabled databases."
+            }
             let what = ref.map { "Nothing visible to agents matches \($0)." } ?? "Nothing visible to agents matches that reference."
             let check = mcp ? "Check the name with passwordpie_list" : "Check the name with `passwordpie list`"
             return what + " \(check); if the item exists, ask the owner to turn on Visible to Agents on it (or its folder) in PasswordPie."

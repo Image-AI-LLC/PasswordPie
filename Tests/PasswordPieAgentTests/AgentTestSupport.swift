@@ -10,6 +10,7 @@ final class FakeVault: AgentVault {
     var items: [AgentItem] = []
     var shared: Set<UUID> = []
     var values: [UUID: [AgentField: Data]] = [:]
+    var sites: [UUID: [String]] = [:]
     var secretReads = 0
     /// How many databases that may serve agents are closed while locked: by default the one database, as before.
     var hinted = 1
@@ -28,17 +29,39 @@ final class FakeVault: AgentVault {
         return items.filter { shared.contains($0.id) && open.contains($0.database) }
     }
 
+    func agentItems(matchingSite site: String) -> [AgentItem] {
+        let open = Set(agentOpenDatabases)
+        let needle = site.lowercased()
+        return items.filter { item in
+            guard open.contains(item.database), !item.isWallet else { return false }
+            return (sites[item.id] ?? []).contains { $0.lowercased() == needle }
+        }
+    }
+
     func agentSecret(_ item: AgentItem, field: AgentField) -> Data? {
         secretReads += 1
         return values[item.id]?[field]
     }
 
+    func agentSiteSecret(_ item: AgentItem, field: AgentField) -> Data? {
+        let open = Set(agentOpenDatabases)
+        guard open.contains(item.database), !item.isWallet else { return nil }
+        secretReads += 1
+        return values[item.id]?[field]
+    }
+
+    func agentUsername(_ item: AgentItem) -> String? {
+        guard let data = values[item.id]?[.username], let text = String(data: data, encoding: .utf8), !text.isEmpty else { return nil }
+        return text
+    }
+
     @discardableResult
-    func add(_ title: String, folder: [String] = ["Agents"], password: String, fields: [String: String] = [:], attachments: [String: Data] = [:], shared isShared: Bool = true) -> AgentItem {
+    func add(_ title: String, folder: [String] = ["Agents"], password: String, username: String = "user", url: String = "", sites matchingSites: [String] = [], fields: [String: String] = [:], attachments: [String: Data] = [:], shared isShared: Bool = true) -> AgentItem {
         let item = AgentItem(id: UUID(), database: Self.path, folder: folder, title: title, fields: fields.keys.sorted(), attachments: attachments.keys.sorted())
         items.append(item)
         if isShared { shared.insert(item.id) }
-        var stored: [AgentField: Data] = [.password: Data(password.utf8), .username: Data("user".utf8), .url: Data(), .notes: Data()]
+        if !matchingSites.isEmpty { sites[item.id] = matchingSites }
+        var stored: [AgentField: Data] = [.password: Data(password.utf8), .username: Data(username.utf8), .url: Data(url.utf8), .notes: Data()]
         for (key, value) in fields { stored[.custom(key)] = Data(value.utf8) }
         for (key, value) in attachments { stored[.attachment(key)] = value }
         values[item.id] = stored

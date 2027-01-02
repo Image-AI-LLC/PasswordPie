@@ -195,6 +195,7 @@ final class AgentLoginTests: XCTestCase {
     }
 
     func testAURLWithNoSharedItemIsNotAvailable() async {
+        logins.target?.page = .url("https://bank.example/")
         let answer = await broker().handle(.login(nil, url: "https://bank.example/"), from: Callers.make())
         XCTAssertEqual(answer.errorCode, .notAvailable)
         XCTAssertEqual(answer.ref, "https://bank.example/")

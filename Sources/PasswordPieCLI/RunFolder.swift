@@ -43,7 +43,7 @@ enum RunFolder {
     private static func attachmentName(_ ref: String) -> String? {
         guard let reference = try? AgentReference(ref) else { return nil }
         switch reference.target {
-        case .id(_, .attachment(let name)): return name
+        case .id(_, .attachment(let name)), .site(_, .attachment(let name)): return name
         case .path(let readings):
             for reading in readings {
                 if case .attachment(let name) = reading.field { return name }

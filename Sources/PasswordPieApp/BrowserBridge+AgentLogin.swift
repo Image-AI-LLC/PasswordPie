@@ -291,12 +291,12 @@ final class AgentLoginBridge: AgentBrowserLogins {
     }
 
     func loginOverview(_ item: AgentItem) -> AgentLoginOverview? {
-        guard let entry = session.agentEntry(item) else { return nil }
+        guard let entry = session.agentSiteEntry(item) else { return nil }
         return AgentLoginOverview(title: entry.title, username: entry.username, websites: entryWebsites(entry))
     }
 
     func loginWebsite(of item: AgentItem, for page: String?) -> String? {
-        guard let entry = session.agentEntry(item) else { return nil }
+        guard let entry = session.agentSiteEntry(item) else { return nil }
         if let page { return SiteSuggestions.matchingWebsite(of: entry, pageURL: page) }
         return entryWebsites(entry).first { webURL($0) != nil }
     }
@@ -310,14 +310,14 @@ final class AgentLoginBridge: AgentBrowserLogins {
     }
 
     func loginCodePlan(_ item: AgentItem) -> AgentLoginCodePlan {
-        guard let entry = session.agentEntry(item), OneTimeCodes.hasCode(entry) else { return .none }
+        guard let entry = session.agentSiteEntry(item), OneTimeCodes.hasCode(entry) else { return .none }
         // The bridge's own check, the one the page's code request meets (always allowed for free TOTP).
         return bridge.codeAllowed() ? .fill : .needsPremium
     }
 
     func login(_ plan: AgentLoginPlan) async -> AgentLoginEnd {
-        guard let listID = session.agentListID(plan.item) else {
-            // Its database closed: locked. Still open: unshared, switched off or gone.
+        guard let listID = session.agentSiteListID(plan.item) else {
+            // Its database closed: locked. Still open: switched off or gone.
             return session.agentDatabaseIsOpen(plan.item.database) ? .finished(.timedOut, code: nil, detail: "The item is no longer there.") : .locked
         }
         return await bridge.agentLogin(plan, entryID: listID)
