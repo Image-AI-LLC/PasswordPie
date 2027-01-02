@@ -360,12 +360,6 @@ final class AgentAccess: ObservableObject {
     /// Launches the agent's own installer via LaunchServices (`open` / Terminal / desktop deeplink).
     func installMCPHost(_ host: AgentMCPSetup.Host) {
         switch host.install {
-        case .openURL(let url):
-            let message = openURL(url)
-                ? "Opened \(host.name) to finish installing PasswordPie."
-                : "Could not open \(host.name). Copy the snippet instead."
-            installNotice = message
-            connectNotice = message
         case .terminalCommand(let script, let prefix):
             launchTerminalInstaller(script: script, prefix: prefix, hostName: host.name)
         case .openURLOrTerminal(let url, let script, let prefix):

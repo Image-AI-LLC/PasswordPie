@@ -14,8 +14,6 @@ public enum AgentMCPSetup {
     }
 
     public enum InstallMethod: Equatable, Sendable {
-        /// Opens a URL directly via macOS LaunchServices (`open` / `NSWorkspace.shared.open`).
-        case openURL(URL)
         /// Launches a short shell script in Terminal.app so the user sees the agent's own CLI install output.
         case terminalCommand(script: String, prefix: String)
         /// Opens a desktop deeplink when a handler app is installed; otherwise launches a Terminal installer script.
@@ -327,14 +325,12 @@ public enum AgentMCPSetup {
         var sectionDisabled = false
 
         for rawLine in toml.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
-            let uncommented = stripTOMLComment(line).trimmingCharacters(in: .whitespaces)
+            let uncommented = stripTOMLComment(rawLine).trimmingCharacters(in: .whitespaces)
             if uncommented.isEmpty { continue }
 
             if inDisabledList {
                 disabledListBuffer += " " + uncommented
-                if uncommented.contains("]") {
+                if hasUnquotedClosingBracket(uncommented) {
                     inDisabledList = false
                     if tomlStringArrayContains(disabledListBuffer, value: serverName) {
                         return .disabled
@@ -359,7 +355,7 @@ public enum AgentMCPSetup {
             if inTopLevel && checkDisabledList {
                 let parts = uncommented.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
                 if parts.count == 2 && parts[0] == "disabled_mcp_servers" && parts[1].hasPrefix("[") {
-                    if parts[1].contains("]") {
+                    if hasUnquotedClosingBracket(parts[1]) {
                         if tomlStringArrayContains(parts[1], value: serverName) {
                             return .disabled
                         }
@@ -413,6 +409,28 @@ public enum AgentMCPSetup {
             }
         }
         return result
+    }
+
+    /// True when `text` contains a `]` outside TOML string literals.
+    private static func hasUnquotedClosingBracket(_ text: String) -> Bool {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        for ch in text {
+            if escaped { escaped = false; continue }
+            if inDouble {
+                if ch == "\\" { escaped = true } else if ch == "\"" { inDouble = false }
+            } else if inSingle {
+                if ch == "'" { inSingle = false }
+            } else if ch == "\"" {
+                inDouble = true
+            } else if ch == "'" {
+                inSingle = true
+            } else if ch == "]" {
+                return true
+            }
+        }
+        return false
     }
 
     /// Checks whether a TOML string array literal (e.g. `["a", "passwordpie"]`) contains `value`.

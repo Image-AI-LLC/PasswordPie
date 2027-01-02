@@ -72,7 +72,7 @@ struct AgentHostIcon: View {
     }
 }
 
-struct AgentVectorMark: Shape {
+private struct AgentVectorMark: Shape {
     let segments: [AgentBrandVectors.Segment]
 
     func path(in rect: CGRect) -> Path {
@@ -101,7 +101,7 @@ struct AgentVectorMark: Shape {
     }
 }
 
-enum AgentBrandVectors {
+private enum AgentBrandVectors {
     enum Segment {
         case m(CGFloat, CGFloat)
         case l(CGFloat, CGFloat)

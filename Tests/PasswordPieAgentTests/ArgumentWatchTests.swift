@@ -279,8 +279,8 @@ final class AgentMCPSetupTests: XCTestCase {
         // disabling even a server defined only in ~/.cursor/mcp.json.
         try "disabled_mcp_servers = [\"passwordpie\"]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home), "grok disabled_mcp_servers must override ~/.cursor/mcp.json")
-        try "disabled_mcp_servers = [\n  \"other\",\n  \"passwordpie\",\n]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
-        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home), "multiline disabled_mcp_servers must override ~/.cursor/mcp.json")
+        try "disabled_mcp_servers = [\n  \"other[1]\",\n  \"passwordpie\",\n]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home), "multiline disabled_mcp_servers with brackets inside strings must override ~/.cursor/mcp.json")
         try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\nenabled = false\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home), "disabled ~/.grok/config.toml section must override ~/.cursor/mcp.json")
         try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\ndisabled = true\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
