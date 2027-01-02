@@ -270,9 +270,7 @@ final class WalletEditorModel: ObservableObject {
 
     var saveTooltipText: String? {
         guard !closed, !saving else { return nil }
-        let messages = validationIssues.map(\.message)
-        guard !messages.isEmpty else { return nil }
-        return "\(saveTooltipTitle):\n" + messages.map { "• \($0)" }.joined(separator: "\n")
+        return formValidationTooltipText(title: saveTooltipTitle, messages: validationIssues.map(\.message))
     }
 
     @discardableResult
@@ -349,37 +347,6 @@ final class WalletEditorModel: ObservableObject {
 private struct WalletEditorHeight: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-private struct SaveTooltipShape: Shape {
-    var cornerRadius: CGFloat = 8
-    var arrowWidth: CGFloat = 12
-    var arrowHeight: CGFloat = 6
-    var arrowTrailing: CGFloat = 38
-
-    func path(in rect: CGRect) -> Path {
-        let r = min(cornerRadius, rect.width / 2, max(0, (rect.height - arrowHeight) / 2))
-        let bodyBottom = max(r * 2, rect.height - arrowHeight)
-        let minArrowX = r + arrowWidth / 2
-        let maxArrowX = max(minArrowX, rect.width - r - arrowWidth / 2)
-        let arrowX = min(max(rect.width - arrowTrailing, minArrowX), maxArrowX)
-
-        var path = Path()
-        path.move(to: CGPoint(x: r, y: 0))
-        path.addLine(to: CGPoint(x: rect.width - r, y: 0))
-        path.addArc(center: CGPoint(x: rect.width - r, y: r), radius: r, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
-        path.addLine(to: CGPoint(x: rect.width, y: bodyBottom - r))
-        path.addArc(center: CGPoint(x: rect.width - r, y: bodyBottom - r), radius: r, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
-        path.addLine(to: CGPoint(x: arrowX + arrowWidth / 2, y: bodyBottom))
-        path.addLine(to: CGPoint(x: arrowX, y: rect.height))
-        path.addLine(to: CGPoint(x: arrowX - arrowWidth / 2, y: bodyBottom))
-        path.addLine(to: CGPoint(x: r, y: bodyBottom))
-        path.addArc(center: CGPoint(x: r, y: bodyBottom - r), radius: r, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
-        path.addLine(to: CGPoint(x: 0, y: r))
-        path.addArc(center: CGPoint(x: r, y: r), radius: r, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
-        path.closeSubpath()
-        return path
-    }
 }
 
 struct WalletEditorSheet: View {
@@ -477,7 +444,7 @@ struct WalletEditorSheet: View {
             .tint(Palette.brandAccent)
             .overlay(alignment: .bottomTrailing) {
                 if showingSaveTooltip {
-                    saveTooltip
+                    FormValidationTooltip(title: model.saveTooltipTitle, messages: model.validationIssues.map(\.message))
                         .padding(.trailing, 20)
                         .padding(.bottom, 48)
                         .transition(.opacity)
@@ -498,36 +465,6 @@ struct WalletEditorSheet: View {
         case .confirmation: return .password
         default: return field
         }
-    }
-
-    private var saveTooltip: some View {
-        let surface = dark ? Color(hex: 0x3D352E) : Color(hex: 0xFFFDF8)
-        let border = Palette.error(dark: dark).opacity(dark ? 0.55 : 0.35)
-        return VStack(alignment: .leading, spacing: 5) {
-            Text(model.saveTooltipTitle)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Palette.error(dark: dark))
-            ForEach(Array(model.validationIssues.enumerated()), id: \.offset) { _, issue in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("•")
-                        .foregroundStyle(Palette.error(dark: dark))
-                    Text(issue.message)
-                        .foregroundStyle(Palette.text(dark: dark))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .font(.system(size: 11.5))
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 9)
-        .padding(.bottom, 15)
-        .frame(maxWidth: 300, alignment: .leading)
-        .background(
-            SaveTooltipShape()
-                .fill(surface)
-                .shadow(color: .black.opacity(dark ? 0.45 : 0.16), radius: 10, y: 4)
-        )
-        .overlay(SaveTooltipShape().stroke(border, lineWidth: 1))
     }
 
     private var rule: some View {
