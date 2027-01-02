@@ -16,6 +16,8 @@ final class ChromeBatchRowView: NSView {
     private var summary: String?
     /// The button's words.
     private(set) var actionTitle = ChromeBatchRowView.reviewTitle
+    /// Optional red numeric badge drawn left of `summary` (live agent requests waiting).
+    private var badgeCount: Int = 0
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -23,10 +25,11 @@ final class ChromeBatchRowView: NSView {
     /// The panel moves by its background; without this a press here starts a drag and the click never arrives.
     override var mouseDownCanMoveWindow: Bool { false }
 
-    func show(_ summary: String?, action: String = ChromeBatchRowView.reviewTitle) {
-        guard summary != self.summary || action != actionTitle else { return }
+    func show(_ summary: String?, action: String = ChromeBatchRowView.reviewTitle, badgeCount: Int = 0) {
+        guard summary != self.summary || action != actionTitle || badgeCount != self.badgeCount else { return }
         self.summary = summary
         actionTitle = action
+        self.badgeCount = badgeCount
         setAccessibilityElement(summary != nil)
         setAccessibilityRole(.group)
         setAccessibilityLabel(summary)
@@ -91,7 +94,24 @@ final class ChromeBatchRowView: NSView {
             (text as NSString).draw(with: rect, options: [.usesLineFragmentOrigin], attributes: [.font: usedFont, .foregroundColor: color, .paragraphStyle: style])
         }
         let review = reviewRect
-        draw(summary, x: 12, width: review.minX - 16, color: MenuPalette.text)
+        var textX: CGFloat = 12
+        if badgeCount > 0 {
+            let label = MenuBarIcon.badgeText(for: badgeCount)
+            let pillWidth: CGFloat = badgeCount > 9 ? 20 : 15
+            let pillHeight: CGFloat = 15
+            let pillRect = NSRect(x: textX, y: (row.midY - pillHeight / 2).rounded(), width: pillWidth, height: pillHeight)
+            NSColor(srgbRed: 0xD6 / 255.0, green: 0x45 / 255.0, blue: 0x3A / 255.0, alpha: 1).setFill()
+            NSBezierPath(roundedRect: pillRect, xRadius: pillHeight / 2, yRadius: pillHeight / 2).fill()
+            let badgeFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: badgeFont, .foregroundColor: NSColor.white]
+            let size = (label as NSString).size(withAttributes: attrs)
+            (label as NSString).draw(
+                in: NSRect(x: pillRect.midX - size.width / 2, y: pillRect.midY - size.height / 2 - 0.5, width: size.width, height: size.height),
+                withAttributes: attrs
+            )
+            textX = pillRect.maxX + 7
+        }
+        draw(summary, x: textX, width: review.minX - textX - 4, color: MenuPalette.text)
         draw(actionTitle, x: review.minX + Self.reviewPadding / 2, width: review.width, color: MenuPalette.caret)
         draw(Self.dismissTitle, x: dismissRect.minX + 9, width: dismissRect.width - 9, color: MenuPalette.secondaryText, weight: NSFont.menuFont(ofSize: 14))
     }

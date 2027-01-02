@@ -16,6 +16,7 @@ struct AgentsPane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
             group("Agent access") { accessSection }
+            group("Notifications") { notificationsSection }
             group("Databases") { databaseSection }
             group("Saves waiting for you") { savesSection }
             group("Requests from other Macs") { requestsSection }
@@ -30,6 +31,7 @@ struct AgentsPane: View {
             // Opening the list announces what it shows: the dot and the panel's row go.
             access.refreshRequests(force: true)
             access.announceRequests()
+            Task { await access.inbox.refreshNotificationAuthorization() }
         }
     }
 
@@ -55,6 +57,12 @@ struct AgentsPane: View {
                 Text(problem).font(note).foregroundStyle(.red)
             }
         }
+    }
+
+    // MARK: Notifications
+
+    private var notificationsSection: some View {
+        AgentNotificationSettingsRow(access: access, inbox: access.inbox)
     }
 
     // MARK: Databases

@@ -213,10 +213,17 @@ public protocol AgentApprover: AnyObject {
     func withdraw(_ id: UUID)
 }
 
-/// A request waiting for the owner to unlock, for the lock screen's line.
+/// A request waiting for the owner to unlock, for the lock screen's line and the anchored review panel.
 public struct AgentWaiting: Equatable, Sendable {
     public var agent: String
     public var count: Int
+    public var deadline: Date?
+
+    public init(agent: String, count: Int, deadline: Date? = nil) {
+        self.agent = agent
+        self.count = count
+        self.deadline = deadline
+    }
 
     /// "Claude Code is waiting for 2 secrets."
     public static func lockScreenLine(_ waiting: [AgentWaiting]) -> String? {
@@ -765,7 +772,7 @@ public final class VaultBroker {
         let seconds = Double(min(max(request.wait ?? AgentConstants.defaultWaitSeconds, 0), AgentConstants.maxWaitSeconds))
         let deadline = clock().addingTimeInterval(seconds)
         let token = UUID()
-        waiting[token] = AgentWaiting(agent: caller.agentName, count: max(count, 1))
+        waiting[token] = AgentWaiting(agent: caller.agentName, count: max(count, 1), deadline: deadline)
         defer { waiting[token] = nil }
         onNeedsUnlock?()
         while pending() {

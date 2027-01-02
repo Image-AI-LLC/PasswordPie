@@ -134,3 +134,126 @@ enum MenuBarIcon {
         path.close()
     }
 }
+
+// MARK: - Dual-Hit-Zone Status Item Badge (Live Agent Requests)
+
+enum StatusItemMode: Equatable {
+    case idle
+    case dot
+    case liveCount(Int, active: Bool)
+}
+
+enum StatusItemHitZone: Equatable {
+    case pie
+    case badge
+}
+
+extension MenuBarIcon {
+    /// Horizontal split inside the expanded status item button: clicks left of this open Quick Access,
+    /// clicks at or right of this open the Anchored Agent Request Review Panel.
+    static let badgeHitSplitX: CGFloat = 24
+
+    static func badgeText(for count: Int) -> String {
+        count > 9 ? "9+" : "\(max(count, 1))"
+    }
+
+    static func statusItemWidth(for mode: StatusItemMode) -> CGFloat {
+        switch mode {
+        case .idle, .dot:
+            return NSStatusItem.squareLength
+        case .liveCount(let count, _):
+            return count > 9 ? 54 : 48
+        }
+    }
+
+    static func hitZone(atX x: CGFloat, mode: StatusItemMode) -> StatusItemHitZone {
+        guard case .liveCount(let count, _) = mode, count > 0 else { return .pie }
+        return x >= badgeHitSplitX ? .badge : .pie
+    }
+}
+
+/// Custom dual-zone content view placed inside `statusItem.button` whenever live agent requests are waiting.
+/// Keeps the Pie as a native macOS template `NSImageView` (auto-tinting for every wallpaper/appearance) while
+/// rendering the crisp `#D6453A` red numeric badge beside it in an independent ~24pt hit target.
+final class MenuBarStatusBadgeView: NSView {
+    private let pieView = NSImageView()
+    private var count: Int = 0
+    private var active: Bool = false
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        pieView.image = MenuBarIcon.image(dot: false)
+        pieView.imageScaling = .scaleNone
+        addSubview(pieView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func update(count: Int, active: Bool) {
+        self.count = count
+        self.active = active
+        pieView.image = MenuBarIcon.image(dot: false)
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        let iconSize = MenuBarIcon.size
+        pieView.frame = NSRect(
+            x: 4,
+            y: ((bounds.height - iconSize.height) / 2).rounded(),
+            width: iconSize.width,
+            height: iconSize.height
+        )
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard count > 0 else { return }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let text = MenuBarIcon.badgeText(for: count)
+        let pillWidth: CGFloat = count > 9 ? 22 : 16
+        let pillHeight: CGFloat = 16
+        let pillX = MenuBarIcon.badgeHitSplitX + ((bounds.width - MenuBarIcon.badgeHitSplitX - pillWidth) / 2).rounded()
+        let pillY = ((bounds.height - pillHeight) / 2).rounded()
+        let pillRect = NSRect(x: pillX, y: pillY, width: pillWidth, height: pillHeight)
+
+        if active {
+            let highlightRect = NSRect(
+                x: MenuBarIcon.badgeHitSplitX,
+                y: 2,
+                width: max(0, bounds.width - MenuBarIcon.badgeHitSplitX - 2),
+                height: max(0, bounds.height - 4)
+            )
+            let fill = isDark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.10)
+            fill.setFill()
+            NSBezierPath(roundedRect: highlightRect, xRadius: 5, yRadius: 5).fill()
+        }
+
+        let badgeColor = NSColor(srgbRed: isDark ? 0xE0 / 255.0 : 0xD6 / 255.0,
+                                 green: isDark ? 0x46 / 255.0 : 0x45 / 255.0,
+                                 blue: isDark ? 0x3B / 255.0 : 0x3A / 255.0,
+                                 alpha: 1)
+        badgeColor.setFill()
+        NSBezierPath(roundedRect: pillRect, xRadius: pillHeight / 2, yRadius: pillHeight / 2).fill()
+
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        let textRect = NSRect(
+            x: pillRect.midX - size.width / 2,
+            y: pillRect.midY - size.height / 2 - 0.5,
+            width: size.width,
+            height: size.height
+        )
+        (text as NSString).draw(in: textRect, withAttributes: attrs)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
