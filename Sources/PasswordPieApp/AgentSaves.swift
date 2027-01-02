@@ -260,7 +260,7 @@ enum AgentSaveApply {
     static func target(of proposal: AgentProposal, in vault: Vault, sharing: AgentSharing) -> Result<Int?, Problem> {
         if let id = proposal.item {
             guard let index = vault.entries.firstIndex(where: { $0.id == id && !$0.trashed }), sharing.covers(vault.entries[index]) else {
-                return .failure(Problem(message: "The item is no longer in this database, or no longer shared with agents."))
+                return .failure(Problem(message: "The item is no longer in this database, or no longer visible to agents."))
             }
             return .success(index)
         }
@@ -271,7 +271,7 @@ enum AgentSaveApply {
             let entry = vault.entries[index]
             return entry.groupPath == proposal.folder && entry.title == proposal.title && sharing.covers(entry)
         }
-        if places.count > 1 { return .failure(Problem(message: "Two items shared with agents are at this place now.")) }
+        if places.count > 1 { return .failure(Problem(message: "Two items visible to agents are at this place now.")) }
         return .success(places.first)
     }
 

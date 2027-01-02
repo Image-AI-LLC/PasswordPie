@@ -317,7 +317,7 @@ enum Arguments {
         }
         if let ref = options.ref, (try? AgentReference(ref)) == nil { throw UsageError("\(ref) is not a reference (pp://folder/item).") }
         guard options.ref != nil || options.url != nil else {
-            throw UsageError("login needs a reference, or --url to be offered the shared items for that site: passwordpie login pp://folder/item [--url URL].")
+            throw UsageError("login needs a reference, or --url to be offered the visible items for that site: passwordpie login pp://folder/item [--url URL].")
         }
         return options
     }
@@ -358,7 +358,7 @@ enum Arguments {
       passwordpie mcp
 
     REF is pp://<folder>/<item>[/<field>] or pp://id/<UUID>[/<field>]; the field is password (the default), username,
-    url, notes, a custom field's name, or attachment/<name>. `passwordpie list` shows what is shared with agents.
+    url, notes, a custom field's name, or attachment/<name>. `passwordpie list` shows what is visible to agents.
 
     run starts COMMAND with the values in its environment (--env), in short-lived files whose paths are in the
     environment (--file), or on its standard input (--stdin), and replaces every value in its output with
@@ -378,7 +378,7 @@ enum Arguments {
 
     login fills REF's username and password into the sign-in form of the tab in front of the owner's browser, through
     PasswordPie's extension, after the owner approves; --submit also presses the form's button. Open the sign-in page
-    first. Without REF, --url offers the owner the shared items for that site. You get the outcome and the item's
+    first. Without REF, --url offers the owner the visible items for that site. You get the outcome and the item's
     title, username and websites, never the password.
 
     wallet prints JSON. Use a wallet REF from wallet list (no field). address shows its public details and log shows
@@ -390,19 +390,19 @@ enum Arguments {
 
     write-env reads a project (FOLDER, or the folder you are in) for the variables it reads (process.env.X,
     os.environ["X"], os.getenv, $X in shell scripts, and the names in its .env) and shows the .env.pp that names only
-    those, as references to the items shared with agents: one file per --identity when the project works with two
+    those, as references to the items visible to agents: one file per --identity when the project works with two
     accounts. --also adds a name a library reads without the code spelling it out. Nothing is written without --write,
     and a file that is already there is kept unless you add --force. It reads names, never a value.
 
     check-import compares a folder of .env files with what PasswordPie holds, after the owner approves: for every
     variable and key file it prints same, differs or missing, never a value, and exits 78 unless all are the same.
     PasswordPie reads the folder and compares inside the app. Run it before the files are deleted. --inside names the
-    folder the import put everything in, when it did. missing also means not shared with agents.
+    folder the import put everything in, when it did. missing also means not visible to agents.
 
     save hands PasswordPie a value you made (a new API key): it reads it from standard input, never from an
     argument, and drops one line break at its end (an attachment/<name> keeps its bytes). The owner sees where it
     goes, never the value, and saves it with Touch ID: it prints `saved REF`, or `pending ID` (exit 79) when the
-    owner answers later in PasswordPie; `status` lists your proposals. A shared item at that place is changed (the old
+    owner answers later in PasswordPie; `status` lists your proposals. A visible item at that place is changed (the old
     value goes into its history); else a new item is made: with three parts or more the last part is the field
     (pp://Agents/Stripe/API key), with two the item's password (pp://Agents/Cloudflare token).
 

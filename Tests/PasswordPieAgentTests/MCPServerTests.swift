@@ -241,7 +241,7 @@ final class MCPServerTests: XCTestCase {
             XCTAssertEqual(unshared.structured["error"] as? String, "not-available")
             XCTAssertEqual(unshared.text, absent.text)
             XCTAssertTrue(unshared.text.contains("passwordpie_wallet_list"))
-            XCTAssertTrue(unshared.text.contains("Share with Agents"))
+            XCTAssertTrue(unshared.text.contains("not hidden from agents"))
             XCTAssertFalse(unshared.text.contains("passwordpie_list"))
             XCTAssertFalse(unshared.text.contains("folder"))
             XCTAssertTrue(unshared.text.hasSuffix(AgentConstants.mcpGuidance))

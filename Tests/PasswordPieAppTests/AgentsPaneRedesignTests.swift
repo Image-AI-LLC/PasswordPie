@@ -121,11 +121,8 @@ final class AgentsPaneRedesignTests: XCTestCase {
         let access = makeAccess(session: session)
         let entry = try makeWalletEntry(title: "Agent Ops", network: "Base")
         let id = try await saveWallet(entry, into: session)
-        let shared = await withCheckedContinuation { continuation in
-            session.setSharedWithAgents(id, true) { continuation.resume(returning: $0) }
-        }
-        XCTAssertTrue(shared)
         XCTAssertTrue(access.walletPaymentsEnabled)
+        XCTAssertFalse(session.isWalletHiddenFromAgents(id), "new wallets default to visible in agent-enabled databases")
 
         var listReq = AgentRequest(type: .walletRead, id: 1)
         listReq.walletAction = .list
@@ -133,6 +130,24 @@ final class AgentsPaneRedesignTests: XCTestCase {
         let allowed = await access.broker.handle(listReq, from: caller)
         XCTAssertNil(allowed.errorCode)
         XCTAssertEqual(allowed.wallets?.map(\.title), ["Agent Ops"])
+
+        // Hiding a wallet opts it out of wallet list; showing it again restores visibility.
+        let hid = await withCheckedContinuation { continuation in
+            session.setWalletHiddenFromAgents(id, true) { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(hid)
+        XCTAssertTrue(session.isWalletHiddenFromAgents(id))
+        let hiddenList = await access.broker.handle(listReq, from: caller)
+        XCTAssertNil(hiddenList.errorCode)
+        XCTAssertEqual(hiddenList.wallets ?? [], [])
+
+        let shown = await withCheckedContinuation { continuation in
+            session.setWalletHiddenFromAgents(id, false) { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(shown)
+        XCTAssertFalse(session.isWalletHiddenFromAgents(id))
+        let shownList = await access.broker.handle(listReq, from: caller)
+        XCTAssertEqual(shownList.wallets?.map(\.title), ["Agent Ops"])
 
         // Turning Crypto payments off blocks walletRead immediately with clear guidance and persists across restarts.
         access.setWalletPaymentsEnabled(false)
@@ -398,12 +413,12 @@ final class AgentsPaneRedesignTests: XCTestCase {
         let access = makeAccess(session: session)
         _ = access
 
-        let unshared = try makeWalletEntry(title: "Reserve", network: "Ethereum", paused: false)
+        let hiddenWallet = try makeWalletEntry(title: "Reserve", network: "Ethereum", paused: false)
         let paused = try makeWalletEntry(title: "Treasury", network: "Polygon", paused: true)
         let active = try makeWalletEntry(title: "Agent Ops", network: "Base", paused: false)
-        _ = try await saveWallet(unshared, into: session)
-        let pausedID = try await saveWallet(paused, into: session)
-        let activeID = try await saveWallet(active, into: session)
+        let hiddenID = try await saveWallet(hiddenWallet, into: session)
+        _ = try await saveWallet(paused, into: session)
+        _ = try await saveWallet(active, into: session)
 
         var login = VaultEntry(groupPath: ["Developer"])
         login.title = "Cloudflare"
@@ -411,19 +426,38 @@ final class AgentsPaneRedesignTests: XCTestCase {
         session.saveEditing(login)
         let loginID = try XCTUnwrap(session.entries.first { $0.title == "Cloudflare" }?.id)
 
-        for id in [pausedID, activeID, loginID] {
-            let ok = await withCheckedContinuation { continuation in
-                session.setSharedWithAgents(id, true) { continuation.resume(returning: $0) }
-            }
-            XCTAssertTrue(ok)
+        let hid = await withCheckedContinuation { continuation in
+            session.setWalletHiddenFromAgents(hiddenID, true) { continuation.resume(returning: $0) }
         }
+        XCTAssertTrue(hid)
+        let ok = await withCheckedContinuation { continuation in
+            session.setSharedWithAgents(loginID, true) { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(ok)
 
-        // Shared active first, then shared paused, then unshared.
+        // Visible active first, then visible paused, then hidden.
         let wallets = session.agentWallets()
         XCTAssertEqual(wallets.map(\.entry.title), ["Agent Ops", "Treasury", "Reserve"])
-        XCTAssertEqual(wallets.map(\.shared), [true, true, false])
-        // Shared entries under Databases & shared secrets exclude wallets so they are not duplicated.
+        XCTAssertEqual(wallets.map(\.visible), [true, true, false])
+        XCTAssertEqual(wallets.map(\.hidden), [false, false, true])
+        // Visible entries under Databases & visible secrets exclude wallets so they are not duplicated.
         XCTAssertEqual(session.agentSharedEntries(in: session.databaseURL.path).map(\.title), ["Cloudflare"])
+
+        // An unreadable sharing record fails closed for wallets and refuses Show without enrolling a fresh ledger.
+        let freshLedger = WalletSigningLedger(url: directory.appendingPathComponent("unreadable-ledger.sqlite"))
+        let freshService = WalletService(session: session, ledger: freshLedger)
+        _ = freshService
+        session.changeDatabase(at: session.databaseURL.path) { vault in
+            vault.customData[AgentSharing.customDataKey] = #"{"version":99,"future":{}}"#
+            return true
+        }
+        XCTAssertTrue(session.isWalletHiddenFromAgents(hiddenID))
+        XCTAssertTrue(session.sharedWalletItems().isEmpty)
+        let shownUnderUnreadable = await withCheckedContinuation { continuation in
+            session.setWalletHiddenFromAgents(hiddenID, false) { continuation.resume(returning: $0) }
+        }
+        XCTAssertFalse(shownUnderUnreadable)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: freshLedger.url.path))
     }
 
     func testWaitingSummaryAndShortAddressFormatting() {
@@ -450,12 +484,12 @@ final class AgentsPaneRedesignTests: XCTestCase {
 
         let active = try makeWalletEntry(title: "Agent Ops", network: "Base", dailyLimitMicros: 100_000_000, paused: false)
         let paused = try makeWalletEntry(title: "Treasury", network: "Polygon", dailyLimitMicros: 50_000_000, paused: true)
-        let activeID = try await saveWallet(active, into: session)
-        let pausedID = try await saveWallet(paused, into: session)
-        for id in [activeID, pausedID] {
-            _ = await withCheckedContinuation { continuation in
-                session.setSharedWithAgents(id, true) { continuation.resume(returning: $0) }
-            }
+        let cold = try makeWalletEntry(title: "Cold Vault", network: "Ethereum", dailyLimitMicros: 10_000_000, paused: false)
+        _ = try await saveWallet(active, into: session)
+        _ = try await saveWallet(paused, into: session)
+        let coldID = try await saveWallet(cold, into: session)
+        _ = await withCheckedContinuation { continuation in
+            session.setWalletHiddenFromAgents(coldID, true) { continuation.resume(returning: $0) }
         }
         var token = VaultEntry(groupPath: ["Agents"])
         token.title = "Cloudflare"

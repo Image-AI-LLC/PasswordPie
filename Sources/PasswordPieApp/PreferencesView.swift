@@ -36,7 +36,7 @@ enum PreferencesPane: String, CaseIterable, Identifiable {
         case .security: return "When PasswordPie locks, and how it unlocks."
         case .database: return "The file your passwords are in, and its keys."
         case .browsers: return "Filling sign-in forms in your browser."
-        case .agents: return "Let local AI agents use shared secrets, log in, and request crypto payments."
+        case .agents: return "Let local AI agents request visible secrets, log in, and request crypto payments."
         case .importPasswords: return "Bring your passwords from a browser or another password manager."
         case .premium: return "Standing permissions for AI agents."
         }

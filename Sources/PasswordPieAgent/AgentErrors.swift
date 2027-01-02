@@ -83,14 +83,14 @@ public enum AgentRefusal {
         case .usage:
             return (detail ?? "The command was not understood.") + (mcp ? " Check the tool's input schema." : " Run `passwordpie help` for the syntax.")
         case .notAvailable:
-            // Wallet references use a separate list and cannot inherit sharing from a folder.
+            // Wallet references use a separate list and cannot inherit folder visibility.
             if let detail { return detail }
-            let what = ref.map { "Nothing shared with agents matches \($0)." } ?? "Nothing shared with agents matches that reference."
+            let what = ref.map { "Nothing visible to agents matches \($0)." } ?? "Nothing visible to agents matches that reference."
             let check = mcp ? "Check the name with passwordpie_list" : "Check the name with `passwordpie list`"
-            return what + " \(check); if the item exists, ask the owner to choose Share with Agents on it (or its folder) in PasswordPie."
+            return what + " \(check); if the item exists, ask the owner to turn on Visible to Agents on it (or its folder) in PasswordPie."
         case .ambiguous:
             let list = refs.isEmpty ? "" : " Matching items: " + refs.joined(separator: ", ") + "."
-            return "More than one shared item matches \(ref ?? "that reference")." + list + " Use one of the pp://id/ references instead."
+            return "More than one visible item matches \(ref ?? "that reference")." + list + " Use one of the pp://id/ references instead."
         case .denied:
             return "The owner denied this request. Do not ask again for the same thing unless the owner tells you to."
         case .timeout:

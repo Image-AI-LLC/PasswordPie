@@ -122,8 +122,8 @@ func listCommand(query: String?, json: Bool, wait: Int?) -> Never {
     }
     if items.isEmpty {
         print(query == nil
-            ? "Nothing is shared with agents. Ask the owner to choose Share with Agents on an item or folder in PasswordPie."
-            : "No shared item matches \"\(query ?? "")\".")
+            ? "Nothing is visible to agents. Ask the owner to turn on Visible to Agents on an item or folder in PasswordPie."
+            : "No visible item matches \"\(query ?? "")\".")
         exit(0)
     }
     for item in items {
@@ -161,8 +161,8 @@ func writeEnvCommand(_ options: WriteEnvOptions) -> Never {
     for line in WriteEnv.notes(plan, scan: scan) { printError(line) }
     guard !plan.files.isEmpty else {
         printError(items.isEmpty
-            ? "PasswordPie: nothing is shared with agents, so there is nothing to refer to. Ask the owner to choose Share with Agents on the items or their folder in PasswordPie."
-            : "PasswordPie: no item shared with agents has a field named like a variable this project reads. `passwordpie list` shows what is shared.")
+            ? "PasswordPie: nothing is visible to agents, so there is nothing to refer to. Ask the owner to turn on Visible to Agents on the items or their folder in PasswordPie."
+            : "PasswordPie: no item visible to agents has a field named like a variable this project reads. `passwordpie list` shows what is visible.")
         exit(AgentErrorCode.notAvailable.exitCode)
     }
     var kept: [String] = []
@@ -256,13 +256,13 @@ enum CheckImport {
     static func failureLine(_ lines: [AgentCheckLine]) -> String {
         var line = "PasswordPie: the folder and PasswordPie do not hold the same. Do not delete the files yet."
         if lines.contains(where: { $0.status == .missing }) {
-            line += " Missing means not imported, or not shared with agents: ask the owner to import the folder and to share the items or their folder (Preferences > Agents)."
+            line += " Missing means not imported, or not visible to agents: ask the owner to import the folder and make the items or their folder visible to agents (Preferences > Agents)."
         }
         if lines.contains(where: { $0.status == .differs }) {
             line += " Where a name differs, the file or the item was changed after the import: importing the folder again updates the item."
         }
         if lines.contains(where: { $0.status == .ambiguous }) {
-            line += " Ambiguous means more than one shared item has that folder and name."
+            line += " Ambiguous means more than one visible item has that folder and name."
         }
         return line + " " + AgentConstants.pasteWarning
     }
@@ -273,14 +273,14 @@ enum WriteEnv {
     static func notes(_ plan: EnvFilePlan, scan: RepositoryScan) -> [String] {
         var lines: [String] = []
         if !plan.notShared.isEmpty {
-            lines.append("PasswordPie: read by the code and set in \(dotenvNames(scan)), but in no item shared with agents: \(plan.notShared.joined(separator: ", ")). If one is not a secret (a path, a region), set it in a second file kept on this Mac: --env-file .env.pp --env-file .env.local.")
+            lines.append("PasswordPie: read by the code and set in \(dotenvNames(scan)), but in no item visible to agents: \(plan.notShared.joined(separator: ", ")). If one is not a secret (a path, a region), set it in a second file kept on this Mac: --env-file .env.pp --env-file .env.local.")
         }
         if !plan.notRead.isEmpty {
             let why = scan.loaders.first.map { " The project loads the file as a whole (\($0)), so a library may read one without the code naming it." } ?? ""
             lines.append("PasswordPie: set in \(dotenvNames(scan)) but not found in the code, so left out: \(plan.notRead.joined(separator: ", ")).\(why) Add one with --also NAME.")
         }
         for name in plan.ambiguous.keys.sorted() {
-            lines.append("PasswordPie: \(name) is in more than one shared item (\((plan.ambiguous[name] ?? []).joined(separator: ", "))), so it was left out. Say whose with --identity NAME.")
+            lines.append("PasswordPie: \(name) is in more than one visible item (\((plan.ambiguous[name] ?? []).joined(separator: ", "))), so it was left out. Say whose with --identity NAME.")
         }
         return lines
     }

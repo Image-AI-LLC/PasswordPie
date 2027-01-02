@@ -331,7 +331,7 @@ final class CheckImportTests: XCTestCase {
         XCTAssertEqual(CheckImport.summary([AgentCheckLine(file: "a", name: "A", status: .same), AgentCheckLine(file: "a", name: "B", status: .same)]), "2 same.")
         let failure = CheckImport.failureLine(lines)
         XCTAssertTrue(failure.hasPrefix("PasswordPie: the folder and PasswordPie do not hold the same. Do not delete the files yet."))
-        XCTAssertTrue(failure.contains("not imported, or not shared with agents"))
+        XCTAssertTrue(failure.contains("not imported, or not visible to agents"))
         XCTAssertTrue(failure.hasSuffix(AgentConstants.pasteWarning))
     }
 

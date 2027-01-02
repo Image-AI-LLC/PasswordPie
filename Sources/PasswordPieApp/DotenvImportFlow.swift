@@ -297,7 +297,7 @@ final class DotenvImportFlow: ObservableObject {
     /// vault"). The App Store app has no `passwordpie` tool.
     static var checkText: String? {
         #if PP_DIRECT
-        return "Before you delete them, share the imported folders with agents (Preferences > Agents) and run “passwordpie check-import” with the folder in Terminal: it compares every name and value with the database and prints same, differs or missing, never a value."
+        return "Before you delete them, make the imported folders visible to agents (Preferences > Agents) and run “passwordpie check-import” with the folder in Terminal: it compares every name and value with the database and prints same, differs or missing, never a value."
         #else
         return nil
         #endif

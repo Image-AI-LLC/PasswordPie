@@ -50,7 +50,7 @@ struct AgentsPane: View {
             group("Notifications") { notificationsSection }
             group("Connect agents") { connectSection }
             group("Crypto payments") { cryptoSection }
-            group("Databases & shared secrets") { databaseSection }
+            group("Databases & visible secrets") { databaseSection }
             group("Permissions & activity") { permissionsSection }
         }
         .onAppear {
@@ -357,7 +357,7 @@ struct AgentsPane: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Allow agents to request crypto payments")
                         .font(.system(size: 13, weight: .medium))
-                    Text("Eligible stablecoin transfers within your daily threshold can use Touch ID; other requests require your wallet password.")
+                    Text("Wallets in enabled databases are visible to agents unless hidden. Eligible stablecoin transfers within your daily threshold can use Touch ID; other requests require your wallet password.")
                         .font(note)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -456,10 +456,16 @@ struct AgentsPane: View {
                         .lineLimit(1)
                 }
 
-                if !item.shared {
+                if !item.databaseEnabled {
                     statusIndicator(
                         dot: Color.secondary.opacity(0.55),
-                        text: item.databaseEnabled ? "Not shared with agents" : "Database access is off",
+                        text: "Database access is off",
+                        textColor: Palette.secondaryText(dark: dark)
+                    )
+                } else if item.hidden {
+                    statusIndicator(
+                        dot: Color.secondary.opacity(0.55),
+                        text: "Hidden from agents",
                         textColor: Palette.secondaryText(dark: dark)
                     )
                 } else if wallet.paused {
@@ -490,13 +496,22 @@ struct AgentsPane: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
-                if !item.shared {
-                    Button("Share") {
-                        shareWallet(item, true)
+                if !item.databaseEnabled {
+                    Button("Limits…") {
+                        session.walletWindows?.edit(item.entry)
+                    }
+                    .buttonStyle(QuietActionButtonStyle(width: 66))
+                    .disabled(busy)
+                    .accessibilityIdentifier("agents.wallet.limits.\(item.entry.title)")
+                } else if item.hidden {
+                    Button("Show") {
+                        setWalletHidden(item, false)
                     }
                     .buttonStyle(QuietActionButtonStyle(width: 64))
-                    .disabled(!item.databaseEnabled || busy)
-                    .accessibilityIdentifier("agents.wallet.share.\(item.entry.title)")
+                    .disabled(busy)
+                    .help("Make this wallet visible to agents")
+                    .accessibilityLabel("Show \(item.entry.title) to agents")
+                    .accessibilityIdentifier("agents.wallet.show.\(item.entry.title)")
 
                     Button("Limits…") {
                         session.walletWindows?.edit(item.entry)
@@ -512,7 +527,7 @@ struct AgentsPane: View {
                     .disabled(busy)
                     .accessibilityIdentifier("agents.wallet.resume.\(item.entry.title)")
 
-                    walletMoreMenu(item, busy: busy)
+                    walletMoreMenu(item, spent: spent, busy: busy)
                 } else {
                     Button("Limits…") {
                         session.walletWindows?.edit(item.entry)
@@ -528,7 +543,7 @@ struct AgentsPane: View {
                     .disabled(busy)
                     .accessibilityIdentifier("agents.wallet.pause.\(item.entry.title)")
 
-                    walletMoreMenu(item, busy: busy)
+                    walletMoreMenu(item, spent: spent, busy: busy)
                 }
             }
         }
@@ -536,14 +551,22 @@ struct AgentsPane: View {
         .opacity(access.enabled && access.walletPaymentsEnabled ? 1 : 0.6)
     }
 
-    private func walletMoreMenu(_ item: VaultSession.AgentWalletItem, busy: Bool) -> some View {
+    private func walletMoreMenu(_ item: VaultSession.AgentWalletItem, spent: UInt64?, busy: Bool) -> some View {
         Menu {
             Button("Edit Limits…") {
                 session.walletWindows?.edit(item.entry)
             }
+            if spent == nil {
+                Button("Set up on this Mac") {
+                    walletError = session.enrollWallet(item.id)
+                        ? nil
+                        : "Couldn’t open the local signing ledger. Check this Mac’s storage."
+                    refreshWalletSpending()
+                }
+            }
             Divider()
-            Button("Stop Sharing", role: .destructive) {
-                shareWallet(item, false)
+            Button("Hide from Agents", role: .destructive) {
+                setWalletHidden(item, true)
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -570,14 +593,14 @@ struct AgentsPane: View {
         .accessibilityIdentifier("agents.wallet.more.\(item.entry.title)")
     }
 
-    private func shareWallet(_ item: VaultSession.AgentWalletItem, _ shared: Bool) {
+    private func setWalletHidden(_ item: VaultSession.AgentWalletItem, _ hidden: Bool) {
         walletError = nil
         busyWalletIDs.insert(item.id)
-        session.setSharedWithAgents(item.id, shared) { saved in
+        session.setWalletHiddenFromAgents(item.id, hidden) { saved in
             busyWalletIDs.remove(item.id)
             refreshWalletSpending()
             if !saved {
-                walletError = "Couldn’t update wallet sharing for “\(item.entry.title)”."
+                walletError = "Couldn’t update agent visibility for “\(item.entry.title)”."
             }
         }
     }
@@ -644,7 +667,7 @@ struct AgentsPane: View {
                 Spacer(minLength: 8)
                 HStack(spacing: 12) {
                     if isOpen && mayUse {
-                        Button("Edit Shared…") {
+                        Button("Edit Visible…") {
                             activeSheet = .editShared(database: path)
                         }
                         .buttonStyle(QuietActionButtonStyle(width: 92))
@@ -679,8 +702,8 @@ struct AgentsPane: View {
     }
 
     private func sharedSummary(for path: String, isOpen: Bool, mayUse: Bool) -> String {
-        guard isOpen else { return session.locked ? "Unlock to view shared items" : "Not open" }
-        guard mayUse else { return "Not shared with agents" }
+        guard isOpen else { return session.locked ? "Unlock to view visible items" : "Not open" }
+        guard mayUse else { return "Agent access is off" }
         let sharing = session.agentSharing(in: path)
         let folders = session.agentFolders(in: path).filter { sharing.isShared(folder: $0) }
         let topFolders = folders.compactMap(\.last)
@@ -694,8 +717,8 @@ struct AgentsPane: View {
         if itemsCount > 0 {
             parts.append(itemsCount == 1 ? "+1 item" : "+\(itemsCount) items")
         }
-        if parts.isEmpty { return "Nothing shared yet" }
-        return "Shared: " + parts.joined(separator: ", ")
+        if parts.isEmpty { return "No secrets visible yet" }
+        return "Visible: " + parts.joined(separator: ", ")
     }
 
     private var saveDatabaseRow: some View {
@@ -872,7 +895,7 @@ struct AgentsPane: View {
                 signingLogBody
             }
         case .editShared(let database):
-            AgentsSheetContainer(title: "Shared with agents", subtitle: title(database), close: { activeSheet = nil }) {
+            AgentsSheetContainer(title: "Visible to agents", subtitle: title(database), close: { activeSheet = nil }) {
                 sharedSecretsBody(in: database)
             }
         case .standingPermissions:
@@ -1012,11 +1035,11 @@ struct AgentsPane: View {
     @ViewBuilder
     private func sharedSecretsBody(in path: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Agents see nothing until you share it, and every use still asks you. Tip: keep the keys and tokens agents need in a folder such as Agents or Developer, and share the folder.")
+            Text("Agents see nothing until you make it visible, and every use still asks you. Tip: keep the keys and tokens agents need in a folder such as Agents or Developer, and make the folder visible.")
                 .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             let folders = session.agentFolders(in: path)
             if folders.isEmpty {
-                Text("This database has no folders. Share items one by one from their details.")
+                Text("This database has no folders. Make items visible one by one from their details.")
                     .font(note).foregroundStyle(.secondary)
             } else {
                 Text("Folders").font(.system(size: 12, weight: .medium)).padding(.top, 2)
@@ -1034,7 +1057,7 @@ struct AgentsPane: View {
             }
             let items = session.agentSharedEntries(in: path)
             if !items.isEmpty {
-                Text("Items shared on their own").font(.system(size: 12, weight: .medium)).padding(.top, 6)
+                Text("Items visible on their own").font(.system(size: 12, weight: .medium)).padding(.top, 6)
                 ForEach(items) { entry in
                     HStack {
                         Text(entry.title)
@@ -1042,7 +1065,7 @@ struct AgentsPane: View {
                             Text(entry.groupPath.joined(separator: " / ")).font(note).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Stop Sharing") { session.setSharedWithAgents(entry.id, false) }
+                        Button("Hide") { session.setSharedWithAgents(entry.id, false) }
                             .controlSize(.small)
                     }
                 }
@@ -1209,7 +1232,7 @@ struct AgentsPane: View {
     private var noneOpenText: some View {
         Text(session.locked
              ? "Unlock PasswordPie to see this. It is kept in the databases."
-             : "No open database may be used by agents. Turn on a database under Databases & shared secrets first.")
+             : "No open database may be used by agents. Turn on a database under Databases & visible secrets first.")
             .font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
@@ -1221,9 +1244,9 @@ struct AgentsPane: View {
 
     static let askOtherMacsNote = "For a job that runs again from the same project folder on a Mac nobody sits at. When nobody answers an agent's window here in 2 minutes, the request is written into the database, and you can allow it in Preferences > Agents on another Mac: the job's next run passes. A job that has exited is not started again, and one that starts in a new folder (a fresh git worktree) asks again. The approval arrives only after the database file has travelled to that Mac and back through your sync tool. A setting of this Mac."
 
-    static let mayUseNote = "Agents reach only what is shared in a database whose switch is on. Off, agents reach nothing in it, whatever is shared there, and turning it off also ends the standing permissions kept in it. The setting is kept in the database, so it is the same on every Mac that uses the file. A switch can be turned only while its database is open."
+    static let mayUseNote = "Agents reach only what is visible in a database whose switch is on. Off, agents reach nothing in it, whatever is marked visible there, and turning it off also ends the standing permissions kept in it. The setting is kept in the database, so it is the same on every Mac that uses the file. A switch can be turned only while its database is open."
 
-    static let keepUnlockedNote = "On this Mac the lock no longer protects the open database: what you share and the standing permissions you give are the whole protection. Being idle does not lock it; the Mac sleeping, logging out or restarting, the screen locking, switching users and Lock still do. A setting of this Mac, not of the file."
+    static let keepUnlockedNote = "On this Mac the lock no longer protects the open database: what is visible to agents and the standing permissions you give are the whole protection. Being idle does not lock it; the Mac sleeping, logging out or restarting, the screen locking, switching users and Lock still do. A setting of this Mac, not of the file."
 
     static let keepUnlockedWarning = "For agents to work with nobody there, this Mac has to stay logged in, with no screen lock. Anyone who reaches this Mac then reaches everything on it, not only the open database: its files, its keychain, its browsers and its keys. Turn it on only on a Mac that holds nothing but what agents need."
 

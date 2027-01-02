@@ -22,7 +22,7 @@ public enum AgentApprovalRefusal: Error, Equatable, Sendable {
         switch self {
         case .notWaiting: return "This request is no longer waiting: it was answered, or it expired."
         case .tooOld: return "This request was asked more than 48 hours ago. The job asks again the next time it runs."
-        case .itemMissing: return "A secret it asks for is not in this Mac's copy of the database, or is no longer shared with agents."
+        case .itemMissing: return "A secret it asks for is not in this Mac's copy of the database, or is no longer visible to agents."
         case .needsPremium: return "Allowing for 7 or 30 days needs PasswordPie Premium on this Mac."
         case .notOffered: return "This caller can be allowed once only."
         case .notWritten: return "PasswordPie could not save the database. Nothing was approved."

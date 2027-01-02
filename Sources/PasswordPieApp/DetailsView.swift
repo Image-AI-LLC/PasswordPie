@@ -1847,16 +1847,16 @@ private struct AgentShareRow: View {
 
     var body: some View {
         if let folder = session.agentSharedFolder(of: id) {
-            Text("Shared with agents through the folder \(folder.joined(separator: " / "))")
+            Text("Visible to agents through the folder \(folder.joined(separator: " / "))")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
         } else {
-            Toggle("Share with Agents", isOn: Binding(
+            Toggle("Visible to Agents", isOn: Binding(
                 get: { session.isSharedWithAgents(id) },
                 set: { session.setSharedWithAgents(id, $0) }
             ))
             .toggleStyle(.checkbox)
             .font(.system(size: 12))
-            .help("Agents may ask to use this item. Every use still asks you.")
+            .help("Agents can see this item and request to use it. Every use still asks you.")
         }
     }
 }

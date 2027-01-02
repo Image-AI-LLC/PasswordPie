@@ -281,6 +281,10 @@ final class MoveToDatabaseTests: XCTestCase {
         XCTAssertNil(failure)
         XCTAssertEqual(backing.values.count, 1)
         let row = try listID(session, "Wallet")
+        // Hide the wallet in Personal.kdbx first: landing in Agents/ (a visible folder in Agents.kdbx) must keep it hidden.
+        var hid = false
+        session.setWalletHiddenFromAgents(row, true) { hid = $0 }
+        XCTAssertTrue(hid)
         XCTAssertTrue(service.beginChange(address))
         let busy = await move(session, row, to: agents)
         XCTAssertEqual(busy, .refused(.editing))
@@ -297,6 +301,7 @@ final class MoveToDatabaseTests: XCTestCase {
         guard case .moved(let id) = outcome else { return XCTFail("Wallet not moved") }
         XCTAssertTrue(backing.values.isEmpty)
         XCTAssertFalse(session.isSharedWithAgents(id))
+        XCTAssertTrue(session.isWalletHiddenFromAgents(id))
     }
 
     func testAMoveLeavesTheItemInTheDestinationFileOnly() async throws {
@@ -470,7 +475,7 @@ final class MoveToDatabaseTests: XCTestCase {
             let id = session.listOrigins[row] ?? row
             let facts = try XCTUnwrap(session.moveFacts(row, to: agents.path))
             XCTAssertEqual(facts.agents, .sharedByFolder(["Agents"]), title)
-            XCTAssertEqual(MoveWording.agents(facts), "Agents can ask for it in Agents.kdbx: the folder Agents is shared there.")
+            XCTAssertEqual(MoveWording.agents(facts), "Agents can ask for it in Agents.kdbx: the folder Agents is visible to agents there.")
             let outcome = await move(session, row, to: agents)
             guard case .moved = outcome else { return XCTFail("\(title): \(outcome)") }
             let sharing = AgentSharing(customData: try agentsFile().customData)
@@ -501,7 +506,7 @@ final class MoveToDatabaseTests: XCTestCase {
         await turn(session, agents.path, false)
         let facts = try XCTUnwrap(session.moveFacts(row, to: agents.path))
         XCTAssertEqual(facts.agents, .notAllowed(folder: nil))
-        XCTAssertEqual(MoveWording.agents(facts), "Agents may not use Agents.kdbx, so it will not be shared there.")
+        XCTAssertEqual(MoveWording.agents(facts), "Agents may not use Agents.kdbx, so it will not be visible there.")
         XCTAssertFalse(MoveWording.showsAdvice(facts))
 
         let outcome = await move(session, row, to: agents)
@@ -868,12 +873,12 @@ final class MoveToDatabaseTests: XCTestCase {
         XCTAssertEqual(MoveWording.folder([]), "It stays at the top level.")
         XCTAssertEqual(MoveWording.history(source: "Personal.kdbx"),
                        "The current version only leaves its earlier versions and previous passwords behind: they are deleted with the item from Personal.kdbx.")
-        XCTAssertEqual(MoveWording.agents(facts(.sharedThere)), "Agents can still ask for it: it will be shared in Agents.kdbx.")
-        XCTAssertEqual(MoveWording.agents(facts(.sharedByFolder(["Agents"]))), "Agents can ask for it in Agents.kdbx: the folder Agents is shared there.")
-        XCTAssertEqual(MoveWording.agents(facts(.notAllowed(folder: nil))), "Agents may not use Agents.kdbx, so it will not be shared there.")
+        XCTAssertEqual(MoveWording.agents(facts(.sharedThere)), "Agents can still ask for it: it will be visible to agents in Agents.kdbx.")
+        XCTAssertEqual(MoveWording.agents(facts(.sharedByFolder(["Agents"]))), "Agents can ask for it in Agents.kdbx: the folder Agents is visible to agents there.")
+        XCTAssertEqual(MoveWording.agents(facts(.notAllowed(folder: nil))), "Agents may not use Agents.kdbx, so it will not be visible there.")
         XCTAssertEqual(MoveWording.agents(facts(.notAllowed(folder: ["Agents"]))),
-                       "Agents may not use Agents.kdbx, so it will not be shared there. Once they may, the folder Agents shares it.")
-        XCTAssertEqual(MoveWording.agents(facts(.notShared)), "It is not shared with agents, here or there.")
+                       "Agents may not use Agents.kdbx, so it will not be visible there. Once they may, the folder Agents makes it visible.")
+        XCTAssertEqual(MoveWording.agents(facts(.notShared)), "It is not visible to agents, here or there.")
         XCTAssertNil(MoveWording.agents(facts(nil)), "the App Store app says nothing about agents")
         XCTAssertTrue(MoveWording.showsAdvice(facts(.sharedThere)))
         XCTAssertTrue(MoveWording.showsAdvice(facts(.notShared)))

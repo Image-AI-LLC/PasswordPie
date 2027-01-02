@@ -31,14 +31,14 @@ enum MoveWording {
         let there = facts.destinationName
         switch agents {
         case .sharedThere:
-            return "Agents can still ask for it: it will be shared in \(there)."
+            return "Agents can still ask for it: it will be visible to agents in \(there)."
         case .sharedByFolder(let folder):
-            return "Agents can ask for it in \(there): the folder \(folder.joined(separator: " / ")) is shared there."
+            return "Agents can ask for it in \(there): the folder \(folder.joined(separator: " / ")) is visible to agents there."
         case .notAllowed(let folder):
-            let line = "Agents may not use \(there), so it will not be shared there."
-            return folder.map { line + " Once they may, the folder \($0.joined(separator: " / ")) shares it." } ?? line
+            let line = "Agents may not use \(there), so it will not be visible there."
+            return folder.map { line + " Once they may, the folder \($0.joined(separator: " / ")) makes it visible." } ?? line
         case .notShared:
-            return "It is not shared with agents, here or there."
+            return "It is not visible to agents, here or there."
         }
     }
 

@@ -54,11 +54,31 @@ final class WalletPolicyTests: XCTestCase {
         sharing.set(folder: ["Agents"], shared: true)
         entry.groupPath = ["Agents"]
         XCTAssertFalse(sharing.covers(entry))
-        sharing.set(item: entry.id, shared: true)
+        XCTAssertTrue(sharing.allowsWallet(entry), "wallets default to visible unless hidden")
+        XCTAssertFalse(sharing.isWalletHidden(entry))
+
+        sharing.setWalletHidden(entry.id, hidden: true)
         XCTAssertFalse(sharing.covers(entry))
-        XCTAssertTrue(sharing.explicitlySharesWallet(entry))
+        XCTAssertFalse(sharing.allowsWallet(entry))
+        XCTAssertTrue(sharing.isWalletHidden(entry))
+
+        var customData: [String: String] = [:]
+        sharing.write(into: &customData)
+        let reloaded = AgentSharing(customData: customData)
+        XCTAssertFalse(reloaded.allowsWallet(entry))
+        XCTAssertTrue(reloaded.isWalletHidden(entry))
+
+        sharing.setWalletHidden(entry.id, hidden: false)
+        XCTAssertTrue(sharing.allowsWallet(entry))
+        XCTAssertFalse(sharing.isWalletHidden(entry))
+
+        let unreadable = AgentSharing(customData: [AgentSharing.customDataKey: "{not-json"])
+        XCTAssertTrue(unreadable.unreadable)
+        XCTAssertFalse(unreadable.allowsWallet(entry), "unreadable sharing record must fail closed")
+        XCTAssertTrue(unreadable.isWalletHidden(entry))
+
         entry.trashed = true
-        XCTAssertFalse(sharing.explicitlySharesWallet(entry))
+        XCTAssertFalse(sharing.allowsWallet(entry))
         #endif
     }
 

@@ -205,7 +205,10 @@ final class KDBXMergeTests: XCTestCase {
             let result = try merged(remote, into: local).vault
             XCTAssertEqual(result.customData[key], unknown)
             #if PP_DIRECT
-            XCTAssertTrue(AgentSharing(customData: result.customData).isEmpty)
+            let sharing = AgentSharing(customData: result.customData)
+            XCTAssertTrue(sharing.isEmpty)
+            XCTAssertTrue(sharing.unreadable)
+            XCTAssertFalse(sharing.allowsWallet(try XCTUnwrap(result.item(0xA1))))
             #endif
         }
     }
@@ -228,12 +231,54 @@ final class KDBXMergeTests: XCTestCase {
             XCTAssertGreaterThan(try XCTUnwrap(states[.item(id)]?.at), 900)
             XCTAssertEqual(states[.item(other)], .init(shared: true, at: 100))
             #if PP_DIRECT
-            XCTAssertFalse(AgentSharing(customData: result.customData).explicitlySharesWallet(item))
+            XCTAssertFalse(AgentSharing(customData: result.customData).allowsWallet(item))
+            XCTAssertTrue(AgentSharing(customData: result.customData).isWalletHidden(item))
             #endif
             let replayed = try VaultMerge.merge(a, into: result)
             XCTAssertEqual(replayed.vault.customData[key], result.customData[key])
         }
     }
+
+    #if PP_DIRECT
+    func testWalletHideTombstoneSurvivesMergeAndUnhideWinsLater() throws {
+        let id = mergeID(0xA1), key = AgentSharingRecord.customDataKey
+        let w = try wallet(10)
+        // Mac B has never touched sharing: default-visible wallet.
+        let untouched = try MergeCopy(items: [w]).vault()
+
+        // Mac A hides the default-visible wallet without it ever having been in `items`.
+        var macAData: [String: String] = [:]
+        var macASharing = AgentSharing()
+        macASharing.setWalletHidden(id, hidden: true, at: Date(timeIntervalSince1970: 500))
+        macASharing.write(into: &macAData)
+        var hiddenCopy = MergeCopy(items: [w])
+        hiddenCopy.customData = [(key, try XCTUnwrap(macAData[key]), nil)]
+        let hiddenVault = try hiddenCopy.vault()
+
+        for (local, remote) in [(untouched, hiddenVault), (hiddenVault, untouched)] {
+            let result = try merged(remote, into: local).vault
+            let item = try XCTUnwrap(result.item(0xA1))
+            let sharing = AgentSharing(customData: result.customData)
+            XCTAssertTrue(sharing.isWalletHidden(item))
+            XCTAssertFalse(sharing.allowsWallet(item))
+        }
+
+        // Later Mac A shows the wallet again: newer timestamp wins over the older tombstone.
+        macASharing.setWalletHidden(id, hidden: false, at: Date(timeIntervalSince1970: 800))
+        macASharing.write(into: &macAData)
+        var shownCopy = MergeCopy(items: [w])
+        shownCopy.customData = [(key, try XCTUnwrap(macAData[key]), nil)]
+        let shownVault = try shownCopy.vault()
+
+        for (local, remote) in [(hiddenVault, shownVault), (shownVault, hiddenVault)] {
+            let result = try merged(remote, into: local).vault
+            let item = try XCTUnwrap(result.item(0xA1))
+            let sharing = AgentSharing(customData: result.customData)
+            XCTAssertFalse(sharing.isWalletHidden(item))
+            XCTAssertTrue(sharing.allowsWallet(item))
+        }
+    }
+    #endif
 
     func testLinearWalletEditMayResumeRaiseAndRotateInTheSameSecond() throws {
         let initial = try wallet(10, limit: 10, paused: true, quick: false)

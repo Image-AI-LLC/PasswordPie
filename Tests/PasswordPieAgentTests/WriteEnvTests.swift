@@ -227,7 +227,7 @@ final class WriteEnvTests: XCTestCase {
         XCTAssertEqual(plan.files.map { $0.lines.map(\.name) }, [["KEY"]])
         XCTAssertEqual(plan.ambiguous, ["TOKEN": ["pp://a/work", "pp://b/work"]])
         XCTAssertEqual(WriteEnv.notes(plan, scan: scan), [
-            "PasswordPie: TOKEN is in more than one shared item (pp://a/work, pp://b/work), so it was left out. Say whose with --identity NAME."
+            "PasswordPie: TOKEN is in more than one visible item (pp://a/work, pp://b/work), so it was left out. Say whose with --identity NAME."
         ])
     }
 
@@ -250,7 +250,7 @@ final class WriteEnvTests: XCTestCase {
         let scan = try RepositoryScan.scan(project)
         let notes = WriteEnv.notes(EnvFilePlan.make(scan: scan, items: sharedItems()), scan: scan)
         XCTAssertEqual(notes, [
-            "PasswordPie: read by the code and set in .env, but in no item shared with agents: CONFIGS_DIR. If one is not a secret (a path, a region), set it in a second file kept on this Mac: --env-file .env.pp --env-file .env.local.",
+            "PasswordPie: read by the code and set in .env, but in no item visible to agents: CONFIGS_DIR. If one is not a secret (a path, a region), set it in a second file kept on this Mac: --env-file .env.pp --env-file .env.local.",
             "PasswordPie: set in .env but not found in the code, so left out: OPENAI_API_KEY, RESEND_API_KEY, UNUSED_3. The project loads the file as a whole (load_dotenv() in tools/report.py), so a library may read one without the code naming it. Add one with --also NAME.",
         ])
     }
