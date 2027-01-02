@@ -387,6 +387,22 @@ final class AgentsPaneRedesignTests: XCTestCase {
         XCTAssertEqual(wallets.map(\.hidden), [false, false, true])
         // Visible entries under Databases & visible secrets exclude wallets so they are not duplicated.
         XCTAssertEqual(session.agentSharedEntries(in: session.databaseURL.path).map(\.title), ["Cloudflare"])
+
+        // An unreadable sharing record fails closed for wallets and refuses Show without enrolling a fresh ledger.
+        let freshLedger = WalletSigningLedger(url: directory.appendingPathComponent("unreadable-ledger.sqlite"))
+        let freshService = WalletService(session: session, ledger: freshLedger)
+        _ = freshService
+        session.changeDatabase(at: session.databaseURL.path) { vault in
+            vault.customData[AgentSharing.customDataKey] = #"{"version":99,"future":{}}"#
+            return true
+        }
+        XCTAssertTrue(session.isWalletHiddenFromAgents(hiddenID))
+        XCTAssertTrue(session.sharedWalletItems().isEmpty)
+        let shownUnderUnreadable = await withCheckedContinuation { continuation in
+            session.setWalletHiddenFromAgents(hiddenID, false) { continuation.resume(returning: $0) }
+        }
+        XCTAssertFalse(shownUnderUnreadable)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: freshLedger.url.path))
     }
 
     func testWaitingSummaryAndShortAddressFormatting() {

@@ -542,18 +542,15 @@ extension VaultSession: AgentVault {
         if let entry = storedEntry(listID), CryptoWallet.isWallet(entry) {
             var expectedWalletAddress: String?
             if shared {
-                guard let wallet = try? CryptoWallet(entry: entry),
+                let liveCount = agentFile(stored.path)?.vault.entries.filter { $0.id == stored.id && !$0.trashed }.count ?? 0
+                guard liveCount == 1, !agentSharing(in: stored.path).unreadable,
+                      let wallet = try? CryptoWallet(entry: entry),
                       let service = walletService else { return done(false) }
                 do { try service.enroll(wallet.address) }
                 catch { return done(false) }
                 expectedWalletAddress = wallet.address
-                let sharing = agentSharing(in: stored.path)
-                guard !sharing.unreadable else { return done(false) }
-                if !sharing.isWalletHidden(id: stored.id) {
-                    return done(true)
-                }
             }
-            changeAgentSharing(in: stored.path, guardVault: { vault in
+            changeAgentSharing(in: stored.path, succeedWhenUnchanged: shared, guardVault: { vault in
                 let live = vault.entries.filter { $0.id == stored.id && !$0.trashed }
                 guard live.count == 1, let entry = live.first, CryptoWallet.isWallet(entry) else { return false }
                 if let expectedWalletAddress {
@@ -599,8 +596,9 @@ extension VaultSession: AgentVault {
 
     /// Unsharing an item or a folder also ends every standing permission of that file that names an item no longer
     /// shared, in the same write. Only while agents may use the database.
-    private func changeAgentSharing(in path: String, guardVault: ((Vault) -> Bool)? = nil, _ change: @escaping (inout AgentSharing) -> Void, then done: @escaping (Bool) -> Void) {
+    private func changeAgentSharing(in path: String, succeedWhenUnchanged: Bool = false, guardVault: ((Vault) -> Bool)? = nil, _ change: @escaping (inout AgentSharing) -> Void, then done: @escaping (Bool) -> Void) {
         guard agentFile(path) != nil else { return done(false) }
+        var already = false
         changeDatabase(at: path, { vault in
             guard AgentDatabaseAccess(customData: vault.customData).enabled else { return false }
             if let guardVault, !guardVault(vault) { return false }
@@ -608,7 +606,10 @@ extension VaultSession: AgentVault {
             guard !sharing.unreadable else { return false }
             let before = sharing
             change(&sharing)
-            guard sharing != before else { return false }
+            guard sharing != before else {
+                already = succeedWhenUnchanged
+                return false
+            }
             sharing.write(into: &vault.customData)
             let shared = Set(vault.entries.filter(sharing.covers).map(\.id))
             var grants = AgentGrants(customData: vault.customData)
@@ -616,7 +617,7 @@ extension VaultSession: AgentVault {
             grants.write(into: &vault.customData)
             Self.endOneUseApprovals(in: &vault.customData, now: Date()) { record in record.ask.secrets.contains { !shared.contains($0.item) } }
             return true
-        }, then: done)
+        }, then: { written in done(written || already) })
     }
 
     /// Rejects the one-use approvals of requests from other Macs, not used yet, that `matches`, as the owner's

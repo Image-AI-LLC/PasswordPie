@@ -37,7 +37,7 @@ public struct AgentSharing: Equatable, Sendable {
         folders.sort { $0.lexicographicallyPrecedes($1) }
     }
 
-    /// True when no ordinary item or folder is marked visible.
+    /// True when no item or folder is recorded as visible (`items` and `folders` are empty).
     public var isEmpty: Bool { items.isEmpty && folders.isEmpty }
 
     /// Writes this into `customData`, or removes the key when no decisions exist. Never overwrites an unreadable record.
@@ -62,10 +62,7 @@ public struct AgentSharing: Equatable, Sendable {
     }
 
     /// True when a wallet entry is hidden from agents, trashed, or the record is unreadable.
-    public func isWalletHidden(_ entry: VaultEntry) -> Bool {
-        guard !entry.trashed, CryptoWallet.isWallet(entry) else { return true }
-        return isWalletHidden(id: entry.id)
-    }
+    public func isWalletHidden(_ entry: VaultEntry) -> Bool { !allowsWallet(entry) }
 
     /// Wallets in an agent-enabled database are visible to agents by default unless hidden (or the record is unreadable).
     /// Folder visibility never applies to wallets, and wallets are only accessed via the wallet protocol.

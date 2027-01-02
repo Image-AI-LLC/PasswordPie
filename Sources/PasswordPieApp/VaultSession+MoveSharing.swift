@@ -36,11 +36,7 @@ extension VaultSession {
             let decision = movedSharing(id, from: source, into: customData)
             var sharing = AgentSharing(customData: customData)
             guard !sharing.unreadable else { return }
-            let shouldHide: Bool
-            switch decision.agents {
-            case .sharedThere: shouldHide = false
-            case .notShared, .notAllowed, .sharedByFolder: shouldHide = true
-            }
+            let shouldHide = !decision.onItsOwn
             guard sharing.isWalletHidden(id: id) != shouldHide else { return }
             sharing.setWalletHidden(id, hidden: shouldHide, at: now)
             sharing.write(into: &customData)
