@@ -285,7 +285,7 @@ extension VaultSession: AgentVault {
         var decisions: [(path: String, on: Bool)] = []
         // Today's agents database: on only where agents were in use. A Mac where they never were turns nothing on.
         if !AgentDatabaseAccess(customData: agents.vault.customData).hasRecord,
-           agentAccessOn || Self.holdsAgentData(agents.vault.customData, saves: true, now: now) {
+           (agentAccessExplicitlyEnabled ?? agentAccessOn) || Self.holdsAgentData(agents.vault.customData, saves: true, now: now) {
             decisions.append((agents.url.path, true))
         }
         // Every other open database that holds agent data of its own: explicitly off, so its old ticks never come back
@@ -541,12 +541,13 @@ extension VaultSession: AgentVault {
         return folders.sorted { $0.lexicographicallyPrecedes($1) }
     }
 
-    /// The items of the database at `path` shared one by one, by their list id, for the Agents pane (wallets appear
-    /// under Crypto payments instead).
+    /// The items of the database at `path` shared one by one, by their list id, for the Agents pane (valid wallets appear
+    /// under Crypto payments instead; malformed shared wallet entries stay listed here so they can still be unshared).
     func agentSharedEntries(in path: String) -> [VaultEntry] {
         let sharing = agentSharing(in: path)
         return entries.filter { entry in
-            guard !CryptoWallet.isWallet(entry), let stored = agentStoredID(entry.id), stored.path == path else { return false }
+            if CryptoWallet.isWallet(entry), (try? CryptoWallet(entry: entry)) != nil { return false }
+            guard let stored = agentStoredID(entry.id), stored.path == path else { return false }
             return sharing.items.contains(stored.id)
         }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }

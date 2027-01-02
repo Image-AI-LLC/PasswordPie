@@ -139,6 +139,32 @@ final class AgentsPaneRedesignTests: XCTestCase {
         let blocked = await access.broker.handle(listReq, from: caller)
         XCTAssertEqual(blocked.errorCode, .accessOff)
         XCTAssertEqual(blocked.detail?.contains("Allow agents to request crypto payments"), true)
+        let clientText = AgentRefusal.mcp(.accessOff, detail: blocked.detail)
+        XCTAssertTrue(clientText.contains("Allow agents to request crypto payments"), clientText)
+
+        // Turning off global agent access while walletPaymentsEnabled is still on blames global agent access, not crypto payments.
+        access.setWalletPaymentsEnabled(true)
+        access.setEnabled(false)
+        let globalBlocked = await access.broker.handle(listReq, from: caller)
+        XCTAssertEqual(globalBlocked.errorCode, .accessOff)
+        XCTAssertNil(globalBlocked.detail)
+        access.setEnabled(true)
+
+        // A wallet list waiting for an unlock is cancelled immediately when crypto payments is turned off.
+        session.lock()
+        var waitList = AgentRequest(type: .walletRead, id: 9)
+        waitList.walletAction = .list
+        waitList.wait = 30
+        let waitingListTask = Task { await access.broker.handle(waitList, from: caller) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        access.setWalletPaymentsEnabled(false)
+        let waitListAnswer = await waitingListTask.value
+        XCTAssertEqual(waitListAnswer.errorCode, .accessOff)
+        XCTAssertEqual(waitListAnswer.detail?.contains("Allow agents to request crypto payments"), true)
+        session.passwordDraft = "pw"
+        session.unlock()
+        for _ in 0..<100 where session.locked { try await Task.sleep(nanoseconds: 10_000_000) }
+        access.setWalletPaymentsEnabled(false)
 
         let reopened = makeAccess(session: session)
         XCTAssertFalse(reopened.walletPaymentsEnabled)
@@ -181,28 +207,36 @@ final class AgentsPaneRedesignTests: XCTestCase {
         XCTAssertEqual(opened.last?.scheme, "cursor")
         XCTAssertEqual(access.installNotice, "Opened Cursor to finish installing PasswordPie.")
 
-        // Claude Code writes a 0700 .command launcher script into installerDirectory and opens it.
+        // Claude Code writes a unique 0700 .command launcher script into installerDirectory and opens it.
         access.installMCPHost(hosts[0])
         let claudeURL = try XCTUnwrap(opened.last)
         XCTAssertEqual(claudeURL.deletingLastPathComponent().standardizedFileURL, installers.standardizedFileURL)
-        XCTAssertEqual(claudeURL.lastPathComponent, "passwordpie-install-claude.command")
+        XCTAssertTrue(claudeURL.lastPathComponent.hasPrefix("passwordpie-install-claude-"))
+        XCTAssertTrue(claudeURL.lastPathComponent.hasSuffix(".command"))
         let claudeScript = try String(contentsOf: claudeURL, encoding: .utf8)
         XCTAssertTrue(claudeScript.contains("claude mcp add --scope user passwordpie"))
         let claudePerms = try FileManager.default.attributesOfItem(atPath: claudeURL.path)[.posixPermissions] as? Int
         XCTAssertEqual(claudePerms, 0o700)
-        XCTAssertEqual(access.installNotice, "Opened Terminal to install PasswordPie in Claude Code.")
+        XCTAssertEqual(access.connectNotice, "Opened Terminal to install PasswordPie in Claude Code.")
 
-        // Codex writes a 0700 .command launcher script and opens it.
+        // Codex writes a unique 0700 .command launcher script and opens it.
         access.installMCPHost(hosts[1])
         let codexURL = try XCTUnwrap(opened.last)
-        XCTAssertEqual(codexURL.lastPathComponent, "passwordpie-install-codex.command")
+        XCTAssertTrue(codexURL.lastPathComponent.hasPrefix("passwordpie-install-codex-"))
+        XCTAssertTrue(codexURL.lastPathComponent.hasSuffix(".command"))
         let codexScript = try String(contentsOf: codexURL, encoding: .utf8)
         XCTAssertTrue(codexScript.contains("codex mcp add passwordpie"))
+        XCTAssertTrue(codexScript.contains("tool_timeout_sec"))
+
+        // Subsequent CLI link status replaces the earlier MCP notice instead of being shadowed.
+        access.createLink()
+        XCTAssertEqual(access.connectNotice, access.linkStatus)
+        XCTAssertEqual(access.connectNotice, "This copy of PasswordPie has no command-line tool.")
 
         // Failure path gives a clear fallback notice.
         openResult = false
         access.installMCPHost(hosts[2])
-        XCTAssertEqual(access.installNotice, "Could not open Cursor. Copy the snippet instead.")
+        XCTAssertEqual(access.connectNotice, "Could not open Cursor. Copy the snippet instead.")
 
         // Read-only detection picks up installed configs in homeDirectory.
         let codexDir = home.appendingPathComponent(".codex", isDirectory: true)
@@ -210,6 +244,53 @@ final class AgentsPaneRedesignTests: XCTestCase {
         try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\n".write(to: codexDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         access.refreshMCPStatus()
         XCTAssertEqual(access.installedMCPHosts, [.codex])
+    }
+
+    func testFreshInstallDefaultOnDoesNotFlipDatabaseSwitchDuringMigration() async throws {
+        // Clear the migration marker so migrateAgentSwitches() runs on first unlock, just like a brand-new Mac.
+        VaultSession.agentDefaults.removeObject(forKey: VaultSession.agentSwitchMigratedKey)
+        let session = VaultSession(writes: .inline)
+        session.restore()
+        let access = makeAccess(session: session)
+        XCTAssertTrue(access.enabled, "fresh direct install defaults agent access on")
+        session.passwordDraft = "pw"
+        session.confirmDraft = "pw"
+        session.unlock()
+        for _ in 0..<100 where !VaultSession.agentDefaults.bool(forKey: VaultSession.agentSwitchMigratedKey) {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        await session.savesSettled()
+        XCTAssertFalse(session.agentsMayUse(session.databaseURL.path), "fresh install must keep database switch off")
+        let disk = try KDBX.load(data: try Data(contentsOf: session.databaseURL), password: "pw", keyFile: nil)
+        XCTAssertFalse(AgentDatabaseAccess(customData: disk.customData).hasRecord)
+    }
+
+    func testDeduplicatedSigningLogMergesDuplicateAddressesAndPreservesStatus() async throws {
+        let session = unlockedSession()
+        let access = makeAccess(session: session)
+        _ = access
+        let entry1 = try makeWalletEntry(title: "Agent Ops", network: "Base")
+        var entry2 = entry1
+        entry2.id = UUID()
+        entry2.title = "Agent Ops Mirror"
+        _ = try await saveWallet(entry1, into: session)
+        _ = try await saveWallet(entry2, into: session)
+        let wallets = session.agentWallets()
+        XCTAssertEqual(wallets.count, 2)
+
+        var queries = 0
+        let now = Date()
+        let rows = AgentsPane.deduplicatedSigningLog(wallets: wallets) { _ in
+            queries += 1
+            return [
+                WalletSigningLedger.Record(time: now, chainID: 8453, summary: "Send 10 USDC", digest: "0xaaa", status: "signed"),
+                WalletSigningLedger.Record(time: now.addingTimeInterval(-60), chainID: 8453, summary: "Send 5 USDC", digest: "0xbbb", status: "reserved"),
+            ]
+        }
+        XCTAssertEqual(queries, 1, "shared address across entries must be queried only once")
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows[0].label, "Agent Ops / Agent Ops Mirror")
+        XCTAssertEqual(rows.map(\.record.status), ["signed", "reserved"])
     }
 
     func testAgentWalletsOrderingAndSeparationFromSharedEntries() async throws {
@@ -302,25 +383,31 @@ final class AgentsPaneRedesignTests: XCTestCase {
         navigator.pane = .agents
         let snapshotDir = ProcessInfo.processInfo.environment["PASSWORDPIE_AGENTS_SNAPSHOT_DIR"]
 
+        let sizes: [(String, NSSize)] = [
+            ("default-760x600", NSSize(width: 760, height: 600)),
+            ("min-700x460", NSSize(width: 700, height: 460)),
+            ("full-760x1060", NSSize(width: 760, height: 1060)),
+        ]
         for (label, appearanceName, scheme) in [
             ("light", NSAppearance.Name.aqua, ColorScheme.light),
             ("dark", NSAppearance.Name.darkAqua, ColorScheme.dark),
         ] {
-            let root = PreferencesView(session: session, navigator: navigator, agentAccess: access)
-                .environment(\.colorScheme, scheme)
-            let host = NSHostingView(rootView: root)
-            host.appearance = NSAppearance(named: appearanceName)
-            let size = NSSize(width: 760, height: 960)
-            host.frame = NSRect(origin: .zero, size: size)
-            host.layoutSubtreeIfNeeded()
-            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: rep)
-            let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-            XCTAssertGreaterThan(png.count, 10_000, "\(label) AgentsPane rendered image should be non-empty")
-            if let snapshotDir {
-                let out = URL(fileURLWithPath: snapshotDir, isDirectory: true)
-                try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-                try png.write(to: out.appendingPathComponent("agents-pane-\(label).png"))
+            for (sizeLabel, size) in sizes {
+                let root = PreferencesView(session: session, navigator: navigator, agentAccess: access)
+                    .environment(\.colorScheme, scheme)
+                let host = NSHostingView(rootView: root)
+                host.appearance = NSAppearance(named: appearanceName)
+                host.frame = NSRect(origin: .zero, size: size)
+                host.layoutSubtreeIfNeeded()
+                let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                XCTAssertGreaterThan(png.count, 10_000, "\(label) \(sizeLabel) AgentsPane rendered image should be non-empty")
+                if let snapshotDir {
+                    let out = URL(fileURLWithPath: snapshotDir, isDirectory: true)
+                    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+                    try png.write(to: out.appendingPathComponent("agents-pane-\(label)-\(sizeLabel).png"))
+                }
             }
         }
     }

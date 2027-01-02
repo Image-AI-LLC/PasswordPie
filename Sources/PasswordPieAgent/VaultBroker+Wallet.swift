@@ -39,7 +39,7 @@ extension VaultBroker {
                 let list = request.client == "mcp" ? "passwordpie_wallet_list" : "`passwordpie wallet list`"
                 answer.detail = "No shared wallet matches that reference. Check the reference with \(list). "
                     + "If the wallet exists, ask the owner to open it in PasswordPie and turn on its Share with Agents switch."
-            } else if code == .accessOff, !isWalletPaymentsEnabled() {
+            } else if code == .accessOff, isEnabled(), !isWalletPaymentsEnabled() {
                 answer.detail = "Crypto payment requests are off. Ask the owner to turn on Allow agents to request crypto payments in PasswordPie > Preferences > Agents."
             } else if code == .appUnavailable {
                 answer.detail = "Wallet access was interrupted. Check the wallet’s local signing ledger in PasswordPie and try again."
@@ -97,11 +97,14 @@ extension VaultBroker {
             throw AgentErrorCode.usage
         }
         guard let wallets else { throw AgentErrorCode.notAvailable }
-        guard isWalletPaymentsEnabled() else { throw AgentErrorCode.accessOff }
+        guard isEnabled(), isWalletPaymentsEnabled() else { throw AgentErrorCode.accessOff }
         var answer = AgentResponse(type: request.type.rawValue, id: request.id)
         if request.walletAction == .list {
-            guard await waitForUnlock(request, caller: caller, count: 0) else { throw AgentErrorCode.locked }
+            await waitForDatabases(request, caller: caller, count: 0) { [unowned self] in
+                self.isEnabled() && self.isWalletPaymentsEnabled() && self.vault.agentVaultLocked
+            }
             guard isEnabled(), isWalletPaymentsEnabled() else { throw AgentErrorCode.accessOff }
+            guard !vault.agentVaultLocked else { throw AgentErrorCode.locked }
             guard !Task.isCancelled else { throw AgentErrorCode.appUnavailable }
             let all = openWallets(wallets)
             let byID = Dictionary(grouping: all, by: \.id)

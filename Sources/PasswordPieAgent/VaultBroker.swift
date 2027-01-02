@@ -357,7 +357,7 @@ public final class VaultBroker {
         for waiter in waiters.values { waiter.resume() }
     }
 
-    public func withdrawWalletPrompts() {
+    private func withdrawWalletPrompts() {
         for id in walletPrompts { wallets?.withdraw(id) }
         walletPrompts.removeAll()
     }

@@ -263,6 +263,9 @@ final class VaultSession: ObservableObject {
     var moveToTrash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     /// The switch in Preferences > Agents, mirrored here: Share with Agents shows in an item's details only while it is on.
     @Published var agentAccessOn = false
+    /// Non-nil when AgentAccess initialized from UserDefaults: true only when the user explicitly persisted `enabled = true`
+    /// previously, so a default-ON fresh install does not falsely trigger `migrateAgentSwitches()` to enable a database.
+    var agentAccessExplicitlyEnabled: Bool? = nil
     @Published var touchIDEnabled = false
     @Published var touchIDHardware = false
     @Published var touchIDBusy = false

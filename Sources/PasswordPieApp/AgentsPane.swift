@@ -13,7 +13,6 @@ struct AgentsPane: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var activeSheet: AgentsSheet?
-    @State private var confirmingRevokeAll = false
     @State private var copiedKey: String?
     @State private var walletSpentToday: [String: UInt64?] = [:]
     @State private var walletError: String?
@@ -57,6 +56,22 @@ struct AgentsPane: View {
             refreshAll()
             access.announceRequests()
         }
+        .onChange(of: session.locked) { _, _ in
+            refreshWalletSpending()
+        }
+        .onChange(of: session.openDatabasePaths) { _, _ in
+            refreshWalletSpending()
+        }
+        .onChange(of: session.catalogGeneration) { _, _ in
+            refreshWalletSpending()
+        }
+        .task(id: walletAddressKey) {
+            while !Task.isCancelled {
+                refreshWalletSpending()
+                let interval = max(1, WalletSigningLedger.reset(after: Date()).timeIntervalSinceNow)
+                do { try await Task.sleep(for: .seconds(interval)) } catch { return }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             access.refreshMCPStatus()
             refreshWalletSpending()
@@ -67,6 +82,10 @@ struct AgentsPane: View {
         .sheet(item: $activeSheet) { sheet in
             sheetContent(sheet)
         }
+    }
+
+    private var walletAddressKey: String {
+        session.agentWallets().map { $0.wallet.address.lowercased() }.sorted().joined(separator: ",")
     }
 
     private func refreshAll() {
@@ -114,7 +133,7 @@ struct AgentsPane: View {
                                 : Palette.secondaryText(dark: dark)
                         )
                     }
-                    Text("Secrets and private keys stay hidden — every action asks for Touch ID.")
+                    Text("You approve each secret use, login, or payment — standing permissions and raw reads are always explicit.")
                         .font(note)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -201,7 +220,7 @@ struct AgentsPane: View {
                 subtleRule
             }
             cliRow
-            if let notice = access.installNotice ?? access.linkStatus {
+            if let notice = access.connectNotice {
                 Text(notice)
                     .font(note)
                     .foregroundStyle(.secondary)
@@ -213,24 +232,29 @@ struct AgentsPane: View {
     }
 
     private func connectHostRow(_ host: AgentMCPSetup.Host) -> some View {
-        let connected = access.installedMCPHosts.contains(host.kind)
+        let configured = access.installedMCPHosts.contains(host.kind)
+        let activeDot = configured && access.enabled ? Palette.strengthStrong : Color.secondary.opacity(0.6)
+        let statusText: String = {
+            guard configured else { return "Not installed · \(host.setupHint)" }
+            return access.enabled ? "Configured · MCP server registered" : "Configured · Agent access is off"
+        }()
         return HStack(spacing: 12) {
             AgentHostIcon(kind: host.kind, dark: dark)
             VStack(alignment: .leading, spacing: 2) {
                 Text(host.name)
                     .font(.system(size: 13, weight: .medium))
                 statusIndicator(
-                    dot: connected ? Palette.strengthStrong : Color.secondary.opacity(0.6),
-                    text: connected ? "Connected · MCP server active" : "Not installed · \(host.setupHint)",
+                    dot: activeDot,
+                    text: statusText,
                     textColor: Palette.secondaryText(dark: dark)
                 )
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
-                Button(connected ? "Reinstall" : "Install") {
+                Button(configured ? "Reinstall" : "Install") {
                     access.installMCPHost(host)
                 }
-                .buttonStyle(QuietActionButtonStyle(width: 74, muted: connected))
+                .buttonStyle(QuietActionButtonStyle(width: 74, muted: configured))
                 .accessibilityIdentifier("agents.mcp.install.\(host.name)")
 
                 copyIconButton(key: "mcp.\(host.name)", help: "Copy \(host.name) setup (\(host.place))") {
@@ -291,7 +315,7 @@ struct AgentsPane: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Allow agents to request crypto payments")
                         .font(.system(size: 13, weight: .medium))
-                    Text("Sign EVM transfers and approvals within daily limits using Touch ID.")
+                    Text("Eligible stablecoin transfers within your daily threshold can use Touch ID; other requests require your wallet password.")
                         .font(note)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -445,6 +469,8 @@ struct AgentsPane: View {
                     .buttonStyle(QuietActionButtonStyle(width: 70))
                     .disabled(busy)
                     .accessibilityIdentifier("agents.wallet.resume.\(item.entry.title)")
+
+                    walletMoreMenu(item, busy: busy)
                 } else {
                     Button("Limits…") {
                         session.walletWindows?.edit(item.entry)
@@ -459,11 +485,47 @@ struct AgentsPane: View {
                     .buttonStyle(QuietActionButtonStyle(width: 64))
                     .disabled(busy)
                     .accessibilityIdentifier("agents.wallet.pause.\(item.entry.title)")
+
+                    walletMoreMenu(item, busy: busy)
                 }
             }
         }
         .padding(.vertical, 9)
         .opacity(access.enabled && access.walletPaymentsEnabled ? 1 : 0.6)
+    }
+
+    private func walletMoreMenu(_ item: VaultSession.AgentWalletItem, busy: Bool) -> some View {
+        Menu {
+            Button("Edit Limits…") {
+                session.walletWindows?.edit(item.entry)
+            }
+            Divider()
+            Button("Stop Sharing", role: .destructive) {
+                shareWallet(item, false)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Palette.secondaryText(dark: dark))
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Palette.card(dark: dark))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(Color.primary.opacity(dark ? 0.22 : 0.16), lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(busy)
+        .help("More actions for \(item.entry.title)")
+        .accessibilityLabel("More actions for \(item.entry.title)")
+        .accessibilityIdentifier("agents.wallet.more.\(item.entry.title)")
     }
 
     private func shareWallet(_ item: VaultSession.AgentWalletItem, _ shared: Bool) {
@@ -687,16 +749,7 @@ struct AgentsPane: View {
                 .accessibilityIdentifier("agents.standing.manage")
 
                 if access.anyGrants {
-                    Button("Revoke All") {
-                        confirmingRevokeAll = true
-                    }
-                    .buttonStyle(QuietActionButtonStyle(width: 82, destructive: true))
-                    .accessibilityIdentifier("agents.revokeAll")
-                    .confirmationDialog("Revoke all standing permissions?", isPresented: $confirmingRevokeAll) {
-                        Button("Revoke All", role: .destructive) { access.revokeAll() }
-                    } message: {
-                        Text(access.revokeAllQuestion)
-                    }
+                    RevokeAllButton(access: access, width: 82, identifier: "agents.revokeAll")
                 }
             }
         }
@@ -842,26 +895,61 @@ struct AgentsPane: View {
         }
     }
 
+    struct WalletLogDisplayRow {
+        let label: String
+        let address: String
+        let record: WalletSigningLedger.Record
+    }
+
+    static func deduplicatedSigningLog(
+        wallets: [VaultSession.AgentWalletItem],
+        readLog: (String) -> [WalletSigningLedger.Record]
+    ) -> [WalletLogDisplayRow] {
+        var namesByAddress: [String: (displayAddress: String, titles: [String])] = [:]
+        var order: [String] = []
+        for item in wallets {
+            let key = item.wallet.address.lowercased()
+            if namesByAddress[key] == nil {
+                namesByAddress[key] = (item.wallet.address, [item.entry.title])
+                order.append(key)
+            } else if !namesByAddress[key]!.titles.contains(item.entry.title) {
+                namesByAddress[key]!.titles.append(item.entry.title)
+            }
+        }
+        return order.flatMap { key -> [WalletLogDisplayRow] in
+            guard let info = namesByAddress[key] else { return [] }
+            let label = info.titles.joined(separator: " / ")
+            return readLog(info.displayAddress).map {
+                WalletLogDisplayRow(label: label, address: info.displayAddress, record: $0)
+            }
+        }.sorted { $0.record.time > $1.record.time }
+    }
+
     private var signingLogBody: some View {
         let wallets = session.agentWallets()
-        let records: [(walletTitle: String, record: WalletSigningLedger.Record)] = {
-            guard let ledger = session.walletService?.ledger else { return [] }
-            return wallets.flatMap { item in
-                ((try? ledger.log(address: item.wallet.address)) ?? []).map { (item.entry.title, $0) }
-            }.sorted { $0.record.time > $1.record.time }
-        }()
+        let records = Self.deduplicatedSigningLog(wallets: wallets) { address in
+            (try? session.walletService?.ledger.log(address: address)) ?? []
+        }
         return VStack(alignment: .leading, spacing: 10) {
             if records.isEmpty {
                 Text("No wallet signatures have been recorded on this Mac yet.")
                     .font(note).foregroundStyle(.secondary)
             } else {
                 ForEach(Array(records.prefix(100).enumerated()), id: \.offset) { _, row in
+                    let isSigned = row.record.status == "signed"
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(row.walletTitle).font(.system(size: 12, weight: .medium))
+                            Text(row.label).font(.system(size: 12, weight: .medium))
+                            Text(Self.shortAddress(row.address))
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
                             Text(row.record.time.formatted(date: .abbreviated, time: .shortened))
                                 .font(note).foregroundStyle(.secondary)
                             Spacer()
+                            Text(isSigned ? "Signed" : "Reserved")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(isSigned ? Palette.secondaryText(dark: dark) : Palette.accentText(dark: dark))
+                            Text("·").font(note).foregroundStyle(.secondary)
                             Text(row.record.chainID.map(WalletChain.name) ?? "Typed data")
                                 .font(note).foregroundStyle(.secondary)
                         }
@@ -956,13 +1044,7 @@ struct AgentsPane: View {
                 }
                 MadeFromRequestsList(access: access, session: session)
                 if access.anyGrants {
-                    Button("Revoke All") { confirmingRevokeAll = true }
-                        .buttonStyle(QuietActionButtonStyle(width: 86, destructive: true))
-                        .confirmationDialog("Revoke all standing permissions?", isPresented: $confirmingRevokeAll) {
-                            Button("Revoke All", role: .destructive) { access.revokeAll() }
-                        } message: {
-                            Text(access.revokeAllQuestion)
-                        }
+                    RevokeAllButton(access: access, width: 86, identifier: "agents.standing.revokeAll")
                 }
                 if let result = access.revokeAllResult {
                     Text(result).font(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -1244,6 +1326,24 @@ private struct AgentsSheetContainer<Content: View>: View {
         .frame(width: 520, height: 440)
         .background(Palette.windowSurface(dark: colorScheme == .dark))
         .tint(Palette.brandAccent)
+    }
+}
+
+private struct RevokeAllButton: View {
+    @ObservedObject var access: AgentAccess
+    let width: CGFloat
+    let identifier: String
+    @State private var confirming = false
+
+    var body: some View {
+        Button("Revoke All") { confirming = true }
+            .buttonStyle(QuietActionButtonStyle(width: width, destructive: true))
+            .accessibilityIdentifier(identifier)
+            .confirmationDialog("Revoke all standing permissions?", isPresented: $confirming) {
+                Button("Revoke All", role: .destructive) { access.revokeAll() }
+            } message: {
+                Text(access.revokeAllQuestion)
+            }
     }
 }
 
