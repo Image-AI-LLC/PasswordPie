@@ -39,6 +39,8 @@ extension VaultBroker {
                 let list = request.client == "mcp" ? "passwordpie_wallet_list" : "`passwordpie wallet list`"
                 answer.detail = "No shared wallet matches that reference. Check the reference with \(list). "
                     + "If the wallet exists, ask the owner to open it in PasswordPie and turn on its Share with Agents switch."
+            } else if code == .accessOff, !isWalletPaymentsEnabled() {
+                answer.detail = "Crypto payment requests are off. Ask the owner to turn on Allow agents to request crypto payments in PasswordPie > Preferences > Agents."
             } else if code == .appUnavailable {
                 answer.detail = "Wallet access was interrupted. Check the wallet’s local signing ledger in PasswordPie and try again."
             }
@@ -95,10 +97,11 @@ extension VaultBroker {
             throw AgentErrorCode.usage
         }
         guard let wallets else { throw AgentErrorCode.notAvailable }
+        guard isWalletPaymentsEnabled() else { throw AgentErrorCode.accessOff }
         var answer = AgentResponse(type: request.type.rawValue, id: request.id)
         if request.walletAction == .list {
             guard await waitForUnlock(request, caller: caller, count: 0) else { throw AgentErrorCode.locked }
-            guard isEnabled() else { throw AgentErrorCode.accessOff }
+            guard isEnabled(), isWalletPaymentsEnabled() else { throw AgentErrorCode.accessOff }
             guard !Task.isCancelled else { throw AgentErrorCode.appUnavailable }
             let all = openWallets(wallets)
             let byID = Dictionary(grouping: all, by: \.id)
@@ -120,9 +123,9 @@ extension VaultBroker {
         if signing && limiter.blocksPrompt(for: caller, now: clock()) { throw AgentErrorCode.tooManyRequests }
         // A different database may already be open. Only the requested wallet ends this wait.
         await waitForDatabases(request, caller: caller, count: 1) { [unowned self] in
-            self.isEnabled() && !self.openWallets(wallets).contains(where: matches)
+            self.isEnabled() && self.isWalletPaymentsEnabled() && !self.openWallets(wallets).contains(where: matches)
         }
-        guard isEnabled() else { throw AgentErrorCode.accessOff }
+        guard isEnabled(), isWalletPaymentsEnabled() else { throw AgentErrorCode.accessOff }
         guard !Task.isCancelled else { throw AgentErrorCode.appUnavailable }
         let all = openWallets(wallets)
         let candidates = all.filter(matches)
@@ -157,7 +160,7 @@ extension VaultBroker {
         defer { walletPrompts.remove(id) }
         let unavailable: @MainActor () -> AgentErrorCode? = { [weak self] in
             guard let self else { return .appUnavailable }
-            guard self.isEnabled() else { return .accessOff }
+            guard self.isEnabled(), self.isWalletPaymentsEnabled() else { return .accessOff }
             guard !self.vault.agentVaultLocked, self.vault.agentDatabaseIsOpen(item.database) else { return .locked }
             guard self.vault.agentOpenDatabases.contains(item.database) else { return .notAvailable }
             let current = self.openWallets(wallets).filter { $0.id == item.id }

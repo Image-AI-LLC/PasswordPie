@@ -1,4 +1,5 @@
 #if PP_DIRECT
+import AppKit
 import Combine
 import Darwin
 import Foundation
@@ -10,8 +11,14 @@ import PasswordPieCore
 @MainActor
 final class AgentAccess: ObservableObject {
     @Published private(set) var enabled: Bool
+    /// Whether agents may request crypto wallet payment signatures (Preferences > Agents > Crypto payments).
+    @Published private(set) var walletPaymentsEnabled: Bool
     /// Why the socket could not be opened, for the Agents pane.
     @Published private(set) var problem: String?
+    /// Which MCP hosts currently have `passwordpie` registered in their config.
+    @Published private(set) var installedMCPHosts: Set<AgentMCPSetup.Kind> = []
+    /// Outcome of the last one-click agent installer action.
+    @Published private(set) var installNotice: String?
     /// The newest activity first.
     @Published private(set) var activity: [AgentActivityRecord] = []
     /// What the command-line link button last did.
@@ -80,6 +87,15 @@ final class AgentAccess: ObservableObject {
     private let socketPath: String?
     /// Where `passwordpie` is linked on the PATH.
     let linkFolder: URL
+    /// Home folder inspected read-only for agent MCP registration status (injectable for tests).
+    let homeDirectory: URL
+    /// Temp directory for `.command` installer launchers (injectable for tests).
+    let installerDirectory: URL
+    /// LaunchServices open hook (injectable for tests).
+    private let openURL: @MainActor (URL) -> Bool
+
+    /// Pending items awaiting owner review in Preferences > Agents.
+    var pendingReviewCount: Int { waitingSaves.count + otherMacRequests.count }
 
     /// Called when a request waits for an unlock: the app shows its lock screen.
     var onNeedsUnlock: (() -> Void)? {
@@ -101,13 +117,20 @@ final class AgentAccess: ObservableObject {
         macName: @escaping @MainActor () -> String = { Host.current().localizedName ?? "this Mac" },
         requestsStateURL: URL? = nil,
         peerCheck: (@Sendable (Int32) -> Bool)? = nil,
-        linkFolder: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
+        linkFolder: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true),
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        installerDirectory: URL = FileManager.default.temporaryDirectory,
+        openURL: (@MainActor (URL) -> Bool)? = nil
     ) {
         self.session = session
         self.defaults = defaults
         self.socketPath = socketPath
         self.linkFolder = linkFolder
-        enabled = defaults.bool(forKey: AgentConstants.enabledKey)
+        self.homeDirectory = homeDirectory
+        self.installerDirectory = installerDirectory
+        self.openURL = openURL ?? { NSWorkspace.shared.open($0) }
+        enabled = defaults.object(forKey: AgentConstants.enabledKey) as? Bool ?? true
+        walletPaymentsEnabled = defaults.object(forKey: AgentConstants.walletPaymentsEnabledKey) as? Bool ?? true
         let log = AgentActivityLog(url: logURL)
         self.log = log
         let approver = approver ?? Self.debugApprover() ?? AgentApprovalController()
@@ -164,6 +187,7 @@ final class AgentAccess: ObservableObject {
             peerCheck: peerCheck ?? AgentServer.isPasswordPieCLI
         )
         broker.isEnabled = { [weak self] in self?.enabled ?? false }
+        broker.isWalletPaymentsEnabled = { [weak self] in (self?.enabled ?? false) && (self?.walletPaymentsEnabled ?? false) }
         // "Keep unlocked while this Mac is awake" in force: nobody is at this Mac to answer a save's window.
         broker.isUnattended = { [weak session] in session?.keepsAgentDatabaseUnlocked ?? false }
         broker.onWaitingChanged = { [weak session] waiting in session?.agentWaitingLine = AgentWaiting.lockScreenLine(waiting) }
@@ -187,6 +211,7 @@ final class AgentAccess: ObservableObject {
         // Already needed at launch: only a change into needing it asks again, not the first change of anything else.
         neededUnlock = session.agentDatabaseNeedsUnlock
         refreshStanding()
+        refreshMCPStatus()
         // A copy of the file merged in from another Mac can bring proposals made there.
         // and requests and answers made there.
         watching = session.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
@@ -248,6 +273,53 @@ final class AgentAccess: ObservableObject {
             grants.endSessions()
             // An approved command's output that arrives after access is on again waits for the owner's Save.
             broker.vaultStateChanged(voidingApprovals: true)
+        }
+    }
+
+    /// The Crypto payments toggle in Preferences > Agents. Off immediately withdraws any open wallet signing window.
+    func setWalletPaymentsEnabled(_ on: Bool) {
+        walletPaymentsEnabled = on
+        defaults.set(on, forKey: AgentConstants.walletPaymentsEnabledKey)
+        if !on {
+            broker.withdrawWalletPrompts()
+        }
+        broker.vaultStateChanged()
+    }
+
+    /// Read-only check of Claude Code, Codex and Cursor config files to show Connected vs Not installed.
+    func refreshMCPStatus() {
+        var found = Set<AgentMCPSetup.Kind>()
+        for kind in AgentMCPSetup.Kind.allCases where AgentMCPSetup.isInstalled(kind, home: homeDirectory) {
+            found.insert(kind)
+        }
+        if found != installedMCPHosts {
+            installedMCPHosts = found
+        }
+    }
+
+    /// Launches the agent's own installer via LaunchServices (`open` / Terminal / `cursor://` deeplink).
+    func installMCPHost(_ host: AgentMCPSetup.Host) {
+        switch host.install {
+        case .openURL(let url):
+            if openURL(url) {
+                installNotice = "Opened \(host.name) to finish installing PasswordPie."
+            } else {
+                installNotice = "Could not open \(host.name). Copy the snippet instead."
+            }
+        case .terminalCommand(let script, let fileName):
+            do {
+                try FileManager.default.createDirectory(at: installerDirectory, withIntermediateDirectories: true)
+                let scriptURL = installerDirectory.appendingPathComponent(fileName)
+                try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+                if openURL(scriptURL) {
+                    installNotice = "Opened Terminal to install PasswordPie in \(host.name)."
+                } else {
+                    installNotice = "Could not open Terminal. Copy the command for \(host.name) instead."
+                }
+            } catch {
+                installNotice = "Could not prepare the installer for \(host.name). Copy the command instead."
+            }
         }
     }
 

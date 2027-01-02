@@ -89,6 +89,55 @@ final class AgentMCPSetupTests: XCTestCase {
         XCTAssertEqual(AgentMCPSetup.shellQuoted("/a/it's"), "'/a/it'\\''s'")
     }
 
+    func testCursorDeeplinkAndTerminalInstallScripts() throws {
+        let tool = "/Applications/Pass Word Pie.app/Contents/Helpers/passwordpie"
+        let url = try XCTUnwrap(AgentMCPSetup.cursorDeeplinkURL(tool: tool))
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.scheme, "cursor")
+        XCTAssertEqual(components.host, "anysphere.cursor-deeplink")
+        XCTAssertEqual(components.path, "/mcp/install")
+        let query = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(query["name"], "passwordpie")
+        let configData = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(query["config"])))
+        let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: configData) as? [String: Any])
+        XCTAssertEqual(decoded["command"] as? String, tool)
+        XCTAssertEqual(decoded["args"] as? [String], ["mcp"])
+
+        let claude = AgentMCPSetup.claudeInstallScript(tool: tool)
+        XCTAssertTrue(claude.hasPrefix("#!/bin/sh\n"))
+        XCTAssertTrue(claude.contains("claude mcp add --scope user passwordpie -- '/Applications/Pass Word Pie.app/Contents/Helpers/passwordpie' mcp"))
+        let codex = AgentMCPSetup.codexInstallScript(tool: tool)
+        XCTAssertTrue(codex.hasPrefix("#!/bin/sh\n"))
+        XCTAssertTrue(codex.contains("codex mcp add passwordpie -- '/Applications/Pass Word Pie.app/Contents/Helpers/passwordpie' mcp"))
+    }
+
+    func testMCPInstalledDetectionIsReadOnly() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-home-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.claudeCode, home: home))
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.codex, home: home))
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.cursor, home: home))
+
+        try #"{"mcpServers":{"other":{"command":"x"}}}"#.write(to: home.appendingPathComponent(".claude.json"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.claudeCode, home: home))
+        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"]}}}"#.write(to: home.appendingPathComponent(".claude.json"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(AgentMCPSetup.isInstalled(.claudeCode, home: home))
+
+        let codexDir = home.appendingPathComponent(".codex", isDirectory: true)
+        try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        try "[mcp_servers.other]\ncommand = \"x\"\n".write(to: codexDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.codex, home: home))
+        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\n".write(to: codexDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(AgentMCPSetup.isInstalled(.codex, home: home))
+
+        let cursorDir = home.appendingPathComponent(".cursor", isDirectory: true)
+        try FileManager.default.createDirectory(at: cursorDir, withIntermediateDirectories: true)
+        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"]}}}"#.write(to: cursorDir.appendingPathComponent("mcp.json"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(AgentMCPSetup.isInstalled(.cursor, home: home))
+    }
+
     func testMCPRefusalsNameTheCodeAndEndWithTheGuidance() {
         for code in AgentErrorCode.allCases {
             let text = AgentRefusal.mcp(code, ref: "pp://A/B")
