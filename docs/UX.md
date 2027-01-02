@@ -2103,7 +2103,7 @@ scrolling past everything else, and each new feature made the page longer.
 
 ## Agents use a secret without seeing it
 
-**In one line:** an AI agent on your Mac (Claude Code, Codex, Cursor) runs a command with a secret from PasswordPie after
+**In one line:** an AI agent on your Mac (Claude Code, Codex, Antigravity, Grok Build) runs a command with a secret from PasswordPie after
 you approve it with Touch ID, and the secret goes to the command, not into the agent's conversation, a command line or a
 file in the project. Direct download only. The reference is [AGENTS.md](AGENTS.md).
 
@@ -2132,9 +2132,10 @@ plain text on disk or in the model's context, and none asks the owner first.
 ### Agents that use MCP tools
 
 Some agents work better with MCP tools than with a shell command, and some have no shell at all. Preferences > Agents >
-**MCP server** shows the line to paste for **Claude Code** (a `claude mcp add` command for Terminal), **Codex** (lines for
-`~/.codex/config.toml`) and **Cursor** (an entry for `~/.cursor/mcp.json`), each with a **Copy** button. PasswordPie does
-not edit other apps' settings. The agent then has six tools:
+**Connect agents** shows one-click installers and snippets for **Claude Code** (a `claude mcp add` command for Terminal),
+**Codex** (lines for `~/.codex/config.toml`), **Antigravity** (`agy mcp add` / `~/.gemini/config/mcp_config.json`) and
+**Grok Build** (desktop deeplink for `~/.cursor/mcp.json` or `grok mcp add` for `~/.grok/config.toml`), each with a **Copy**
+button. PasswordPie does not edit other apps' settings. The agent then has six tools:
 
 | Tool | What it does |
 |---|---|
@@ -2316,7 +2317,7 @@ The program, in detail:
   For these the button is grey and a line under it says why; Allow Once still works.
 - A raw read and `run --no-masking` never get one: the agent would see the value.
 - Longer than the session is offered only for an agent PasswordPie can tell from other programs: an agent it knows
-  (Claude Code, Codex, Cursor, Gemini CLI…), or a program signed by its developer. For everything else the menu offers
+  (Claude Code, Codex, Antigravity, Grok Build, Gemini CLI…), or a program signed by its developer. For everything else the menu offers
   only **This Agent Session**, and the button's help says why: a command typed in Terminal (no agent found; it then
   means this Terminal session), a program that is not signed (a tool of your own, or one built by Homebrew), and a
   script on node or python that is not a known agent's. A permission for 30 days bound to "whatever runs from this

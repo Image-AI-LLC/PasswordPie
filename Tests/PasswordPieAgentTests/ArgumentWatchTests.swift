@@ -78,20 +78,23 @@ final class ArgumentWatchTests: XCTestCase {
 }
 
 final class AgentMCPSetupTests: XCTestCase {
-    func testLinesForClaudeCodeCodexAndCursor() throws {
+    func testLinesForClaudeCodeCodexAntigravityAndGrokBuild() throws {
         let hosts = AgentMCPSetup.hosts(tool: "/Applications/Pass Word Pie.app/Contents/Helpers/passwordpie")
-        XCTAssertEqual(hosts.map(\.name), ["Claude Code", "Codex", "Cursor"])
+        XCTAssertEqual(hosts.map(\.name), ["Claude Code", "Codex", "Antigravity", "Grok Build"])
+        XCTAssertEqual(hosts.map(\.kind), [.claudeCode, .codex, .antigravity, .grokBuild])
         XCTAssertEqual(hosts[0].text, "claude mcp add --scope user passwordpie -- '/Applications/Pass Word Pie.app/Contents/Helpers/passwordpie' mcp")
         XCTAssertEqual(hosts[1].text, "[mcp_servers.passwordpie]\ncommand = \"/Applications/Pass Word Pie.app/Contents/Helpers/passwordpie\"\nargs = [\"mcp\"]\ntool_timeout_sec = 3900")
-        let cursor = try XCTUnwrap(JSONSerialization.jsonObject(with: Data("{\(hosts[2].text)}".utf8)) as? [String: [String: Any]])
-        XCTAssertEqual(cursor["passwordpie"]?["command"] as? String, "/Applications/Pass Word Pie.app/Contents/Helpers/passwordpie")
-        XCTAssertEqual(cursor["passwordpie"]?["args"] as? [String], ["mcp"])
+        for idx in [2, 3] {
+            let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data("{\(hosts[idx].text)}".utf8)) as? [String: [String: Any]])
+            XCTAssertEqual(parsed["passwordpie"]?["command"] as? String, "/Applications/Pass Word Pie.app/Contents/Helpers/passwordpie")
+            XCTAssertEqual(parsed["passwordpie"]?["args"] as? [String], ["mcp"])
+        }
         XCTAssertEqual(AgentMCPSetup.shellQuoted("/a/it's"), "'/a/it'\\''s'")
     }
 
-    func testCursorDeeplinkAndTerminalInstallScripts() throws {
+    func testGrokBuildDeeplinkAndTerminalInstallScripts() throws {
         let tool = "/Applications/Pass Word Pie.app/Contents/Helpers/passwordpie"
-        let url = AgentMCPSetup.cursorDeeplinkURL(tool: tool)
+        let url = AgentMCPSetup.grokBuildDeeplinkURL(tool: tool)
         let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
         XCTAssertEqual(components.scheme, "cursor")
         XCTAssertEqual(components.host, "anysphere.cursor-deeplink")
@@ -105,12 +108,12 @@ final class AgentMCPSetupTests: XCTestCase {
 
         // Base64 '+' in config query must be percent-encoded as %2B so URLSearchParams does not turn it into space.
         let plusTool = "/Users/张三/PasswordPie.app/Contents/Helpers/passwordpie"
-        let plusURL = AgentMCPSetup.cursorDeeplinkURL(tool: plusTool)
+        let plusURL = AgentMCPSetup.grokBuildDeeplinkURL(tool: plusTool)
         let rawQuery = try XCTUnwrap(URLComponents(url: plusURL, resolvingAgainstBaseURL: false)?.percentEncodedQuery)
         XCTAssertFalse(rawQuery.contains("+"), "raw query must encode '+': \(rawQuery)")
         XCTAssertTrue(rawQuery.contains("%2B"), "expected Base64 '+' to be percent-encoded: \(rawQuery)")
 
-        // Shell-injection payloads in `tool` must never execute when claudeInstallScript runs without `claude` in PATH.
+        // Shell-injection payloads in `tool` must never execute in any install script when the CLI is absent.
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-script-sec-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -119,25 +122,34 @@ final class AgentMCPSetupTests: XCTestCase {
             "/Volumes/Test $(touch \(marker.path))/passwordpie",
             "/tmp/x\"; fi; touch \(marker.path); if false; then #/passwordpie",
         ]
-        for (idx, payload) in payloads.enumerated() {
-            let scriptURL = tmp.appendingPathComponent("claude-\(idx).sh")
-            try AgentMCPSetup.claudeInstallScript(tool: payload).write(to: scriptURL, atomically: true, encoding: .utf8)
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-            proc.arguments = [scriptURL.path]
-            proc.environment = ["HOME": tmp.path, "PATH": "/nonexistent"]
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            try proc.run()
-            proc.waitUntilExit()
-            XCTAssertNotEqual(proc.terminationStatus, 0)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "payload executed: \(payload)")
+        let builders: [(String, (String) -> String)] = [
+            ("claude", AgentMCPSetup.claudeInstallScript(tool:)),
+            ("antigravity", AgentMCPSetup.antigravityInstallScript(tool:)),
+            ("grok-build", AgentMCPSetup.grokBuildInstallScript(tool:)),
+        ]
+        for (name, build) in builders {
+            for (idx, payload) in payloads.enumerated() {
+                let scriptURL = tmp.appendingPathComponent("\(name)-\(idx).sh")
+                try build(payload).write(to: scriptURL, atomically: true, encoding: .utf8)
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+                proc.arguments = [scriptURL.path]
+                proc.environment = ["HOME": tmp.path, "PATH": "/nonexistent"]
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                try proc.run()
+                proc.waitUntilExit()
+                XCTAssertNotEqual(proc.terminationStatus, 0, "\(name) script should fail without CLI")
+                XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "\(name) payload executed: \(payload)")
+            }
         }
 
         // Codex install script preserves tool_timeout_sec = 3900 and any existing enabled = false setting.
         let fakeBin = tmp.appendingPathComponent("bin", isDirectory: true)
         let fakeTool = fakeBin.appendingPathComponent("passwordpie")
         let fakeCodex = fakeBin.appendingPathComponent("codex")
+        let fakeAgy = fakeBin.appendingPathComponent("agy")
+        let fakeGrok = fakeBin.appendingPathComponent("grok")
         let codexHome = tmp.appendingPathComponent("codex-home", isDirectory: true)
         try FileManager.default.createDirectory(at: fakeBin, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
@@ -179,6 +191,38 @@ final class AgentMCPSetupTests: XCTestCase {
         XCTAssertTrue(updated.contains("tool_timeout_sec = 3900"), updated)
         XCTAssertTrue(updated.contains("enabled = false"), updated)
         XCTAssertTrue(updated.contains(fakeTool.path), updated)
+
+        // Antigravity install script invokes `agy mcp add passwordpie -- <tool> mcp`.
+        let agyLog = tmp.appendingPathComponent("agy.args")
+        let stubAgy = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"\(agyLog.path)\"\n"
+        try stubAgy.write(to: fakeAgy, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeAgy.path)
+        let agyScriptURL = tmp.appendingPathComponent("install-agy.command")
+        try AgentMCPSetup.antigravityInstallScript(tool: fakeTool.path).write(to: agyScriptURL, atomically: true, encoding: .utf8)
+        let agyProc = Process()
+        agyProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        agyProc.arguments = [agyScriptURL.path]
+        agyProc.environment = ["HOME": tmp.path, "PATH": "\(fakeBin.path):/usr/bin:/bin"]
+        try agyProc.run()
+        agyProc.waitUntilExit()
+        XCTAssertEqual(agyProc.terminationStatus, 0)
+        XCTAssertEqual(try String(contentsOf: agyLog, encoding: .utf8).split(separator: "\n").map(String.init), ["mcp", "add", "passwordpie", "--", fakeTool.path, "mcp"])
+
+        // Grok Build install script invokes `grok mcp add passwordpie -- <tool> mcp`.
+        let grokLog = tmp.appendingPathComponent("grok.args")
+        let stubGrok = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"\(grokLog.path)\"\n"
+        try stubGrok.write(to: fakeGrok, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeGrok.path)
+        let grokScriptURL = tmp.appendingPathComponent("install-grok.command")
+        try AgentMCPSetup.grokBuildInstallScript(tool: fakeTool.path).write(to: grokScriptURL, atomically: true, encoding: .utf8)
+        let grokProc = Process()
+        grokProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        grokProc.arguments = [grokScriptURL.path]
+        grokProc.environment = ["HOME": tmp.path, "PATH": "\(fakeBin.path):/usr/bin:/bin"]
+        try grokProc.run()
+        grokProc.waitUntilExit()
+        XCTAssertEqual(grokProc.terminationStatus, 0)
+        XCTAssertEqual(try String(contentsOf: grokLog, encoding: .utf8).split(separator: "\n").map(String.init), ["mcp", "add", "passwordpie", "--", fakeTool.path, "mcp"])
     }
 
     func testMCPInstalledDetectionIsReadOnly() throws {
@@ -188,7 +232,8 @@ final class AgentMCPSetupTests: XCTestCase {
 
         XCTAssertFalse(AgentMCPSetup.isInstalled(.claudeCode, home: home))
         XCTAssertFalse(AgentMCPSetup.isInstalled(.codex, home: home))
-        XCTAssertFalse(AgentMCPSetup.isInstalled(.cursor, home: home))
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.antigravity, home: home))
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home))
 
         try #"{"mcpServers":{"other":{"command":"x"}}}"#.write(to: home.appendingPathComponent(".claude.json"), atomically: true, encoding: .utf8)
         XCTAssertFalse(AgentMCPSetup.isInstalled(.claudeCode, home: home))
@@ -206,12 +251,43 @@ final class AgentMCPSetupTests: XCTestCase {
         try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nenabled = true\n".write(to: codexDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         XCTAssertTrue(AgentMCPSetup.isInstalled(.codex, home: home))
 
+        // Antigravity: ~/.gemini/config/mcp_config.json wins over legacy ~/.gemini/antigravity/mcp_config.json.
+        let geminiConfigDir = home.appendingPathComponent(".gemini/config", isDirectory: true)
+        let geminiLegacyDir = home.appendingPathComponent(".gemini/antigravity", isDirectory: true)
+        try FileManager.default.createDirectory(at: geminiConfigDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: geminiLegacyDir, withIntermediateDirectories: true)
+        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"],"disabled":false}}}"#.write(to: geminiLegacyDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(AgentMCPSetup.isInstalled(.antigravity, home: home))
+        // Primary config disabling passwordpie overrides an older enabled legacy file.
+        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"],"disabled":true}}}"#.write(to: geminiConfigDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.antigravity, home: home))
+        try FileManager.default.removeItem(at: geminiLegacyDir.appendingPathComponent("mcp_config.json"))
+        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"],"disabled":false}}}"#.write(to: geminiConfigDir.appendingPathComponent("mcp_config.json"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(AgentMCPSetup.isInstalled(.antigravity, home: home))
+
+        // Grok Build: supports both ~/.cursor/mcp.json (desktop) and ~/.grok/config.toml (TUI/CLI),
+        // with ~/.grok/config.toml disable state (including `disabled_mcp_servers`) overriding ~/.cursor/mcp.json.
         let cursorDir = home.appendingPathComponent(".cursor", isDirectory: true)
+        let grokDir = home.appendingPathComponent(".grok", isDirectory: true)
         try FileManager.default.createDirectory(at: cursorDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: grokDir, withIntermediateDirectories: true)
         try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"],"disabled":true}}}"#.write(to: cursorDir.appendingPathComponent("mcp.json"), atomically: true, encoding: .utf8)
-        XCTAssertFalse(AgentMCPSetup.isInstalled(.cursor, home: home))
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home))
         try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"]}}}"#.write(to: cursorDir.appendingPathComponent("mcp.json"), atomically: true, encoding: .utf8)
-        XCTAssertTrue(AgentMCPSetup.isInstalled(.cursor, home: home))
+        XCTAssertTrue(AgentMCPSetup.isInstalled(.grokBuild, home: home), "enabled ~/.cursor/mcp.json entry counts as installed")
+        // `grok mcp disable passwordpie` writes `disabled_mcp_servers = ["passwordpie"]` to ~/.grok/config.toml,
+        // disabling even a server defined only in ~/.cursor/mcp.json.
+        try "disabled_mcp_servers = [\"passwordpie\"]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home), "grok disabled_mcp_servers must override ~/.cursor/mcp.json")
+        try "disabled_mcp_servers = [\n  \"other[1]\",\n  \"passwordpie\",\n]\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home), "multiline disabled_mcp_servers with brackets inside strings must override ~/.cursor/mcp.json")
+        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\nenabled = false\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home), "disabled ~/.grok/config.toml section must override ~/.cursor/mcp.json")
+        try "[mcp_servers.passwordpie]\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\ndisabled = true\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(AgentMCPSetup.isInstalled(.grokBuild, home: home))
+        try FileManager.default.removeItem(at: cursorDir.appendingPathComponent("mcp.json"))
+        try "[mcp_servers.passwordpie] # configured\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\nenabled = true\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(AgentMCPSetup.isInstalled(.grokBuild, home: home), "enabled ~/.grok/config.toml entry counts as installed")
     }
 
     func testAccessOffRefusalHonorsWalletSpecificDetail() {

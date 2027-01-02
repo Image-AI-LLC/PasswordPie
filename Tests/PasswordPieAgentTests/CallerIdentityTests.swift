@@ -444,6 +444,59 @@ final class CallerIdentityTests: XCTestCase {
         XCTAssertEqual(CodeSignature.signerName("Developer ID Application: Anthropic PBC (Q6L2SF6YDW)", team: "Q6L2SF6YDW"), "Anthropic PBC")
         XCTAssertEqual(CodeSignature.signerName("Software Signing", team: nil), "Apple")
     }
+
+    func testRecognizesAntigravityIDEAndGrokBuildCallers() throws {
+        // Antigravity IDE bundle identifier.
+        let agyIDE = TableFacts(
+            records: [
+                1: record(1, parent: 0, start: 1, "/sbin/launchd"),
+                30: record(30, parent: 1, start: 30, "/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE"),
+                50: record(50, parent: 30, start: 50, "/x/passwordpie"),
+            ],
+            signatures: [30: ("EQHXZ8M8AV", "com.google.antigravity-ide", "Google LLC")]
+        )
+        let agyCaller = try XCTUnwrap(CallerInspector.identify(pid: 50, facts: agyIDE))
+        XCTAssertEqual(agyCaller.agentName, "Antigravity")
+        XCTAssertTrue(agyCaller.holdsLongGrants)
+
+        // Grok Build desktop app (legacy Cursor bundle identifier).
+        let grokDesktop = TableFacts(
+            records: [
+                1: record(1, parent: 0, start: 1, "/sbin/launchd"),
+                30: record(30, parent: 1, start: 30, "/Applications/Cursor.app/Contents/MacOS/Cursor"),
+                50: record(50, parent: 30, start: 50, "/x/passwordpie"),
+            ],
+            signatures: [30: ("VDXQ22DGB9", "com.todesktop.230313mzl4w4u92", "Hilary Stout")]
+        )
+        let desktopCaller = try XCTUnwrap(CallerInspector.identify(pid: 50, facts: grokDesktop))
+        XCTAssertEqual(desktopCaller.agentName, "Grok Build")
+        XCTAssertTrue(desktopCaller.holdsLongGrants)
+
+        // Grok Build TUI (`~/.grok/bin/agent-host`, signed by X.AI Corporation).
+        let grokTUI = TableFacts(
+            records: [
+                1: record(1, parent: 0, start: 1, "/sbin/launchd"),
+                30: record(30, parent: 1, start: 30, "/Users/me/.grok/bin/agent-host"),
+                50: record(50, parent: 30, start: 50, "/x/passwordpie"),
+            ],
+            signatures: [30: ("5Y6N3AJ54S", "agent-host-2.0.31-macos-aarch64", "X.AI Corporation")]
+        )
+        let tuiCaller = try XCTUnwrap(CallerInspector.identify(pid: 50, facts: grokTUI))
+        XCTAssertEqual(tuiCaller.agentName, "Grok Build")
+        XCTAssertTrue(tuiCaller.holdsLongGrants)
+
+        // An unsigned binary coincidentally named `agent-host` must NOT be trusted as Grok Build.
+        let unsignedHost = TableFacts(
+            records: [
+                1: record(1, parent: 0, start: 1, "/sbin/launchd"),
+                30: record(30, parent: 1, start: 30, "/tmp/agent-host"),
+                50: record(50, parent: 30, start: 50, "/x/passwordpie"),
+            ]
+        )
+        let unsignedCaller = try XCTUnwrap(CallerInspector.identify(pid: 50, facts: unsignedHost))
+        XCTAssertEqual(unsignedCaller.agentName, "agent-host")
+        XCTAssertFalse(unsignedCaller.holdsLongGrants)
+    }
 }
 
 final class AgentActivityLogTests: XCTestCase {

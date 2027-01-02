@@ -1,21 +1,23 @@
 import Foundation
 
 /// The configuration and one-click installer descriptors the Agents pane uses to connect `passwordpie mcp`
-/// to Claude Code, Codex and Cursor. The app never edits another app's settings files directly: each Install
-/// action hands off to the agent's own installer (CLI command in Terminal or Cursor's `cursor://` deeplink).
+/// to Claude Code, Codex, Antigravity and Grok Build. The app never edits another app's settings files directly:
+/// each Install action hands off to the agent's own installer (CLI command in Terminal or Grok Build's `cursor://`
+/// deeplink with CLI fallback).
 /// See docs/AGENTS.md, "MCP server".
 public enum AgentMCPSetup {
     public enum Kind: String, Equatable, Sendable, CaseIterable {
         case claudeCode
         case codex
-        case cursor
+        case antigravity
+        case grokBuild
     }
 
     public enum InstallMethod: Equatable, Sendable {
-        /// Opens a URL directly via macOS LaunchServices (`open` / `NSWorkspace.shared.open`).
-        case openURL(URL)
         /// Launches a short shell script in Terminal.app so the user sees the agent's own CLI install output.
         case terminalCommand(script: String, prefix: String)
+        /// Opens a desktop deeplink when a handler app is installed; otherwise launches a Terminal installer script.
+        case openURLOrTerminal(url: URL, script: String, prefix: String)
     }
 
     public struct Host: Equatable, Sendable, Identifiable {
@@ -52,7 +54,7 @@ public enum AgentMCPSetup {
         let quoted = shellQuoted(tool)
         let claudeCommand = "claude mcp add --scope user \(serverName) -- \(quoted) mcp"
         let codexSnippet = "[mcp_servers.\(serverName)]\ncommand = \(tomlString(tool))\nargs = [\"mcp\"]\ntool_timeout_sec = \(toolTimeoutSeconds)"
-        let cursorSnippet = "\"\(serverName)\": { \"command\": \(jsonString(tool)), \"args\": [\"mcp\"] }"
+        let jsonSnippet = "\"\(serverName)\": { \"command\": \(jsonString(tool)), \"args\": [\"mcp\"] }"
         return [
             Host(
                 kind: .claudeCode,
@@ -77,19 +79,35 @@ public enum AgentMCPSetup {
                 )
             ),
             Host(
-                kind: .cursor,
-                name: "Cursor",
+                kind: .antigravity,
+                name: "Antigravity",
+                place: "In ~/.gemini/config/mcp_config.json, inside \"mcpServers\"",
+                setupHint: "MCP server",
+                text: jsonSnippet,
+                install: .terminalCommand(
+                    script: antigravityInstallScript(tool: tool),
+                    prefix: "passwordpie-install-antigravity"
+                )
+            ),
+            Host(
+                kind: .grokBuild,
+                name: "Grok Build",
                 place: "In ~/.cursor/mcp.json, inside \"mcpServers\"",
-                setupHint: "Opens Cursor to install",
-                text: cursorSnippet,
-                install: .openURL(cursorDeeplinkURL(tool: tool))
+                setupHint: "Opens Grok Build or Terminal",
+                text: jsonSnippet,
+                install: .openURLOrTerminal(
+                    url: grokBuildDeeplinkURL(tool: tool),
+                    script: grokBuildInstallScript(tool: tool),
+                    prefix: "passwordpie-install-grok-build"
+                )
             ),
         ]
     }
 
-    /// Official Cursor MCP install deeplink: opens Cursor directly (works via LaunchServices even under App Sandbox).
-    /// Encodes `+` as `%2B` so Electron/JS `URLSearchParams` never turns it into a space.
-    public static func cursorDeeplinkURL(tool: String) -> URL {
+    /// Official Grok Build (formerly Cursor) desktop MCP install deeplink: opens the desktop app directly
+    /// (works via LaunchServices even under App Sandbox). Encodes `+` as `%2B` so Electron/JS `URLSearchParams`
+    /// never turns it into a space.
+    public static func grokBuildDeeplinkURL(tool: String) -> URL {
         let payload = "{\"args\":[\"mcp\"],\"command\":\(jsonString(tool))}"
         let base64 = Data(payload.utf8).base64EncodedString()
         var allowed = CharacterSet.alphanumerics
@@ -101,6 +119,46 @@ public enum AgentMCPSetup {
         components.path = "/mcp/install"
         components.percentEncodedQuery = "name=\(serverName)&config=\(encodedConfig)"
         return components.url!
+    }
+
+    public static func antigravityInstallScript(tool: String) -> String {
+        let quoted = shellQuoted(tool)
+        return """
+        #!/bin/sh
+        trap 'rm -f "$0"' EXIT
+        export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        if ! command -v agy >/dev/null 2>&1; then
+          printf '%s\\n' "Antigravity CLI ('agy') was not found in PATH."
+          printf '%s\\n' "Install Antigravity CLI first, or paste the snippet into ~/.gemini/config/mcp_config.json."
+          exit 1
+        fi
+        if [ ! -x \(quoted) ]; then
+          printf '%s\\n' "PasswordPie command-line tool was not found at:"
+          printf '%s\\n' \(quoted)
+          exit 1
+        fi
+        agy mcp add \(serverName) -- \(quoted) mcp
+        """
+    }
+
+    public static func grokBuildInstallScript(tool: String) -> String {
+        let quoted = shellQuoted(tool)
+        return """
+        #!/bin/sh
+        trap 'rm -f "$0"' EXIT
+        export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        if ! command -v grok >/dev/null 2>&1; then
+          printf '%s\\n' "Grok Build CLI ('grok') was not found in PATH."
+          printf '%s\\n' "Install Grok Build first, or paste the snippet into ~/.cursor/mcp.json."
+          exit 1
+        fi
+        if [ ! -x \(quoted) ]; then
+          printf '%s\\n' "PasswordPie command-line tool was not found at:"
+          printf '%s\\n' \(quoted)
+          exit 1
+        fi
+        grok mcp add \(serverName) -- \(quoted) mcp
+        """
     }
 
     public static func claudeInstallScript(tool: String) -> String {
@@ -216,56 +274,189 @@ public enum AgentMCPSetup {
         """
     }
 
+    private enum ServerState {
+        case absent
+        case enabled
+        case disabled
+    }
+
     /// Read-only check of each host's standard user config file to show Configured vs Not installed.
-    /// Explicitly disabled entries (`enabled = false` or `"disabled": true`) count as not configured.
+    /// Explicitly disabled entries (`enabled = false`, `"disabled": true`, or Grok's `disabled_mcp_servers`)
+    /// count as not configured and override fallback config files.
     public static func isInstalled(_ kind: Kind, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
         switch kind {
         case .claudeCode:
-            return hasJSONMCPServer(at: home.appendingPathComponent(".claude.json"))
-        case .cursor:
-            return hasJSONMCPServer(at: home.appendingPathComponent(".cursor/mcp.json"))
+            return jsonMCPServerState(at: home.appendingPathComponent(".claude.json")) == .enabled
         case .codex:
-            let config = home.appendingPathComponent(".codex/config.toml")
-            guard let text = try? String(contentsOf: config, encoding: .utf8) else { return false }
-            return hasEnabledCodexMCPServer(in: text)
+            return tomlMCPServerState(at: home.appendingPathComponent(".codex/config.toml"), checkDisabledList: false) == .enabled
+        case .antigravity:
+            switch jsonMCPServerState(at: home.appendingPathComponent(".gemini/config/mcp_config.json")) {
+            case .enabled: return true
+            case .disabled: return false
+            case .absent: return jsonMCPServerState(at: home.appendingPathComponent(".gemini/antigravity/mcp_config.json")) == .enabled
+            }
+        case .grokBuild:
+            switch tomlMCPServerState(at: home.appendingPathComponent(".grok/config.toml"), checkDisabledList: true) {
+            case .enabled: return true
+            case .disabled: return false
+            case .absent: return jsonMCPServerState(at: home.appendingPathComponent(".cursor/mcp.json")) == .enabled
+            }
         }
     }
 
-    private static func hasEnabledCodexMCPServer(in toml: String) -> Bool {
+    /// True when the host's CLI installer should run instead of a desktop deeplink — e.g. Grok Build has
+    /// `passwordpie` disabled in `~/.grok/config.toml`, which the `cursor://` deeplink would not clear.
+    public static func prefersTerminalInstall(_ kind: Kind, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        guard kind == .grokBuild else { return false }
+        return tomlMCPServerState(at: home.appendingPathComponent(".grok/config.toml"), checkDisabledList: true) == .disabled
+    }
+
+    private static func tomlMCPServerState(at url: URL, checkDisabledList: Bool) -> ServerState {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return .absent }
+        return tomlMCPServerState(in: text, checkDisabledList: checkDisabledList)
+    }
+
+    private static func tomlMCPServerState(in toml: String, checkDisabledList: Bool) -> ServerState {
+        var inTopLevel = true
+        var inDisabledList = false
+        var disabledListBuffer = ""
         var inSection = false
         var foundSection = false
+        var sectionDisabled = false
+
         for rawLine in toml.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
-            if line.hasPrefix("[") {
-                if line == "[mcp_servers.\(serverName)]" || line == "[mcp_servers.\"\(serverName)\"]" {
+            let uncommented = stripTOMLComment(rawLine).trimmingCharacters(in: .whitespaces)
+            if uncommented.isEmpty { continue }
+
+            if inDisabledList {
+                disabledListBuffer += " " + uncommented
+                if hasUnquotedClosingBracket(uncommented) {
+                    inDisabledList = false
+                    if tomlStringArrayContains(disabledListBuffer, value: serverName) {
+                        return .disabled
+                    }
+                    disabledListBuffer = ""
+                }
+                continue
+            }
+
+            if uncommented.hasPrefix("[") {
+                inTopLevel = false
+                if uncommented == "[mcp_servers.\(serverName)]" || uncommented == "[mcp_servers.\"\(serverName)\"]" {
                     inSection = true
                     foundSection = true
+                    sectionDisabled = false
                 } else {
                     inSection = false
                 }
                 continue
             }
-            if inSection {
-                let uncommented = line.split(separator: "#", maxSplits: 1).first.map(String.init) ?? line
+
+            if inTopLevel && checkDisabledList {
                 let parts = uncommented.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                if parts.count == 2 && parts[0] == "enabled" && parts[1] == "false" {
-                    return false
+                if parts.count == 2 && parts[0] == "disabled_mcp_servers" && parts[1].hasPrefix("[") {
+                    if hasUnquotedClosingBracket(parts[1]) {
+                        if tomlStringArrayContains(parts[1], value: serverName) {
+                            return .disabled
+                        }
+                    } else {
+                        inDisabledList = true
+                        disabledListBuffer = parts[1]
+                    }
+                    continue
+                }
+            }
+
+            if inSection {
+                let parts = uncommented.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                if parts.count == 2 && ((parts[0] == "enabled" && parts[1] == "false") || (parts[0] == "disabled" && parts[1] == "true")) {
+                    sectionDisabled = true
                 }
             }
         }
-        return foundSection
+        guard foundSection else { return .absent }
+        return sectionDisabled ? .disabled : .enabled
     }
 
-    private static func hasJSONMCPServer(at url: URL) -> Bool {
+    /// Strips a `#` comment outside TOML string literals.
+    private static func stripTOMLComment(_ line: String) -> String {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        var result = ""
+        for ch in line {
+            if escaped {
+                result.append(ch)
+                escaped = false
+                continue
+            }
+            if inDouble {
+                if ch == "\\" { escaped = true } else if ch == "\"" { inDouble = false }
+                result.append(ch)
+            } else if inSingle {
+                if ch == "'" { inSingle = false }
+                result.append(ch)
+            } else if ch == "\"" {
+                inDouble = true
+                result.append(ch)
+            } else if ch == "'" {
+                inSingle = true
+                result.append(ch)
+            } else if ch == "#" {
+                break
+            } else {
+                result.append(ch)
+            }
+        }
+        return result
+    }
+
+    /// True when `text` contains a `]` outside TOML string literals.
+    private static func hasUnquotedClosingBracket(_ text: String) -> Bool {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        for ch in text {
+            if escaped { escaped = false; continue }
+            if inDouble {
+                if ch == "\\" { escaped = true } else if ch == "\"" { inDouble = false }
+            } else if inSingle {
+                if ch == "'" { inSingle = false }
+            } else if ch == "\"" {
+                inDouble = true
+            } else if ch == "'" {
+                inSingle = true
+            } else if ch == "]" {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Checks whether a TOML string array literal (e.g. `["a", "passwordpie"]`) contains `value`.
+    private static func tomlStringArrayContains(_ text: String, value: String) -> Bool {
+        guard let open = text.firstIndex(of: "["),
+              let close = text.lastIndex(of: "]"),
+              open < close else { return false }
+        let inner = text[text.index(after: open)..<close]
+        for rawItem in inner.split(separator: ",") {
+            let item = rawItem.trimmingCharacters(in: .whitespaces)
+            if item == "\"\(value)\"" || item == "'\(value)'" {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func jsonMCPServerState(at url: URL) -> ServerState {
         guard let data = try? Data(contentsOf: url),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let servers = object["mcpServers"] as? [String: Any],
-              let entry = servers[serverName] as? [String: Any] else { return false }
+              let entry = servers[serverName] as? [String: Any] else { return .absent }
         if (entry["disabled"] as? Bool) == true || (entry["enabled"] as? Bool) == false {
-            return false
+            return .disabled
         }
-        return true
+        return .enabled
     }
 
     /// A path as a shell word: as it is when it is plain, else in single quotes.

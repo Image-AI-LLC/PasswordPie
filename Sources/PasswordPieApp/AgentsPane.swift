@@ -1236,47 +1236,6 @@ private struct QuietActionButtonStyle: ButtonStyle {
     }
 }
 
-private struct AgentHostIcon: View {
-    let kind: AgentMCPSetup.Kind
-    let dark: Bool
-
-    var body: some View {
-        switch kind {
-        case .claudeCode:
-            ZStack {
-                RoundedRectangle(cornerRadius: 6.5)
-                    .fill(dark ? Color(hex: 0x432E22) : Color(hex: 0xF5E1D3))
-                RoundedRectangle(cornerRadius: 6.5)
-                    .strokeBorder(dark ? Color(hex: 0x6B4734) : Color(hex: 0xE7C9B4), lineWidth: 0.75)
-                Image(systemName: "sun.max.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(dark ? Color(hex: 0xEE9873) : Color(hex: 0xC96442))
-            }
-            .frame(width: 26, height: 26)
-        case .codex:
-            ZStack {
-                RoundedRectangle(cornerRadius: 6.5)
-                    .fill(dark ? Color(hex: 0x35312D) : Color.white)
-                RoundedRectangle(cornerRadius: 6.5)
-                    .strokeBorder(Color.primary.opacity(dark ? 0.2 : 0.14), lineWidth: 0.75)
-                Image(systemName: "sparkle")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Palette.text(dark: dark))
-            }
-            .frame(width: 26, height: 26)
-        case .cursor:
-            ZStack {
-                RoundedRectangle(cornerRadius: 6.5)
-                    .fill(dark ? Color(hex: 0x181614) : Color(hex: 0x26221E))
-                Image(systemName: "cube.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(hex: 0xFFF6E7))
-            }
-            .frame(width: 26, height: 26)
-        }
-    }
-}
-
 private struct AgentCLIIcon: View {
     let dark: Bool
 

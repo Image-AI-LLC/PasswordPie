@@ -99,6 +99,8 @@ final class AgentAccess: ObservableObject {
     let installerDirectory: URL
     /// LaunchServices open hook (injectable for tests).
     private let openURL: @MainActor (URL) -> Bool
+    /// LaunchServices handler-availability check for deeplinks (injectable for tests).
+    private let canOpenURL: @MainActor (URL) -> Bool
 
     /// Pending items awaiting owner review in Preferences > Agents.
     var pendingReviewCount: Int { waitingSaves.count + otherMacRequests.count }
@@ -126,7 +128,8 @@ final class AgentAccess: ObservableObject {
         linkFolder: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true),
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         installerDirectory: URL? = nil,
-        openURL: (@MainActor (URL) -> Bool)? = nil
+        openURL: (@MainActor (URL) -> Bool)? = nil,
+        canOpenURL: (@MainActor (URL) -> Bool)? = nil
     ) {
         self.session = session
         self.defaults = defaults
@@ -135,6 +138,7 @@ final class AgentAccess: ObservableObject {
         self.homeDirectory = homeDirectory
         self.installerDirectory = installerDirectory ?? logURL.deletingLastPathComponent().appendingPathComponent("installers", isDirectory: true)
         self.openURL = openURL ?? { NSWorkspace.shared.open($0) }
+        self.canOpenURL = canOpenURL ?? { NSWorkspace.shared.urlForApplication(toOpen: $0) != nil }
         let storedEnabled = defaults.object(forKey: AgentConstants.enabledKey) as? Bool
         enabled = storedEnabled ?? true
         walletPaymentsEnabled = defaults.object(forKey: AgentConstants.walletPaymentsEnabledKey) as? Bool ?? true
@@ -342,7 +346,7 @@ final class AgentAccess: ObservableObject {
         broker.vaultStateChanged()
     }
 
-    /// Read-only check of Claude Code, Codex and Cursor config files to show Configured vs Not installed.
+    /// Read-only check of Claude Code, Codex, Antigravity and Grok Build config files to show Configured vs Not installed.
     func refreshMCPStatus() {
         var found = Set<AgentMCPSetup.Kind>()
         for kind in AgentMCPSetup.Kind.allCases where AgentMCPSetup.isInstalled(kind, home: homeDirectory) {
@@ -353,29 +357,35 @@ final class AgentAccess: ObservableObject {
         }
     }
 
-    /// Launches the agent's own installer via LaunchServices (`open` / Terminal / `cursor://` deeplink).
+    /// Launches the agent's own installer via LaunchServices (`open` / Terminal / desktop deeplink).
     func installMCPHost(_ host: AgentMCPSetup.Host) {
         switch host.install {
-        case .openURL(let url):
-            let message = openURL(url)
-                ? "Opened \(host.name) to finish installing PasswordPie."
-                : "Could not open \(host.name). Copy the snippet instead."
+        case .terminalCommand(let script, let prefix):
+            launchTerminalInstaller(script: script, prefix: prefix, hostName: host.name)
+        case .openURLOrTerminal(let url, let script, let prefix):
+            if !AgentMCPSetup.prefersTerminalInstall(host.kind, home: homeDirectory), canOpenURL(url), openURL(url) {
+                let message = "Opened \(host.name) to finish installing PasswordPie."
+                installNotice = message
+                connectNotice = message
+            } else {
+                launchTerminalInstaller(script: script, prefix: prefix, hostName: host.name)
+            }
+        }
+    }
+
+    private func launchTerminalInstaller(script: String, prefix: String, hostName: String) {
+        do {
+            let scriptURL = try writePrivateInstallerScript(script, prefix: prefix)
+            let message = openURL(scriptURL)
+                ? "Opened Terminal to install PasswordPie in \(hostName)."
+                : "Could not open Terminal. Copy the command for \(hostName) instead."
+            if !message.hasPrefix("Opened") { try? FileManager.default.removeItem(at: scriptURL) }
             installNotice = message
             connectNotice = message
-        case .terminalCommand(let script, let prefix):
-            do {
-                let scriptURL = try writePrivateInstallerScript(script, prefix: prefix)
-                let message = openURL(scriptURL)
-                    ? "Opened Terminal to install PasswordPie in \(host.name)."
-                    : "Could not open Terminal. Copy the command for \(host.name) instead."
-                if !message.hasPrefix("Opened") { try? FileManager.default.removeItem(at: scriptURL) }
-                installNotice = message
-                connectNotice = message
-            } catch {
-                let message = "Could not prepare the installer for \(host.name). Copy the command instead."
-                installNotice = message
-                connectNotice = message
-            }
+        } catch {
+            let message = "Could not prepare the installer for \(hostName). Copy the command instead."
+            installNotice = message
+            connectNotice = message
         }
     }
 
@@ -771,7 +781,7 @@ final class AgentAccess: ObservableObject {
 
     var linkURL: URL { linkFolder.appendingPathComponent(AgentConstants.toolName) }
 
-    /// The lines to paste into Claude Code, Codex and Cursor to add `passwordpie mcp`. The app never edits their files.
+    /// The lines to paste into Claude Code, Codex, Antigravity and Grok Build to add `passwordpie mcp`. The app never edits their files.
     var mcpHosts: [AgentMCPSetup.Host] {
         AgentMCPSetup.hosts(tool: toolURL?.path ?? "/Applications/PasswordPie.app/\(AgentConstants.toolPathInBundle)")
     }

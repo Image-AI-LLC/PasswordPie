@@ -1,6 +1,6 @@
 # Agent access (direct download)
 
-An AI coding agent on this Mac (Claude Code, Codex, Cursor and the like) can run a command with a secret from
+An AI coding agent on this Mac (Claude Code, Codex, Antigravity, Grok Build and the like) can run a command with a secret from
 PasswordPie after the owner approves it with Touch ID, without the secret passing through the agent's conversation, the
 command line or a file in the project. This file is the reference for the pieces, the messages on `agent.sock`, the
 command-line tool, references, exit codes and the security model. What the owner sees is in "Agents use a secret
@@ -31,7 +31,7 @@ Premium, checked by the app's own `appHasPremium()`; nothing in a request carrie
 | A project's `.env.pp` | `PasswordPieCLI/RepositoryScan.swift`, `EnvFilePlan.swift`; what a run takes from flags and files in `RunInputs.swift` | `write-env` reads which variables a project reads and writes references for those; `run` takes more than one `--env-file` |
 | Website login | `PasswordPieAgent/AgentLogin.swift`, `VaultBroker+Login.swift`; the app's `BrowserBridge+AgentLogin.swift`; the bridge's rules in `PasswordPieCore/BrowserFill.swift` | The broker's `login`, and the browser side that turns an approval into a pending fill |
 | Argument watch | `PasswordPieAgent/ArgumentWatch.swift` | Looks for handed-out values on the command lines under a run |
-| MCP setup lines | `PasswordPieAgent/AgentMCPSetup.swift` | What the Agents pane shows for Claude Code, Codex and Cursor |
+| MCP setup lines | `PasswordPieAgent/AgentMCPSetup.swift` | What the Agents pane shows for Claude Code, Codex, Antigravity and Grok Build |
 | Messages, references, `.env.pp`, refusal lines, output masking | target `PasswordPieAgent` (`AgentProtocol`, `AgentReference`, `AgentEnvFile`, `AgentErrors`, `OutputMasker`) | Shared by the app and the tool |
 | Who is asking | `PasswordPieAgent/CallerIdentity.swift` | The kernel's view of the tool's process and its parents |
 | Saving a secret | `PasswordPieAgent/VaultBroker+Save.swift` (the broker's `save`), `AgentProposals.swift` (what is kept); the app's `AgentSaves.swift` (the store, and `AgentSaveApply`, which writes the item); `AgentProposalsRecord` in `PasswordPieCore/KDBXCustomDataMerge.swift` | A value from an agent, written when the owner saves it in the window, or kept as a waiting proposal until the owner answers it ("Saving a secret") |
@@ -804,10 +804,11 @@ tool waits up to 2 seconds for its notices to reach the app before it exits.
 ## MCP server
 
 `passwordpie mcp` is an MCP server on standard input and output (JSON-RPC 2.0, one message per line; protocol versions
-2024-11-05 to 2025-11-25), started by the agent from its MCP configuration. The Agents pane shows the lines to paste for
-Claude Code (`claude mcp add --scope user passwordpie -- <tool> mcp`), Codex (`[mcp_servers.passwordpie]` in
+2024-11-05 to 2025-11-25), started by the agent from its MCP configuration. The Agents pane shows one-click installers and
+snippets for Claude Code (`claude mcp add --scope user passwordpie -- <tool> mcp`), Codex (`[mcp_servers.passwordpie]` in
 `~/.codex/config.toml`, with `tool_timeout_sec = 3900`: Codex gives a tool call 60 seconds by default, too short for the
-approval window and a run) and Cursor (an entry in `~/.cursor/mcp.json`); the app does not edit their files. It is the same
+approval window and a run), Antigravity (`agy mcp add` / `~/.gemini/config/mcp_config.json`) and Grok Build (desktop
+deeplink for `~/.cursor/mcp.json` or `grok mcp add` for `~/.grok/config.toml`); the app does not edit their files. It is the same
 binary on the same socket, so the broker, prompts, permissions and Activity are the command-line tool's. One server
 process is one agent session, and the agent is its parent in the process tree.
 
