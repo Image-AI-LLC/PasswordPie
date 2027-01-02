@@ -27,6 +27,20 @@ public protocol AgentVault: AnyObject {
     func agentSecret(_ item: AgentItem, field: AgentField) -> Data?
     /// The name the owner knows the database at `path` by, for the approval window's rows. Never sent to an agent.
     func agentDatabaseName(_ path: String) -> String
+    /// Non-trashed, non-wallet items matching a website domain across open agent-enabled databases
+    /// (including items not listed by `list`). Used for on-demand domain requests.
+    func agentItems(matchingSite site: String) -> [AgentItem]
+    /// The bytes of one field or attachment of an item resolved via on-demand domain lookup, read from its own
+    /// database while that database is open to agents and the item is still present and not trashed.
+    func agentSiteSecret(_ item: AgentItem, field: AgentField) -> Data?
+    /// Username preview of an item for the owner's approval prompt (never returned to an agent without approval).
+    func agentUsername(_ item: AgentItem) -> String?
+}
+
+public extension AgentVault {
+    func agentItems(matchingSite site: String) -> [AgentItem] { [] }
+    func agentSiteSecret(_ item: AgentItem, field: AgentField) -> Data? { agentSecret(item, field: field) }
+    func agentUsername(_ item: AgentItem) -> String? { nil }
 }
 
 /// One secret of a request, resolved.
@@ -38,6 +52,10 @@ public struct AgentResolvedSecret: Equatable, Sendable {
     public var name: String?
     /// The reference as the agent typed it.
     public var ref: String
+    /// True when resolved via an on-demand website domain lookup (`pp://site/<domain>`).
+    public var viaSiteLookup: Bool = false
+    /// The normalized domain used when `viaSiteLookup` is true.
+    public var siteDomain: String? = nil
 
     /// For the activity log: "Developer/App Store Connect API key › attachment AuthKey.p8".
     public var logLabel: String {
@@ -154,6 +172,23 @@ public struct AgentApprovalRow: Equatable, Sendable {
     public var database: String? = nil
 }
 
+/// Details shown when an agent exceeds the website domain lookup rate limit and the request is suspended.
+public struct AgentDomainRateLimitInfo: Equatable, Sendable {
+    public var requestCount: Int
+    public var windowSeconds: Int
+    public var recentDomains: [String]
+    public var currentDomain: String
+    public var nextAllowance: Int
+
+    public init(requestCount: Int, windowSeconds: Int, recentDomains: [String], currentDomain: String, nextAllowance: Int) {
+        self.requestCount = requestCount
+        self.windowSeconds = windowSeconds
+        self.recentDomains = recentDomains
+        self.currentDomain = currentDomain
+        self.nextAllowance = nextAllowance
+    }
+}
+
 public struct AgentApprovalPrompt: Equatable, Sendable {
     public var id: UUID
     public var kind: AgentRequestKind
@@ -192,6 +227,10 @@ public struct AgentApprovalPrompt: Equatable, Sendable {
     public var folder: String? = nil
     /// Kernel-derived verification: true only when the calling agent process is developer-signed and not an interpreter.
     public var isVerified: Bool = false
+    /// Present when `kind == .domainRateLimit`: describes the suspended burst of domain lookups.
+    public var rateLimit: AgentDomainRateLimitInfo? = nil
+    /// True when multiple accounts matched a website domain lookup and the owner picks exactly one account.
+    public var picksOneAccount: Bool = false
 }
 
 public enum AgentApprovalDecision: Equatable, Sendable {
@@ -332,6 +371,7 @@ public final class VaultBroker {
     }
 
     var limiter = DenialLimiter()
+    var domainLimiter = DomainRequestLimiter()
     /// Approved `passwordpie_save` commands whose output has not come yet.
     var saveTickets = SaveTickets()
     private var stateWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -414,6 +454,93 @@ public final class VaultBroker {
             return await save(request, caller: caller)
         case .argument:
             return argument(request, caller: caller)
+        case .domainRateLimit:
+            return .error(.usage, id: request.id)
+        }
+    }
+
+    // MARK: Domain lookup rate limiting
+
+    /// Enforces the anti-probing sliding-window rate limit BEFORE checking whether any account exists for `domains`.
+    /// When the limit is exceeded, suspends the request and asks the owner whether to allow or deny.
+    /// Returns nil when the request may proceed, or an error response when denied / blocked / timed out.
+    func gateDomainLookup(domains: [String], request: AgentRequest, caller: AgentCaller) async -> AgentResponse? {
+        let now = clock()
+        let items = domains.map { "site:\($0)" }
+        if limiter.blocksPrompt(for: caller, now: now) || domainLimiter.isDeniedCooldown(for: caller, now: now) {
+            log(request, caller: caller, outcome: .tooManyRequests, items: items, delivery: ["domain rate limit"])
+            return .error(.tooManyRequests, id: request.id)
+        }
+        guard let initialTrigger = domainLimiter.record(domains: domains, by: caller, now: now) else {
+            return nil
+        }
+        await acquire(caller.sessionKey)
+        defer { release(caller.sessionKey) }
+        if Task.isCancelled {
+            log(request, caller: caller, outcome: .timedOut, items: items, delivery: ["domain rate limit"])
+            return .error(.timeout, id: request.id)
+        }
+        guard isEnabled() else {
+            log(request, caller: caller, outcome: .accessOff, items: items, delivery: ["domain rate limit"])
+            return .error(.accessOff, id: request.id)
+        }
+        if vault.agentVaultLocked {
+            log(request, caller: caller, outcome: .locked, items: items, delivery: ["domain rate limit"])
+            return .error(.locked, id: request.id)
+        }
+        let afterWaitNow = clock()
+        if limiter.blocksPrompt(for: caller, now: afterWaitNow) || domainLimiter.isDeniedCooldown(for: caller, now: afterWaitNow) {
+            log(request, caller: caller, outcome: .tooManyRequests, items: items, delivery: ["domain rate limit"])
+            return .error(.tooManyRequests, id: request.id)
+        }
+        guard let trigger = domainLimiter.checkAfterWait(domains: domains, for: caller, now: afterWaitNow) else {
+            return nil
+        }
+        let prompt = AgentApprovalPrompt(
+            id: UUID(),
+            kind: .domainRateLimit,
+            raw: false,
+            agent: caller.agentName,
+            signature: caller.signatureText,
+            agentPID: caller.agent?.pid,
+            startedIn: Self.startedIn(caller),
+            command: Self.commandText(request.argv),
+            program: request.program,
+            project: caller.project,
+            reason: request.reason.flatMap { $0.isEmpty ? nil : $0 },
+            rows: [],
+            site: trigger.currentDomain,
+            via: Self.viaText(request),
+            isVerified: Self.isVerifiedCaller(caller),
+            rateLimit: AgentDomainRateLimitInfo(
+                requestCount: trigger.count,
+                windowSeconds: trigger.windowSeconds,
+                recentDomains: trigger.recentDomains,
+                currentDomain: trigger.currentDomain,
+                nextAllowance: DomainRequestLimiter.maxRequests
+            )
+        )
+        let _ = initialTrigger
+        let decision = await ask(prompt)
+        switch decision {
+        case .allow, .allowLasting:
+            guard isEnabled() else {
+                log(request, caller: caller, outcome: .accessOff, items: items, delivery: ["domain rate limit"])
+                return .error(.accessOff, id: request.id)
+            }
+            domainLimiter.allowBurst(for: caller, now: clock())
+            log(request, caller: caller, outcome: .allowedOnce, items: items, delivery: ["domain rate limit"])
+            return nil
+        case .deny:
+            let denyNow = clock()
+            limiter.recordDenial(by: caller, now: denyNow)
+            domainLimiter.recordDenial(for: caller, now: denyNow)
+            log(request, caller: caller, outcome: .denied, items: items, delivery: ["domain rate limit"])
+            return .error(.denied, id: request.id)
+        case .dismissed, .later:
+            let code: AgentErrorCode = !isEnabled() ? .accessOff : (vault.agentVaultLocked ? .locked : .timeout)
+            log(request, caller: caller, outcome: Self.outcome(code), items: items, delivery: ["domain rate limit"])
+            return .error(code, id: request.id)
         }
     }
 
@@ -477,16 +604,38 @@ public final class VaultBroker {
             log(request, caller: caller, outcome: .tooManyRequests, items: asked.map(\.ref), delivery: [])
             return .error(.tooManyRequests, id: request.id)
         }
-        let resolved: [AgentResolvedSecret]
+        let siteDomains = references.compactMap(\.siteDomain)
+        if !siteDomains.isEmpty {
+            guard await waitForUnlock(request, caller: caller, count: asked.count) else {
+                log(request, caller: caller, outcome: .locked, items: asked.map(\.ref), delivery: [])
+                return .error(.locked, id: request.id)
+            }
+            if let blocked = await gateDomainLookup(domains: siteDomains, request: request, caller: caller) {
+                return blocked
+            }
+        }
+        let resolution: UseResolution
         switch await resolveWaiting(request, caller: caller, asked, references) {
         case .success(let found):
-            resolved = found
+            resolution = found
         case .failure(let failure) where failure.code == .locked:
             log(request, caller: caller, outcome: .locked, items: asked.map(\.ref), delivery: [])
             return .error(.locked, id: request.id)
         case .failure(let failure):
             log(request, caller: caller, outcome: Self.outcome(failure.code), items: [failure.ref], delivery: [])
-            return .error(failure.code, id: request.id, ref: failure.ref, refs: failure.refs)
+            var refusal = AgentResponse.error(failure.code, id: request.id, ref: failure.ref, refs: failure.refs)
+            refusal.detail = failure.detail
+            return refusal
+        }
+        if case .pickAccount(let domain, let candidates, let siteAsked) = resolution {
+            return await usePickingSiteAccount(
+                request, caller: caller, domain: domain, candidates: candidates, siteAsked: siteAsked, raw: raw
+            )
+        }
+        guard case .resolved(let resolved) = resolution else { return .error(.usage, id: request.id) }
+        let sharedIDs = Set(vault.agentSharedItems().map { "\($0.database)\u{0}\($0.id.uuidString)" })
+        let hasUnlistedSiteItem = resolved.contains { secret in
+            secret.viaSiteLookup && !sharedIDs.contains("\(secret.item.database)\u{0}\(secret.item.id.uuidString)")
         }
         // The answer must fit one frame, encoded as it would be sent with everything allowed. Said before anyone is asked,
         // not after the owner approved. The values stay in this process.
@@ -500,11 +649,11 @@ public final class VaultBroker {
             caller: caller, kind: request.type, raw: raw, program: request.program, argv: request.argv ?? [], secrets: resolved, added: request.added
         )
         await expireWaitingRequests()
-        if !raw, let grant = grants.grant(covering: query) {
+        if !raw, !hasUnlistedSiteItem, let grant = grants.grant(covering: query) {
             return deliver(request, caller: caller, resolved: resolved, selected: Set(resolved.indices), outcome: .allowedByGrant, grant: grant)
         }
         // A one-use approval given on another Mac, used up before the values leave.
-        if !raw, let waitingRequests, case .bound(let binding) = query.programVerdict, let once = await waitingRequests.useOneUse(query, binding: binding) {
+        if !raw, !hasUnlistedSiteItem, let waitingRequests, case .bound(let binding) = query.programVerdict, let once = await waitingRequests.useOneUse(query, binding: binding) {
             return deliver(
                 request, caller: caller, resolved: resolved, selected: Set(resolved.indices), outcome: .allowedByGrant,
                 grant: "once, approved on \(once.answer?.macName ?? "another Mac")"
@@ -523,17 +672,17 @@ public final class VaultBroker {
             log(request, caller: caller, outcome: .tooManyRequests, items: resolved.map(\.logLabel), delivery: [])
             return .error(.tooManyRequests, id: request.id)
         }
-        if let code = unreachable(resolved.map(\.item)) {
+        if let code = unreachable(resolved) {
             log(request, caller: caller, outcome: Self.outcome(code), items: resolved.map(\.logLabel), delivery: [])
             return .error(code, id: request.id)
         }
         var prompt = makePrompt(request, caller: caller, resolved: resolved, raw: raw)
-        if !raw {
+        if !raw, !hasUnlistedSiteItem {
             prompt.lasting = grants.lastingChoice(for: query)
             prompt.lastingScope = grants.lastingScope(for: query)
         }
         // What the command is bound to as the window opens: what a record for the owner's other Macs would carry.
-        let shown: AgentProgramVerdict? = !raw && request.type == .use && waitingRequests != nil ? query.programVerdict : nil
+        let shown: AgentProgramVerdict? = !raw && !hasUnlistedSiteItem && request.type == .use && waitingRequests != nil ? query.programVerdict : nil
         let (decision, nobodyAnswered) = await askTimed(prompt)
         // Unticking everything and allowing is a denial.
         let allowed: Set<Int>
@@ -543,9 +692,9 @@ public final class VaultBroker {
         }
         if decision == .dismissed || decision == .later {
             // Withdrawn because a database it named closed (locked) or was switched off (not-available); else nobody answered.
-            let code = unreachable(resolved.map(\.item)) ?? (vault.agentVaultLocked ? .locked : .timeout)
+            let code = unreachable(resolved) ?? (vault.agentVaultLocked ? .locked : .timeout)
             // The window was up its full 2 minutes: the request may be passed to the owner's other Macs.
-            if code == .timeout, nobodyAnswered, decision == .dismissed {
+            if code == .timeout, nobodyAnswered, decision == .dismissed, !hasUnlistedSiteItem {
                 return await passToOtherMacs(request, caller: caller, query: query, resolved: resolved, prompt: prompt, shown: shown)
             }
             log(request, caller: caller, outcome: Self.outcome(code), items: resolved.map(\.logLabel), delivery: resolved.map(\.deliveryLabel))
@@ -562,14 +711,13 @@ public final class VaultBroker {
             return .error(.denied, id: request.id)
         }
         let selected = allowed
-        // What was approved must still be there, in a database open to agents and shared there, and still fit, after the
-        // wait. Each item is read again from its own database.
+        // What was approved must still be there, in a database open to agents and still valid, after the wait.
         let approved = resolved.indices.filter { selected.contains($0) }
-        if let code = unreachable(approved.map { resolved[$0].item }) {
+        if let code = unreachable(approved.map { resolved[$0] }) {
             log(request, caller: caller, outcome: Self.outcome(code), items: resolved.map(\.logLabel), delivery: [])
             return .error(code, id: request.id)
         }
-        if let gone = approved.first(where: { vault.agentSecret(resolved[$0].item, field: resolved[$0].field) == nil }) {
+        if let gone = approved.first(where: { secretBytes(for: resolved[$0]) == nil }) {
             log(request, caller: caller, outcome: .notAvailable, items: [resolved[gone].ref], delivery: [])
             return .error(.notAvailable, id: request.id, ref: resolved[gone].ref)
         }
@@ -577,25 +725,181 @@ public final class VaultBroker {
             log(request, caller: caller, outcome: .usage, items: resolved.map(\.logLabel), delivery: [])
             return .error(.usage, id: request.id, ref: resolved.first?.ref)
         }
-        // A raw approval is never a standing permission's start.
-        let started = raw ? nil : grants.approved(query, decision: decision)
+        // A raw approval or unlisted site item is never a standing permission's start.
+        let started = (raw || hasUnlistedSiteItem) ? nil : grants.approved(query, decision: decision)
         let outcome: AgentOutcome = raw ? .shown : (started == nil ? .allowedOnce : .allowedAndGranted)
         return deliver(request, caller: caller, resolved: resolved, selected: selected, outcome: outcome, grant: started, by: "once")
+    }
+
+    /// Handles `run` / `read` when a website domain (`pp://site/<domain>`) matches multiple accounts.
+    /// Presents all matching accounts in the approval prompt so the owner picks one without leaking unlisted account info.
+    private func usePickingSiteAccount(
+        _ request: AgentRequest, caller: AgentCaller, domain: String, candidates: [AgentItem],
+        siteAsked: [(secret: AgentSecretRequest, field: AgentField)], raw: Bool
+    ) async -> AgentResponse {
+        await acquire(caller.sessionKey)
+        defer { release(caller.sessionKey) }
+        if Task.isCancelled {
+            log(request, caller: caller, outcome: .timedOut, items: siteAsked.map(\.secret.ref), delivery: [])
+            return .error(.timeout, id: request.id)
+        }
+        if limiter.blocksPrompt(for: caller, now: clock()) {
+            log(request, caller: caller, outcome: .tooManyRequests, items: siteAsked.map(\.secret.ref), delivery: [])
+            return .error(.tooManyRequests, id: request.id)
+        }
+        var allResolved: [AgentResolvedSecret] = []
+        var accountRanges: [Range<Int>] = []
+        for candidate in candidates {
+            let start = allResolved.count
+            for entry in siteAsked {
+                allResolved.append(AgentResolvedSecret(
+                    item: candidate, field: entry.field, delivery: entry.secret.delivery,
+                    name: entry.secret.name, ref: entry.secret.ref, viaSiteLookup: true, siteDomain: domain
+                ))
+            }
+            accountRanges.append(start..<allResolved.count)
+        }
+        if let code = unreachable(allResolved) {
+            log(request, caller: caller, outcome: Self.outcome(code), items: siteAsked.map(\.secret.ref), delivery: [])
+            return .error(code, id: request.id)
+        }
+        var rows: [AgentApprovalRow] = []
+        for secret in allResolved {
+            let length = secretBytes(for: secret)?.count ?? 0
+            rows.append(AgentApprovalRow(
+                title: secret.item.title,
+                folder: secret.item.folderText,
+                field: secret.field.label,
+                delivery: raw ? .shown : secret.delivery,
+                name: secret.name,
+                tooShortToMask: !raw && length < AgentConstants.minimumMaskedLength,
+                username: vault.agentUsername(secret.item),
+                item: secret.item.id
+            ))
+        }
+        let prompt = AgentApprovalPrompt(
+            id: UUID(),
+            kind: request.type,
+            raw: raw,
+            agent: caller.agentName,
+            signature: caller.signatureText,
+            agentPID: caller.agent?.pid,
+            startedIn: Self.startedIn(caller),
+            command: Self.commandText(request.argv),
+            program: request.program,
+            project: caller.project,
+            reason: request.reason.flatMap { $0.isEmpty ? nil : $0 },
+            rows: naming(rows, allResolved.map(\.item.database)),
+            site: domain,
+            via: Self.viaText(request),
+            isVerified: Self.isVerifiedCaller(caller),
+            picksOneAccount: true
+        )
+        let decision = await ask(prompt)
+        let selected: Set<Int>
+        switch decision {
+        case .allow(let picked), .allowLasting(let picked, _): selected = picked
+        case .deny:
+            limiter.recordDenial(by: caller, now: clock())
+            log(request, caller: caller, outcome: .denied, items: siteAsked.map(\.secret.ref), delivery: [])
+            return .error(.denied, id: request.id)
+        case .dismissed, .later:
+            let code = unreachable(allResolved) ?? (vault.agentVaultLocked ? .locked : .timeout)
+            log(request, caller: caller, outcome: Self.outcome(code), items: siteAsked.map(\.secret.ref), delivery: [])
+            return .error(code, id: request.id)
+        }
+        guard !selected.isEmpty else {
+            limiter.recordDenial(by: caller, now: clock())
+            log(request, caller: caller, outcome: .denied, items: siteAsked.map(\.secret.ref), delivery: [])
+            return .error(.denied, id: request.id)
+        }
+        // Exactly one account's range must contain all selected rows.
+        guard let matchingAccountIndex = accountRanges.firstIndex(where: { range in
+            selected.allSatisfy { range.contains($0) }
+        }) else {
+            log(request, caller: caller, outcome: .usage, items: siteAsked.map(\.secret.ref), delivery: [])
+            return .error(.usage, id: request.id)
+        }
+        let range = accountRanges[matchingAccountIndex]
+        let chosenResolved = Array(allResolved[range])
+        let localSelected = Set(selected.map { $0 - range.lowerBound })
+        let approved = chosenResolved.indices.filter { localSelected.contains($0) }
+        if let code = unreachable(approved.map { chosenResolved[$0] }) {
+            log(request, caller: caller, outcome: Self.outcome(code), items: chosenResolved.map(\.logLabel), delivery: [])
+            return .error(code, id: request.id)
+        }
+        if let gone = approved.first(where: { secretBytes(for: chosenResolved[$0]) == nil }) {
+            log(request, caller: caller, outcome: .notAvailable, items: [chosenResolved[gone].ref], delivery: [])
+            return .error(.notAvailable, id: request.id, ref: chosenResolved[gone].ref)
+        }
+        if AgentCoding.encode(answer(request, resolved: chosenResolved, selected: localSelected, by: Self.longestBy)).count + 4 > BridgeFrame.maxLength {
+            log(request, caller: caller, outcome: .usage, items: chosenResolved.map(\.logLabel), delivery: [])
+            return .error(.usage, id: request.id, ref: chosenResolved.first?.ref)
+        }
+        let outcome: AgentOutcome = raw ? .shown : .allowedOnce
+        return deliver(request, caller: caller, resolved: chosenResolved, selected: localSelected, outcome: outcome, grant: nil, by: "once")
+    }
+
+    private enum UseResolution {
+        case resolved([AgentResolvedSecret])
+        case pickAccount(domain: String, candidates: [AgentItem], siteAsked: [(secret: AgentSecretRequest, field: AgentField)])
     }
 
     private struct Failure: Error {
         var code: AgentErrorCode
         var ref: String
         var refs: [String]?
+        var detail: String?
         /// Not found among what is open: it may be in a database that is closed.
         var missing = false
     }
 
-    private func resolve(_ asked: [AgentSecretRequest], _ references: [AgentReference]) -> Result<[AgentResolvedSecret], Failure> {
+    private func resolve(_ asked: [AgentSecretRequest], _ references: [AgentReference]) -> Result<UseResolution, Failure> {
         let shared = vault.agentSharedItems()
         var resolved: [AgentResolvedSecret] = []
         var missing: Failure?
+        var multiSiteDomain: String?
+        var multiSiteCandidates: [AgentItem] = []
+        var multiSiteAsked: [(secret: AgentSecretRequest, field: AgentField)] = []
+        var hasNonSiteRef = false
+
         for (secret, reference) in zip(asked, references) {
+            if case .site(let domain, let field) = reference.target {
+                guard field != .otp, !field.isWalletMaterial else {
+                    return .failure(Failure(code: .notAvailable, ref: secret.ref))
+                }
+                let allForSite = vault.agentItems(matchingSite: domain).filter { !$0.isWallet }
+                let matches = allForSite.filter { $0.has(field) }
+                if matches.contains(where: { AgentResolver.isDuplicate($0, in: allForSite) }) {
+                    return .failure(Failure(code: .duplicate, ref: secret.ref))
+                }
+                switch matches.count {
+                case 0:
+                    if missing == nil { missing = Failure(code: .notAvailable, ref: secret.ref, missing: true) }
+                case 1:
+                    resolved.append(AgentResolvedSecret(
+                        item: matches[0], field: field, delivery: secret.delivery,
+                        name: secret.name, ref: secret.ref, viaSiteLookup: true, siteDomain: domain
+                    ))
+                default:
+                    if let existing = multiSiteDomain, existing != domain {
+                        return .failure(Failure(
+                            code: .usage, ref: secret.ref,
+                            detail: "Request one website domain at a time when multiple accounts match."
+                        ))
+                    }
+                    multiSiteDomain = domain
+                    if multiSiteCandidates.isEmpty {
+                        multiSiteCandidates = matches
+                    } else {
+                        let allowedIDs = Set(matches.map { "\($0.database)\u{0}\($0.id.uuidString)" })
+                        multiSiteCandidates = multiSiteCandidates.filter { allowedIDs.contains("\($0.database)\u{0}\($0.id.uuidString)") }
+                    }
+                    multiSiteAsked.append((secret: secret, field: field))
+                }
+                continue
+            }
+            hasNonSiteRef = true
             switch AgentResolver.resolve(reference, in: shared) {
             case .found(let item, let field):
                 // Two-step codes are not handed to agents in this version: as if the field did not exist.
@@ -611,7 +915,29 @@ public final class VaultBroker {
             }
         }
         if let missing { return .failure(missing) }
-        return .success(resolved)
+        if let domain = multiSiteDomain {
+            guard !hasNonSiteRef, resolved.isEmpty else {
+                return .failure(Failure(
+                    code: .usage, ref: multiSiteAsked.first?.secret.ref ?? "",
+                    detail: "When a website domain matches multiple accounts, request that domain on its own so the owner can choose an account."
+                ))
+            }
+            guard !multiSiteCandidates.isEmpty else {
+                return .failure(Failure(code: .notAvailable, ref: multiSiteAsked.first?.secret.ref ?? "", missing: true))
+            }
+            if multiSiteCandidates.count == 1 {
+                let single = multiSiteCandidates[0]
+                let singleResolved = multiSiteAsked.map { entry in
+                    AgentResolvedSecret(
+                        item: single, field: entry.field, delivery: entry.secret.delivery,
+                        name: entry.secret.name, ref: entry.secret.ref, viaSiteLookup: true, siteDomain: domain
+                    )
+                }
+                return .success(.resolved(singleResolved))
+            }
+            return .success(.pickAccount(domain: domain, candidates: multiSiteCandidates, siteAsked: multiSiteAsked))
+        }
+        return .success(.resolved(resolved))
     }
 
     /// Resolves against what is open now. A reference not found waits while a database that may serve agents is closed,
@@ -619,8 +945,8 @@ public final class VaultBroker {
     /// found never waits, whatever else is closed.
     private func resolveWaiting(
         _ request: AgentRequest, caller: AgentCaller, _ asked: [AgentSecretRequest], _ references: [AgentReference]
-    ) async -> Result<[AgentResolvedSecret], Failure> {
-        func missing(_ result: Result<[AgentResolvedSecret], Failure>) -> Bool {
+    ) async -> Result<UseResolution, Failure> {
+        func missing(_ result: Result<UseResolution, Failure>) -> Bool {
             if case .failure(let failure) = result { return failure.missing }
             return false
         }
@@ -633,6 +959,14 @@ public final class VaultBroker {
             return .failure(failure)
         }
         return result
+    }
+
+    /// Reads the secret bytes for a resolved secret, using site-lookup access when it was resolved via `pp://site/`.
+    private func secretBytes(for secret: AgentResolvedSecret) -> Data? {
+        if secret.viaSiteLookup {
+            return vault.agentSiteSecret(secret.item, field: secret.field)
+        }
+        return vault.agentSecret(secret.item, field: secret.field)
     }
 
     /// Something that may hold what was not found is closed: a hinted database, or PasswordPie itself with nothing open to
@@ -649,6 +983,18 @@ public final class VaultBroker {
         // A second database holding the same item may have joined while the owner was asked.
         let shared = vault.agentSharedItems()
         return items.contains(where: { AgentResolver.isDuplicate($0, in: shared) }) ? .duplicate : nil
+    }
+
+    /// Variant of `unreachable` that also checks duplicates among site-lookup matches.
+    private func unreachable(_ secrets: [AgentResolvedSecret]) -> AgentErrorCode? {
+        if let code = unreachable(secrets.map(\.item)) { return code }
+        let siteDomains = Set(secrets.compactMap(\.siteDomain))
+        for domain in siteDomains {
+            let matches = vault.agentItems(matchingSite: domain)
+            let forDomain = secrets.filter { $0.siteDomain == domain }
+            if forDomain.contains(where: { AgentResolver.isDuplicate($0.item, in: matches) }) { return .duplicate }
+        }
+        return nil
     }
 
     /// The activity line's outcome for an answer that hands nothing out.
@@ -675,7 +1021,7 @@ public final class VaultBroker {
     private func answer(_ request: AgentRequest, resolved: [AgentResolvedSecret], selected: Set<Int>, by: String) -> AgentResponse {
         var answer = AgentResponse(type: request.type.rawValue, id: request.id)
         answer.secrets = resolved.enumerated().map { index, secret in
-            let bytes = selected.contains(index) ? (vault.agentSecret(secret.item, field: secret.field) ?? Data()) : nil
+            let bytes = selected.contains(index) ? (secretBytes(for: secret) ?? Data()) : nil
             return AgentSecretValue(name: secret.name, ref: secret.ref, bytes: bytes)
         }
         answer.by = by
@@ -684,7 +1030,7 @@ public final class VaultBroker {
 
     private func makePrompt(_ request: AgentRequest, caller: AgentCaller, resolved: [AgentResolvedSecret], raw: Bool) -> AgentApprovalPrompt {
         let rows = resolved.map { secret in
-            let length = vault.agentSecret(secret.item, field: secret.field)?.count ?? 0
+            let length = secretBytes(for: secret)?.count ?? 0
             return AgentApprovalRow(
                 title: secret.item.title,
                 folder: secret.item.folderText,
@@ -692,6 +1038,7 @@ public final class VaultBroker {
                 delivery: raw ? .shown : secret.delivery,
                 name: secret.name,
                 tooShortToMask: !raw && length < AgentConstants.minimumMaskedLength,
+                username: secret.viaSiteLookup ? vault.agentUsername(secret.item) : nil,
                 item: secret.item.id
             )
         }

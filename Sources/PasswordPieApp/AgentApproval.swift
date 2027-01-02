@@ -87,8 +87,9 @@ final class AgentApprovalModel: ObservableObject {
         let lasting = lasting ?? .live()
         self.lasting = lasting
         self.finish = finish
-        // A login fills one account: with several to choose from, the owner picks one; nothing is picked for them.
-        ticked = prompt.kind == .login && prompt.rows.count > 1 ? [] : Set(prompt.rows.indices)
+        // A login fills one account, and a multi-account domain lookup picks one account: nothing is picked for the owner.
+        let startsEmpty = (prompt.kind == .login && prompt.rows.count > 1) || prompt.picksOneAccount
+        ticked = startsEmpty ? [] : Set(prompt.rows.indices)
         chosen = lasting.lastLength()
         // A few secrets are all in view. Many are a list of items, each closed until the owner opens it.
         if prompt.rows.count <= Self.rowsShownOpen { opened = Set(groups.map(\.id)) }
@@ -143,8 +144,13 @@ final class AgentApprovalModel: ObservableObject {
     }
 
     /// The item's checkbox: everything of it, or nothing. Ticking a part-ticked item ticks the rest.
+    /// In single-account site picker mode, selecting a group picks that account exclusively.
     func toggle(group: Group) {
         guard !confirming, !isLogin else { return }
+        if picksOneAccount {
+            ticked = Set(group.rows)
+            return
+        }
         if tick(of: group) == .all {
             ticked.subtract(group.rows)
         } else {
@@ -181,6 +187,12 @@ final class AgentApprovalModel: ObservableObject {
 
     var isLogin: Bool { prompt.kind == .login }
 
+    /// Suspended burst of website domain lookups awaiting owner decision.
+    var isDomainRateLimit: Bool { prompt.kind == .domainRateLimit }
+
+    /// Multiple accounts matched a `pp://site/<domain>` request on `run`/`read` and the owner picks one.
+    var picksOneAccount: Bool { prompt.picksOneAccount }
+
     /// `passwordpie check-import`: values are compared inside PasswordPie, and nothing is handed out.
     var isCheck: Bool { prompt.kind == .check }
 
@@ -206,7 +218,9 @@ final class AgentApprovalModel: ObservableObject {
 
     /// "Claude Code wants to use 2 secrets" / "… wants to see 1 secret".
     var title: String {
+        if isDomainRateLimit { return "\(prompt.agent) is repeatedly requesting accounts" }
         if isLogin { return "\(prompt.agent) wants to log in to \(prompt.site ?? "a website")" }
+        if picksOneAccount { return "\(prompt.agent) wants an account for \(prompt.site ?? "a website")" }
         if isCommandSave { return "\(prompt.agent) wants to run a command and save what it prints" }
         if isSave { return "\(prompt.agent) wants to save a secret" }
         let count = prompt.rows.count == 1 ? "1 secret" : "\(prompt.rows.count) secrets"
@@ -214,13 +228,16 @@ final class AgentApprovalModel: ObservableObject {
         return "\(prompt.agent) wants to \(prompt.raw ? "see" : "use") \(count)"
     }
 
-    var allowTitle: String { isCommandSave ? "Run and Save" : isSave ? "Save" : prompt.raw ? "Show to Agent" : "Allow Once" }
+    var allowTitle: String {
+        if isDomainRateLimit { return "Allow" }
+        return isCommandSave ? "Run and Save" : isSave ? "Save" : prompt.raw ? "Show to Agent" : "Allow Once"
+    }
 
     var denyTitle: String { isSave ? "Reject" : "Deny" }
 
     /// Shown beside Allow Once, greyed when the request cannot have one (`lastingUnavailable`).
     var offersLasting: Bool {
-        guard !prompt.raw else { return false }
+        guard !prompt.raw, !isDomainRateLimit, !picksOneAccount else { return false }
         return prompt.lasting != .notOffered
     }
 
@@ -280,7 +297,13 @@ final class AgentApprovalModel: ObservableObject {
 
     var canAllowLasting: Bool { canAllow && offersLasting && lastingUnavailable == nil }
 
-    var canAllow: Bool { (isLogin ? ticked.count == 1 : !ticked.isEmpty) && !confirming }
+    var canAllow: Bool {
+        guard !confirming else { return false }
+        if isDomainRateLimit { return true }
+        if isLogin { return ticked.count == 1 }
+        if picksOneAccount { return !ticked.isEmpty && groups.contains(where: { Set($0.rows) == ticked }) }
+        return !ticked.isEmpty
+    }
 
     /// "Claude Code, signed by Anthropic PBC, started in Terminal (pid 4182)".
     var agentLine: String {
@@ -332,6 +355,12 @@ final class AgentApprovalModel: ObservableObject {
             ticked = [index]
             return
         }
+        if picksOneAccount {
+            if let group = groups.first(where: { $0.rows.contains(index) }) {
+                ticked = Set(group.rows)
+            }
+            return
+        }
         if ticked.contains(index) { ticked.remove(index) } else { ticked.insert(index) }
     }
 
@@ -344,7 +373,8 @@ final class AgentApprovalModel: ObservableObject {
         guard canAllow else { return }
         let rows = ticked
         let counted = rows.count == 1 ? "1 secret" : "\(rows.count) secrets"
-        let reason = isLogin ? "let \(prompt.agent) log in to \(prompt.site ?? "a website")"
+        let reason = isDomainRateLimit ? "allow \(prompt.agent) to continue requesting website accounts"
+            : isLogin ? "let \(prompt.agent) log in to \(prompt.site ?? "a website")"
             : isCheck ? "let \(prompt.agent) compare \(counted) with files"
             : isCommandSave ? "let \(prompt.agent) run a command and save what it prints"
             : isSave ? "save a secret from \(prompt.agent)"

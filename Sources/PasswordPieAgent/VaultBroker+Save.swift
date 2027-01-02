@@ -472,6 +472,8 @@ extension VaultBroker {
             if AgentResolver.isDuplicate(item, in: shared) { return .failure(SaveFailure(code: .duplicate)) }
             guard !item.isWallet else { return .failure(SaveFailure(code: .notAvailable)) }
             return .success(.existing(item, field))
+        case .site:
+            return .failure(SaveFailure(code: .usage))
         case .path(let readings):
             var matches: [(AgentItem, AgentField)] = []
             for reading in readings {

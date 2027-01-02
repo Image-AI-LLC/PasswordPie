@@ -101,6 +101,9 @@ public enum AgentRequestKind: String, Codable, Sendable {
     /// Hand PasswordPie a value (`passwordpie save`): the one request that carries a value, from the tool to the app. It
     /// is kept as a proposal, and written into an item only when the owner saves it with Touch ID.
     case save
+    /// Internal approval prompt shown when an agent exceeds the website domain lookup rate limit.
+    /// Never accepted as a client request type over `agent.sock`.
+    case domainRateLimit
 }
 
 public struct AgentSecretRequest: Codable, Equatable, Sendable {

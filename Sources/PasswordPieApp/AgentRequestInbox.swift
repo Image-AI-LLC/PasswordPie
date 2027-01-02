@@ -546,6 +546,15 @@ final class AgentRequestInbox: ObservableObject {
                     requestID: item.id
                 )
             }
+            if case .secret(let model) = item.kind, model.isDomainRateLimit {
+                return AgentNotificationPayload(
+                    identifier: AgentNotificationPayload.liveIdentifier,
+                    title: "Repeated account requests paused",
+                    subtitle: item.trustedAgentName,
+                    body: "Review this agent\u{2019}s requests in PasswordPie.",
+                    requestID: item.id
+                )
+            }
             return AgentNotificationPayload(
                 identifier: AgentNotificationPayload.liveIdentifier,
                 title: "Secret access requested",
@@ -646,8 +655,17 @@ final class AgentRequestInbox: ObservableObject {
     }
 
     private static func secretSummary(_ model: AgentApprovalModel) -> String {
+        if model.isDomainRateLimit {
+            if let info = model.prompt.rateLimit {
+                return "Paused \u{00B7} \(info.requestCount) requests"
+            }
+            return "Repeated requests paused"
+        }
         if model.isLogin, let site = model.prompt.site, !site.isEmpty {
             return "Sign in \u{00B7} \(site)"
+        }
+        if model.picksOneAccount, let site = model.prompt.site, !site.isEmpty {
+            return "Choose account \u{00B7} \(site)"
         }
         if model.prompt.rows.count == 1, let first = model.prompt.rows.first {
             return first.title

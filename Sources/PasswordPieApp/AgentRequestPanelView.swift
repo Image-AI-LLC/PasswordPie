@@ -782,13 +782,17 @@ struct AgentSecretReviewCard: View {
 
     private var evidenceCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if model.prompt.rows.count == 1 && !model.isLogin, let row = model.prompt.rows.first {
+            if model.isDomainRateLimit, let info = model.prompt.rateLimit {
+                rateLimitContent(info)
+            } else if model.picksOneAccount {
+                siteAccountPickerContent
+            } else if model.prompt.rows.count == 1 && !model.isLogin, let row = model.prompt.rows.first {
                 singleSecretContent(row)
             } else {
                 multiSecretContent
             }
 
-            if !model.prompt.raw && !model.isSave && !model.isCheck && !model.isLogin {
+            if !model.prompt.raw && !model.isSave && !model.isCheck && !model.isLogin && !model.isDomainRateLimit {
                 Rectangle()
                     .fill(ink.opacity(0.09))
                     .frame(height: 0.7)
@@ -808,6 +812,101 @@ struct AgentSecretReviewCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Palette.card(dark: dark), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(ink.opacity(0.11), lineWidth: 0.8))
+    }
+
+    private func rateLimitContent(_ info: AgentDomainRateLimitInfo) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Palette.focus(dark: dark))
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(info.requestCount) website account requests in \(info.windowSeconds)s")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ink)
+                    Text(model.agentLine)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Paused request")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(secondary)
+                    Text(verbatim: info.currentDomain)
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if !info.recentDomains.isEmpty {
+                    Text("Recent domains: \(info.recentDomains.joined(separator: ", "))")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(secondary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Rectangle()
+                .fill(ink.opacity(0.09))
+                .frame(height: 0.7)
+
+            Text("PasswordPie paused this request to prevent account scanning. Allow resumes this request and grants up to \(info.nextAllowance) more domain lookups; Deny blocks further requests.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+    }
+
+    private var siteAccountPickerContent: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Choose an account for \(model.prompt.site ?? "this website"):")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(secondary)
+                ForEach(model.groups) { group in
+                    let selected = model.tick(of: group) == .all
+                    let firstRow = model.prompt.rows[group.rows[0]]
+                    let fields = group.rows.map { model.prompt.rows[$0].field }.joined(separator: ", ")
+                    Button {
+                        model.toggle(group: group)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                                .foregroundStyle(selected ? Palette.accentText(dark: dark) : secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(group.title).font(.system(size: 13, weight: .medium)).foregroundStyle(ink)
+                                    if !group.folder.isEmpty {
+                                        Text("(\(group.folder))").font(.system(size: 11)).foregroundStyle(secondary)
+                                    }
+                                    if let database = group.database {
+                                        Text("in \(database)").font(.system(size: 11)).foregroundStyle(secondary)
+                                    }
+                                }
+                                let who = firstRow.username.flatMap { $0.isEmpty ? nil : $0 + " \u{00B7} " } ?? ""
+                                Text("\(who)\(fields)")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        }
+        .frame(maxHeight: 190)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func singleSecretContent(_ row: AgentApprovalRow) -> some View {
@@ -952,8 +1051,8 @@ struct AgentSecretReviewCard: View {
 
             if detailsExpanded {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 4) {
-                    if model.isLogin {
-                        detailRow("Site", model.prompt.site ?? "")
+                    if model.isLogin || model.isDomainRateLimit || model.picksOneAccount {
+                        if let site = model.prompt.site, !site.isEmpty { detailRow("Site", site) }
                         if let page = model.prompt.page { detailRow("Page", page) }
                         if let browser = model.prompt.browser { detailRow("Browser", browser) }
                     }
