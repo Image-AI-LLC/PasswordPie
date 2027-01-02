@@ -74,6 +74,14 @@ struct AgentsPane: View {
                 do { try await Task.sleep(for: .seconds(interval)) } catch { return }
             }
         }
+        .task {
+            // Poll agent MCP configs and CLI symlink while Preferences > Agents is visible so the
+            // status dot and Install/Uninstall button update immediately after Terminal or an agent app finishes.
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                access.refreshMCPStatus()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             access.refreshMCPStatus()
             refreshWalletSpending()
@@ -259,11 +267,15 @@ struct AgentsPane: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
-                Button(configured ? "Reinstall" : "Install") {
-                    access.installMCPHost(host)
+                Button(configured ? "Uninstall" : "Install") {
+                    if configured {
+                        access.uninstallMCPHost(host)
+                    } else {
+                        access.installMCPHost(host)
+                    }
                 }
                 .buttonStyle(QuietActionButtonStyle(width: 74, muted: configured))
-                .accessibilityIdentifier("agents.mcp.install.\(host.name)")
+                .accessibilityIdentifier("agents.mcp.\(configured ? "uninstall" : "install").\(host.name)")
 
                 copyIconButton(key: "mcp.\(host.name)", help: "Copy \(host.name) setup (\(host.place))") {
                     copyWithFeedback(host.text, key: "mcp.\(host.name)")
@@ -275,7 +287,7 @@ struct AgentsPane: View {
     }
 
     private var cliRow: some View {
-        let linked = access.linkIsCurrent
+        let linked = access.isCLILinked
         let pathText = AgentAccess.tilde(access.linkURL.path)
         return HStack(spacing: 12) {
             AgentCLIIcon(dark: dark)
@@ -298,8 +310,12 @@ struct AgentsPane: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
-                Button(linked ? "Relink" : "Install") {
-                    access.createLink()
+                Button(linked ? "Uninstall" : "Install") {
+                    if linked {
+                        access.removeLink()
+                    } else {
+                        access.createLink()
+                    }
                 }
                 .buttonStyle(QuietActionButtonStyle(width: 74, muted: linked))
                 .disabled(access.toolURL == nil)

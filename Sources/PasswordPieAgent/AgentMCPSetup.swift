@@ -20,6 +20,16 @@ public enum AgentMCPSetup {
         case openURLOrTerminal(url: URL, script: String, prefix: String)
     }
 
+    public struct TerminalScript: Equatable, Sendable {
+        public var script: String
+        public var prefix: String
+
+        public init(script: String, prefix: String) {
+            self.script = script
+            self.prefix = prefix
+        }
+    }
+
     public struct Host: Equatable, Sendable, Identifiable {
         public var kind: Kind
         public var name: String
@@ -29,18 +39,29 @@ public enum AgentMCPSetup {
         public var setupHint: String
         /// Manual command or snippet copied by the Copy button.
         public var text: String
-        /// One-click install hand-off for the Install / Reinstall button.
+        /// One-click install hand-off for the Install button.
         public var install: InstallMethod
+        /// One-click uninstall hand-off for the Uninstall button.
+        public var uninstall: TerminalScript
 
         public var id: String { name }
 
-        public init(kind: Kind, name: String, place: String, setupHint: String, text: String, install: InstallMethod) {
+        public init(
+            kind: Kind,
+            name: String,
+            place: String,
+            setupHint: String,
+            text: String,
+            install: InstallMethod,
+            uninstall: TerminalScript
+        ) {
             self.kind = kind
             self.name = name
             self.place = place
             self.setupHint = setupHint
             self.text = text
             self.install = install
+            self.uninstall = uninstall
         }
     }
 
@@ -65,6 +86,10 @@ public enum AgentMCPSetup {
                 install: .terminalCommand(
                     script: claudeInstallScript(tool: tool),
                     prefix: "passwordpie-install-claude"
+                ),
+                uninstall: TerminalScript(
+                    script: claudeUninstallScript(),
+                    prefix: "passwordpie-uninstall-claude"
                 )
             ),
             Host(
@@ -76,6 +101,10 @@ public enum AgentMCPSetup {
                 install: .terminalCommand(
                     script: codexInstallScript(tool: tool),
                     prefix: "passwordpie-install-codex"
+                ),
+                uninstall: TerminalScript(
+                    script: codexUninstallScript(),
+                    prefix: "passwordpie-uninstall-codex"
                 )
             ),
             Host(
@@ -87,6 +116,10 @@ public enum AgentMCPSetup {
                 install: .terminalCommand(
                     script: antigravityInstallScript(tool: tool),
                     prefix: "passwordpie-install-antigravity"
+                ),
+                uninstall: TerminalScript(
+                    script: antigravityUninstallScript(),
+                    prefix: "passwordpie-uninstall-antigravity"
                 )
             ),
             Host(
@@ -99,6 +132,10 @@ public enum AgentMCPSetup {
                     url: grokBuildDeeplinkURL(tool: tool),
                     script: grokBuildInstallScript(tool: tool),
                     prefix: "passwordpie-install-grok-build"
+                ),
+                uninstall: TerminalScript(
+                    script: grokBuildUninstallScript(),
+                    prefix: "passwordpie-uninstall-grok-build"
                 )
             ),
         ]
@@ -160,6 +197,111 @@ public enum AgentMCPSetup {
         grok mcp add \(serverName) -- \(quoted) mcp
         """
     }
+
+    public static func claudeUninstallScript() -> String {
+        """
+        #!/bin/sh
+        trap 'rm -f "$0"' EXIT
+        export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        if ! command -v claude >/dev/null 2>&1; then
+          printf '%s\\n' "Claude Code CLI ('claude') was not found in PATH."
+          printf '%s\\n' "Remove '\(serverName)' from ~/.claude.json manually."
+          exit 1
+        fi
+        if claude mcp remove --scope user \(serverName); then
+          exit 0
+        fi
+        claude mcp remove \(serverName)
+        """
+    }
+
+    public static func codexUninstallScript() -> String {
+        """
+        #!/bin/sh
+        trap 'rm -f "$0"' EXIT
+        export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        if ! command -v codex >/dev/null 2>&1; then
+          printf '%s\\n' "Codex CLI ('codex') was not found in PATH."
+          printf '%s\\n' "Remove [mcp_servers.\(serverName)] from ~/.codex/config.toml manually."
+          exit 1
+        fi
+        codex mcp remove \(serverName)
+        """
+    }
+
+    public static func antigravityUninstallScript() -> String {
+        """
+        #!/bin/sh
+        trap 'rm -f "$0"' EXIT
+        export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        \(jsonRemoveHelperShell)
+        REMOVED=0
+        if command -v agy >/dev/null 2>&1; then
+          if agy mcp remove \(serverName); then
+            REMOVED=1
+          fi
+        fi
+        for CFG in "$HOME/.gemini/config/mcp_config.json" "$HOME/.gemini/antigravity/mcp_config.json"; do
+          if remove_json_mcp_server "$CFG" \(shellQuoted(serverName)); then
+            printf 'Removed %s from %s\\n' \(shellQuoted(serverName)) "$CFG"
+            REMOVED=1
+          fi
+        done
+        if [ "$REMOVED" = "0" ]; then
+          printf '%s\\n' "PasswordPie was not found in Antigravity MCP configuration."
+        fi
+        """
+    }
+
+    public static func grokBuildUninstallScript() -> String {
+        """
+        #!/bin/sh
+        trap 'rm -f "$0"' EXIT
+        export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        \(jsonRemoveHelperShell)
+        REMOVED=0
+        FAILED=0
+        GROK_CFG="${GROK_HOME:-$HOME/.grok}/config.toml"
+        if command -v grok >/dev/null 2>&1; then
+          if grok mcp remove \(serverName); then
+            REMOVED=1
+          fi
+        elif [ -f "$GROK_CFG" ] && grep -Eq '^[[:space:]]*\\[mcp_servers\\.("?\(serverName)"?)\\]' "$GROK_CFG"; then
+          printf '%s\\n' "Grok Build CLI ('grok') was not found in PATH."
+          printf '%s\\n' "Remove [mcp_servers.\(serverName)] from $GROK_CFG manually."
+          FAILED=1
+        fi
+        if remove_json_mcp_server "$HOME/.cursor/mcp.json" \(shellQuoted(serverName)); then
+          printf 'Removed %s from %s\\n' \(shellQuoted(serverName)) "$HOME/.cursor/mcp.json"
+          REMOVED=1
+        fi
+        if [ "$FAILED" = "1" ]; then
+          exit 1
+        fi
+        if [ "$REMOVED" = "0" ]; then
+          printf '%s\\n' "PasswordPie was not found in Grok Build MCP configuration."
+        fi
+        """
+    }
+
+    /// Shell function using macOS built-in JXA (`osascript -l JavaScript`) to remove one key from `mcpServers`
+    /// in a JSON config file while preserving symlinks, permissions, and atomic replacement.
+    /// Exits 0 when the key was removed, 1 when absent or unreadable/unwritable.
+    private static let jsonRemoveHelperShell = """
+    remove_json_mcp_server() {
+      CFG_PATH="$1"
+      SRV_NAME="$2"
+      [ -f "$CFG_PATH" ] || return 1
+      REAL_PATH="$(/bin/realpath "$CFG_PATH" 2>/dev/null || printf '%s' "$CFG_PATH")"
+      OUT_TMP="$(mktemp "$(dirname "$REAL_PATH")/.passwordpie-mcp-out.XXXXXX")" || return 1
+      cp -p "$REAL_PATH" "$OUT_TMP" || { rm -f "$OUT_TMP"; return 1; }
+      if /usr/bin/osascript -l JavaScript -e 'ObjC.import("Foundation");function run(a){var d=$.NSData.dataWithContentsOfFile(a[0]);if(!d)$.exit(2);var s=$.NSString.alloc.initWithDataEncoding(d,$.NSUTF8StringEncoding);if(!s)$.exit(2);var o=JSON.parse(ObjC.unwrap(s));if(!o||typeof o!=="object"||!o.mcpServers||typeof o.mcpServers!=="object"||!Object.prototype.hasOwnProperty.call(o.mcpServers,a[1]))$.exit(2);delete o.mcpServers[a[1]];return JSON.stringify(o,null,2);}' -- "$REAL_PATH" "$SRV_NAME" > "$OUT_TMP" 2>/dev/null; then
+        mv "$OUT_TMP" "$REAL_PATH" && return 0
+      fi
+      rm -f "$OUT_TMP"
+      return 1
+    }
+    """
 
     public static func claudeInstallScript(tool: String) -> String {
         let quoted = shellQuoted(tool)
