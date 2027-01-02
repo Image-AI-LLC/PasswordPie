@@ -36,7 +36,7 @@ enum PreferencesPane: String, CaseIterable, Identifiable {
         case .security: return "When PasswordPie locks, and how it unlocks."
         case .database: return "The file your passwords are in, and its keys."
         case .browsers: return "Filling sign-in forms in your browser."
-        case .agents: return "AI agents on this Mac using secrets you approve."
+        case .agents: return "Let local AI agents use shared secrets, log in, and request crypto payments."
         case .importPasswords: return "Bring your passwords from a browser or another password manager."
         case .premium: return "Standing permissions for AI agents."
         }
@@ -216,7 +216,15 @@ struct PreferencesView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(panes) { pane in
+                #if PP_DIRECT
+                if pane == .agents, let agentAccess {
+                    AgentPaneRow(pane: pane, selected: pane == shown, access: agentAccess) { navigator.pane = pane }
+                } else {
+                    PaneRow(pane: pane, selected: pane == shown) { navigator.pane = pane }
+                }
+                #else
                 PaneRow(pane: pane, selected: pane == shown) { navigator.pane = pane }
+                #endif
             }
         }
         .padding(.horizontal, 8)
@@ -703,11 +711,25 @@ struct PreferencesView: View {
     }
 }
 
+#if PP_DIRECT
+private struct AgentPaneRow: View {
+    let pane: PreferencesPane
+    let selected: Bool
+    @ObservedObject var access: AgentAccess
+    let action: () -> Void
+
+    var body: some View {
+        PaneRow(pane: pane, selected: selected, attentionDot: access.pendingReviewCount > 0, action: action)
+    }
+}
+#endif
+
 /// One row of the pane list. The selected one takes a light wash, not the menu's orange fill: the list says where
 /// you are, and the page's own controls stay the loudest thing in the window.
 private struct PaneRow: View {
     let pane: PreferencesPane
     let selected: Bool
+    var attentionDot: Bool = false
     let action: () -> Void
 
     @State private var hovered = false
@@ -724,6 +746,12 @@ private struct PaneRow: View {
                     .fontWeight(selected ? .medium : .regular)
                     .foregroundStyle(Palette.text(dark: colorScheme == .dark))
                 Spacer(minLength: 0)
+                if attentionDot {
+                    Circle()
+                        .fill(Palette.brandAccent)
+                        .frame(width: 6, height: 6)
+                        .accessibilityLabel("Items waiting for review")
+                }
             }
             .padding(.horizontal, 8)
             .frame(height: 30)

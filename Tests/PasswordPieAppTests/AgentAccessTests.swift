@@ -191,25 +191,34 @@ final class AgentAccessTests: XCTestCase {
         )
     }
 
-    /// Off by default, and no socket while off.
+    /// On by default in the direct build (nothing is shared until chosen); turning it off closes the socket and persists.
     func testNoSocketUntilTheSwitchIsOn() throws {
         let suite = "agents-test-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let session = unlockedSession()
-        let access = access(session, defaults: defaults)
+        let first = access(session, defaults: defaults)
         let socket = socketFolder.appendingPathComponent("a.sock").path
-        access.start()
-        XCTAssertFalse(access.enabled)
+        XCTAssertTrue(first.enabled)
+        first.start()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: socket))
+        XCTAssertTrue(first.isListening)
+        XCTAssertTrue(session.agentAccessOn, "Share with Agents shows in details")
+        first.setEnabled(false)
         XCTAssertFalse(FileManager.default.fileExists(atPath: socket))
-        access.setEnabled(true)
+        XCTAssertFalse(first.isListening)
+        XCTAssertFalse(defaults.bool(forKey: AgentConstants.enabledKey))
+        XCTAssertFalse(session.agentAccessOn)
+        // A later launch respects the persisted off state and does not open the socket.
+        let second = access(session, defaults: defaults)
+        second.start()
+        XCTAssertFalse(second.enabled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: socket))
+        second.setEnabled(true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: socket))
         XCTAssertTrue(defaults.bool(forKey: AgentConstants.enabledKey))
-        XCTAssertTrue(session.agentAccessOn, "Share with Agents shows in details")
-        access.setEnabled(false)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: socket))
-        XCTAssertFalse(access.isListening)
-        XCTAssertFalse(session.agentAccessOn)
+        XCTAssertTrue(session.agentAccessOn)
+        second.stop()
     }
 
     func testTurningOffOrLockingWithdrawsPrompts() async throws {

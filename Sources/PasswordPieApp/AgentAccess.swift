@@ -1,4 +1,5 @@
 #if PP_DIRECT
+import AppKit
 import Combine
 import Darwin
 import Foundation
@@ -10,8 +11,16 @@ import PasswordPieCore
 @MainActor
 final class AgentAccess: ObservableObject {
     @Published private(set) var enabled: Bool
+    /// Whether agents may request crypto wallet payment signatures (Preferences > Agents > Crypto payments).
+    @Published private(set) var walletPaymentsEnabled: Bool
     /// Why the socket could not be opened, for the Agents pane.
     @Published private(set) var problem: String?
+    /// Which MCP hosts currently have `passwordpie` registered in their config.
+    @Published private(set) var installedMCPHosts: Set<AgentMCPSetup.Kind> = []
+    /// Outcome of the last one-click agent installer action (cleared when the CLI link button runs).
+    @Published private(set) var installNotice: String?
+    /// Latest status line to display under Connect agents (either install or CLI link).
+    @Published private(set) var connectNotice: String?
     /// The newest activity first.
     @Published private(set) var activity: [AgentActivityRecord] = []
     /// What the command-line link button last did.
@@ -80,6 +89,15 @@ final class AgentAccess: ObservableObject {
     private let socketPath: String?
     /// Where `passwordpie` is linked on the PATH.
     let linkFolder: URL
+    /// Home folder inspected read-only for agent MCP registration status (injectable for tests).
+    let homeDirectory: URL
+    /// Temp directory for `.command` installer launchers (injectable for tests).
+    let installerDirectory: URL
+    /// LaunchServices open hook (injectable for tests).
+    private let openURL: @MainActor (URL) -> Bool
+
+    /// Pending items awaiting owner review in Preferences > Agents.
+    var pendingReviewCount: Int { waitingSaves.count + otherMacRequests.count }
 
     /// Called when a request waits for an unlock: the app shows its lock screen.
     var onNeedsUnlock: (() -> Void)? {
@@ -101,13 +119,21 @@ final class AgentAccess: ObservableObject {
         macName: @escaping @MainActor () -> String = { Host.current().localizedName ?? "this Mac" },
         requestsStateURL: URL? = nil,
         peerCheck: (@Sendable (Int32) -> Bool)? = nil,
-        linkFolder: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
+        linkFolder: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true),
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        installerDirectory: URL? = nil,
+        openURL: (@MainActor (URL) -> Bool)? = nil
     ) {
         self.session = session
         self.defaults = defaults
         self.socketPath = socketPath
         self.linkFolder = linkFolder
-        enabled = defaults.bool(forKey: AgentConstants.enabledKey)
+        self.homeDirectory = homeDirectory
+        self.installerDirectory = installerDirectory ?? logURL.deletingLastPathComponent().appendingPathComponent("installers", isDirectory: true)
+        self.openURL = openURL ?? { NSWorkspace.shared.open($0) }
+        let storedEnabled = defaults.object(forKey: AgentConstants.enabledKey) as? Bool
+        enabled = storedEnabled ?? true
+        walletPaymentsEnabled = defaults.object(forKey: AgentConstants.walletPaymentsEnabledKey) as? Bool ?? true
         let log = AgentActivityLog(url: logURL)
         self.log = log
         let approver = approver ?? Self.debugApprover() ?? AgentApprovalController()
@@ -164,6 +190,7 @@ final class AgentAccess: ObservableObject {
             peerCheck: peerCheck ?? AgentServer.isPasswordPieCLI
         )
         broker.isEnabled = { [weak self] in self?.enabled ?? false }
+        broker.isWalletPaymentsEnabled = { [weak self] in self?.walletPaymentsEnabled ?? false }
         // "Keep unlocked while this Mac is awake" in force: nobody is at this Mac to answer a save's window.
         broker.isUnattended = { [weak session] in session?.keepsAgentDatabaseUnlocked ?? false }
         broker.onWaitingChanged = { [weak session] waiting in session?.agentWaitingLine = AgentWaiting.lockScreenLine(waiting) }
@@ -181,12 +208,14 @@ final class AgentAccess: ObservableObject {
             Task { await broker?.expireWaitingRequests() }
         }
         waiting.onChange = { [weak self] in self?.refreshRequests() }
+        session.agentAccessExplicitlyEnabled = (storedEnabled == true)
         session.agentAccessOn = enabled
         served = (Set(session.agentOpenDatabases), session.agentLockedDatabases)
         savesGoTo = session.agentDatabasePath
         // Already needed at launch: only a change into needing it asks again, not the first change of anything else.
         neededUnlock = session.agentDatabaseNeedsUnlock
         refreshStanding()
+        refreshMCPStatus()
         // A copy of the file merged in from another Mac can bring proposals made there.
         // and requests and answers made there.
         watching = session.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
@@ -249,6 +278,77 @@ final class AgentAccess: ObservableObject {
             // An approved command's output that arrives after access is on again waits for the owner's Save.
             broker.vaultStateChanged(voidingApprovals: true)
         }
+    }
+
+    /// The Crypto payments toggle in Preferences > Agents. Off immediately withdraws any open wallet signing window.
+    func setWalletPaymentsEnabled(_ on: Bool) {
+        walletPaymentsEnabled = on
+        defaults.set(on, forKey: AgentConstants.walletPaymentsEnabledKey)
+        broker.vaultStateChanged()
+    }
+
+    /// Read-only check of Claude Code, Codex and Cursor config files to show Configured vs Not installed.
+    func refreshMCPStatus() {
+        var found = Set<AgentMCPSetup.Kind>()
+        for kind in AgentMCPSetup.Kind.allCases where AgentMCPSetup.isInstalled(kind, home: homeDirectory) {
+            found.insert(kind)
+        }
+        if found != installedMCPHosts {
+            installedMCPHosts = found
+        }
+    }
+
+    /// Launches the agent's own installer via LaunchServices (`open` / Terminal / `cursor://` deeplink).
+    func installMCPHost(_ host: AgentMCPSetup.Host) {
+        switch host.install {
+        case .openURL(let url):
+            let message = openURL(url)
+                ? "Opened \(host.name) to finish installing PasswordPie."
+                : "Could not open \(host.name). Copy the snippet instead."
+            installNotice = message
+            connectNotice = message
+        case .terminalCommand(let script, let prefix):
+            do {
+                let scriptURL = try writePrivateInstallerScript(script, prefix: prefix)
+                let message = openURL(scriptURL)
+                    ? "Opened Terminal to install PasswordPie in \(host.name)."
+                    : "Could not open Terminal. Copy the command for \(host.name) instead."
+                if !message.hasPrefix("Opened") { try? FileManager.default.removeItem(at: scriptURL) }
+                installNotice = message
+                connectNotice = message
+            } catch {
+                let message = "Could not prepare the installer for \(host.name). Copy the command instead."
+                installNotice = message
+                connectNotice = message
+            }
+        }
+    }
+
+    /// Creates a unique `0700` `.command` file inside the private `0700` installer directory using `O_CREAT | O_EXCL | O_NOFOLLOW`
+    /// so no symlink or predictable-path race is possible.
+    private func writePrivateInstallerScript(_ script: String, prefix: String) throws -> URL {
+        let manager = FileManager.default
+        try manager.createDirectory(at: installerDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: installerDirectory.path)
+        let fileName = "\(prefix)-\(UUID().uuidString.prefix(8).lowercased()).command"
+        let scriptURL = installerDirectory.appendingPathComponent(fileName)
+        let fd = Darwin.open(scriptURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o700)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { Darwin.close(fd) }
+        let bytes = Array(script.utf8)
+        var written = 0
+        while written < bytes.count {
+            let count = bytes.withUnsafeBytes { ptr in
+                Darwin.write(fd, ptr.baseAddress!.advanced(by: written), bytes.count - written)
+            }
+            if count < 0 {
+                if errno == EINTR { continue }
+                try? manager.removeItem(at: scriptURL)
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            written += count
+        }
+        return scriptURL
     }
 
     var isListening: Bool { server.isRunning }
@@ -637,8 +737,12 @@ final class AgentAccess: ObservableObject {
     /// Links `passwordpie` into `~/.local/bin`: a folder of this user, so no administrator password. An existing file that
     /// is not a link is left alone.
     func createLink() {
+        func finish(_ message: String) {
+            linkStatus = message
+            connectNotice = message
+        }
         guard let tool = toolURL else {
-            linkStatus = "This copy of PasswordPie has no command-line tool."
+            finish("This copy of PasswordPie has no command-line tool.")
             return
         }
         let manager = FileManager.default
@@ -647,13 +751,13 @@ final class AgentAccess: ObservableObject {
             if (try? manager.destinationOfSymbolicLink(atPath: linkURL.path)) != nil {
                 try manager.removeItem(at: linkURL)
             } else if manager.fileExists(atPath: linkURL.path) {
-                linkStatus = "\(Self.tilde(linkURL.path)) already exists and is not a link. Remove it first."
+                finish("\(Self.tilde(linkURL.path)) already exists and is not a link. Remove it first.")
                 return
             }
             try manager.createSymbolicLink(at: linkURL, withDestinationURL: tool)
-            linkStatus = "Linked. If `passwordpie` is not found, add \(Self.tilde(linkFolder.path)) to your PATH."
+            finish("Linked. If `passwordpie` is not found, add \(Self.tilde(linkFolder.path)) to your PATH.")
         } catch {
-            linkStatus = "Could not create the link in \(Self.tilde(linkFolder.path))."
+            finish("Could not create the link in \(Self.tilde(linkFolder.path)).")
         }
     }
 
