@@ -394,6 +394,9 @@ final class AgentMCPSetupTests: XCTestCase {
         try FileManager.default.removeItem(at: cursorDir.appendingPathComponent("mcp.json"))
         try "[mcp_servers.passwordpie] # configured\ncommand = \"/x/passwordpie\"\nargs = [\"mcp\"]\nenabled = true\n".write(to: grokDir.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
         XCTAssertTrue(AgentMCPSetup.isInstalled(.grokBuild, home: home), "enabled ~/.grok/config.toml entry counts as installed")
+        XCTAssertEqual(AgentMCPSetup.activeConfigPath(.grokBuild, home: home), "~/.grok/config.toml")
+        try #"{"mcpServers":{"passwordpie":{"command":"/x/passwordpie","args":["mcp"]}}}"#.write(to: cursorDir.appendingPathComponent("mcp.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(AgentMCPSetup.activeConfigPath(.grokBuild, home: home), "~/.grok/config.toml & ~/.cursor/mcp.json")
     }
 
     func testAccessOffRefusalHonorsWalletSpecificDetail() {
